@@ -2,6 +2,8 @@
 //   kv      settings, sign-in, sync bookmarks        docs   one record per PDF in the library
 //   files   the PDFs, in pieces (see files.js)       ink    annotations per PDF
 //   text    extracted / recognized text per PDF      thumbs covers      assets  inserted pictures
+import { isWebKit } from "./util.js";
+
 const STORES = ["kv", "docs", "files", "ink", "text", "thumbs", "assets"];
 let opening;
 
@@ -22,18 +24,21 @@ function open() {
 // One transaction. iOS drops the database connection when the app sleeps: then open it again and repeat once.
 // done: nothing follows after these requests, so they are finished right away. Otherwise a page that Safari freezes in this very
 // moment (on the way to the sign-in) would keep the store locked, and the next page could not start.
+// Reading is only finished like this in Safari. Chrome and Edge keep values over 64 KB in files of their own, and after commit() they
+// say "complete" before such a value has arrived (Chrome 159, except in private windows): a stored PDF then looked like a missing one.
 const LOST = new Set(["InvalidStateError", "UnknownError", "AbortError", "TransactionInactiveError"]);
 async function run(name, mode, work, done) {
   for (let again = false; ; again = true) {
     try {
       const t = (await open()).transaction(name, mode);
       return await new Promise((ok, no) => {
-        let out, bad = null;
-        const box = { set: v => { out = v; }, fail: e => { bad = e; t.abort(); } };
-        t.oncomplete = () => ok(out);
+        let out, bad = null, waits = 0, over = false; // it is over when it is complete and every answer is here, in whatever order they come
+        const end = () => { if (over && !waits) ok(out); };
+        const box = { set: v => { out = v; }, fail: e => { bad = e; t.abort(); }, ask: rq => { waits++; rq.onsuccess = () => { out = rq.result; waits--; end(); }; rq.onerror = () => no(rq.error); } };
+        t.oncomplete = () => { over = true; end(); };
         t.onabort = () => no(bad || t.error || new DOMException("storage write was aborted", "AbortError"));
         work(t.objectStore(name), box);
-        if (done) t.commit?.();
+        if (done && (mode === "readwrite" || isWebKit)) t.commit?.();
       });
     } catch (e) {
       if (again || !LOST.has(e?.name)) throw e;
@@ -41,14 +46,13 @@ async function run(name, mode, work, done) {
     }
   }
 }
-const ask = (rq, box) => { rq.onsuccess = () => box.set(rq.result); };
 
 export const under = id => IDBKeyRange.bound([id], [id, []]); // every record whose key is [id, something]
 export const db = {
   work: run,
-  get: (n, k) => run(n, "readonly", (st, box) => ask(st.get(k), box), true),
-  keys: n => run(n, "readonly", (st, box) => ask(st.getAllKeys(), box), true),
-  all: (n, range) => run(n, "readonly", (st, box) => ask(st.getAll(range), box), true),
+  get: (n, k) => run(n, "readonly", (st, box) => box.ask(st.get(k)), true),
+  keys: n => run(n, "readonly", (st, box) => box.ask(st.getAllKeys()), true),
+  all: (n, range) => run(n, "readonly", (st, box) => box.ask(st.getAll(range)), true),
   put: (n, k, v) => run(n, "readwrite", st => { st.put(v, k); }, true),
   putMany: (n, list) => run(n, "readwrite", st => { for (const [k, v] of list) st.put(v, k); }, true),
   del: (n, k) => run(n, "readwrite", st => { st.delete(k); }, true),
