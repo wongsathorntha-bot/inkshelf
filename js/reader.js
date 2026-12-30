@@ -1,0 +1,691 @@
+// The reading and writing screen.
+import { h, fill, clamp, debounce, fmtBytes, cleanName, isTouch, isIOS, sleep, PREVIEW } from "./util.js";
+import { btn, icon, toast, menu, dialog, ask, askText, chooseFiles } from "./ui.js";
+import { takePhoto } from "./camera.js";
+import { db, settings } from "./db.js";
+import { lib } from "./lib.js";
+import { sync } from "./sync.js";
+import { auth } from "./auth.js";
+import { openPdf } from "./pdfdoc.js";
+import { files, toFile } from "./files.js";
+import { Viewer, PULL } from "./view.js";
+import { Pen, PENS, MARKERS } from "./pen.js";
+import { posAfter } from "./model.js";
+import { papers } from "./notebook.js";
+import { shrinker } from "./shrink.js";
+import { BOXES, paper, frameOf, fitIn, svgD, drawOn, boxHeight, boxPoint, NOTE_FONT, LINE, BASE } from "./objects.js";
+import { parseQuery, matches } from "./text.js";
+import { readText, makeCover, needsOcr } from "./search.js";
+import { uid } from "./util.js";
+
+const TOOLS = [["read", "read", "Read and select text (V)"], ["pen", "pen", "Pen (P)"], ["hl", "marker", "Highlighter (H)"], ["erase", "eraser", "Eraser (E)"], ["lasso", "lasso", "Select drawings (L)"], ["shape", "shape", "Shapes (S)"], ["text", "text", "Text box (T)"]];
+
+export class Reader {
+  constructor(host, { onclose, onsearch }) {
+    this.host = host;
+    this.onclose = onclose;
+    this.onsearch = onsearch;
+    this.stop = new AbortController();
+  }
+
+  // ---------- open ----------
+  async open(doc, { page, query, tool } = {}) {
+    this.doc = doc;
+    lib.held.add(doc.id);
+    this.#frame();
+    try {
+      const online = auth.connected && navigator.onLine !== false;
+      if (!doc.has || (doc.stale && online)) {
+        if (!doc.driveId) throw new Error("This PDF is no longer on this device.");
+        if (!online) throw new Error("This PDF is not stored on this device yet. Connect to the internet once to download it.");
+        const off = sync.on("progress", id => { const p = sync.progress.get(doc.id); if (id === doc.id && p) this.wait.querySelector("i").style.width = `${p.part * 100}%`; });
+        this.wait.querySelector("p").textContent = `Downloading${doc.size ? ` ${fmtBytes(doc.size)}` : ""}`;
+        try { await sync.download(doc); } catch (e) { if (!doc.has) throw e; toast("The newest version could not be downloaded. This is the copy stored on this device."); } finally { off(); }
+      }
+      if (doc.shrink && !doc.readOnly) await this.#smallerFirst();
+      if (this.closed) return;
+      this.wait.querySelector("p").textContent = "Opening";
+      const model = await lib.model(doc), lost = () => lib.save(doc, { has: false });
+      this.pdf = await openPdf(files.open(doc.base), { onlost: () => { lost(); this.#say("The copy of this PDF on this device was removed by the system.", { action: "Download again", ms: 60000, run: () => this.#reload() }); }, askPassword: wrong => askText("This PDF is locked", { type: "password", label: wrong ? "That password was not right. Try again." : "Password", yes: "Open" }) }).catch(e => { if (e.name === "MissingFile" && doc.driveId) lost(); throw e; });
+      if (this.closed) return this.pdf.close();
+      this.model = model;
+      sync.active = { doc, pdf: this.pdf };
+      if (!doc.pubFp && !model.empty) await this.pdf.adopt(model).catch(() => {});
+      this.view = new Viewer(this.stage, { pdf: this.pdf, model, flow: settings.flow, picture: id => sync.picture(doc, id), text: () => lib.text(doc) });
+      this.pen = new Pen(this.view, model);
+      await this.pen.load();
+      this.#wire();
+      await this.view.init({ page: page ?? doc.last ?? 0 });
+      this.wait.remove();
+      this.#bars();
+      if (tool) this.pen.setTool(tool);
+      await lib.save(doc, { opened: Date.now(), pages: this.pdf.count, note: undefined });
+      if (query) this.find(query, page);
+      this.#prepare();
+    } catch (e) {
+      if (this.closed) return;
+      console.warn(e);
+      fill(this.wait, h("p", e.message || "This PDF could not be opened."), h(".actions", h("button.primary", { type: "button", onclick: () => this.onsearch(null, doc) }, e.needsPassword ? "Enter the password" : "Try again"), h("button.plain", { type: "button", onclick: () => this.close() }, "Back to the library")));
+    }
+  }
+  // A smaller copy was chosen for Drive: make it before the first look, or later when somebody is in a hurry
+  async #smallerFirst() {
+    const { doc, wait } = this, stop = new AbortController(), bar = wait.querySelector("i"), later = h("button.plain.small", { type: "button", onclick: () => stop.abort() }, "Open now, do this later");
+    this.stop.signal.addEventListener("abort", () => stop.abort());
+    wait.querySelector("p").textContent = "Making it smaller for Drive";
+    bar.style.width = "0";
+    wait.append(later);
+    const r = await shrinker.one(doc, { signal: stop.signal, onProgress: x => { bar.style.width = `${x * 100}%`; } }).catch(e => { console.warn("smaller", e); return null; });
+    later.remove();
+    if (r?.after && !this.closed) { this.#say(`Smaller now: ${fmtBytes(r.before)} before, ${fmtBytes(r.after)} now.`, { ms: 7000 }); sync.kick(); }
+  }
+  // After the first page is on screen: read the text, make a cover, offer OCR for scans
+  async #prepare() {
+    const { doc, pdf } = this, signal = this.stop.signal;
+    await sleep(900);
+    if (signal.aborted) return;
+    const t = await readText(doc, pdf, signal).catch(e => console.warn("text", e));
+    if (signal.aborted || !t) return;
+    if (!(await db.get("thumbs", doc.id))) await makeCover(doc, pdf).catch(() => {});
+    if (signal.aborted) return;
+    this.view.textChanged();
+    const scans = t.p.map((x, i) => (needsOcr(x) && !t.o?.[i] ? i : -1)).filter(i => i >= 0);
+    this.scans = scans;
+    if (t.scan !== false && scans.length > pdf.count * 0.5 && !doc.ocrAsked) {
+      doc.ocrAsked = true;
+      this.scanNote = this.#say("This PDF is a scan, so its text cannot be searched yet.", { action: "Recognize text", run: () => this.ocr(), ms: 9000 });
+    }
+  }
+
+  async close() {
+    if (this.closed) return;
+    this.closed = true;
+    this.pen?.endText();
+    this.stop.abort();
+    const { doc, view, pdf, pen } = this;
+    document.removeEventListener("keydown", this.keys, true);
+    document.removeEventListener("keyup", this.keyup, true);
+    for (const off of this.offs || []) off();
+    if (view) {
+      pen.clearText();
+      const last = view.current;
+      if (this.model) await lib.flush(doc);
+      if (doc.edited || !(await db.get("thumbs", doc.id))) await this.#cover().catch(() => {});
+      view.close();
+      await lib.save(doc, { last });
+    }
+    lib.held.delete(doc.id);
+    fill(this.host);
+    this.onclose();
+    // Write the annotations into the PDF on Drive while it is still open here (so it is not opened twice), without making anyone wait
+    this.finished = (async () => {
+      if (pdf) {
+        if (doc.driveId && doc.edited && settings.publish === "close" && auth.connected && navigator.onLine !== false && !doc.readOnly) await sync.publish(doc).catch(e => console.warn("will upload later:", e.message));
+        if (sync.active?.pdf === pdf) sync.active = null;
+        pdf.close();
+      }
+      if (sync.active?.doc !== doc) lib.release(doc);
+      sync.kick();
+    })();
+  }
+  #cover() { // the first page with its ink
+    const p = this.view.pages[0];
+    return makeCover(this.doc, this.pdf, p, (c, k) => this.#paintOn(c, p, k));
+  }
+  async #paintOn(c, p, k) { // paper, ink and pictures of a page, on top of what the PDF itself shows
+    const ctx = c.getContext("2d");
+    ctx.setTransform(k, 0, 0, k, 0, 0);
+    if (p.tpl) for (const l of paper(p.tpl, p.w, p.h)) { ctx.strokeStyle = l.color; ctx.lineWidth = Math.max(l.width, 0.5 / k); ctx.lineCap = l.dash ? "round" : "butt"; ctx.setLineDash(l.dash ? [0, l.dash] : []); ctx.stroke(new Path2D(svgD(l.path))); }
+    ctx.setLineDash([]);
+    ctx.transform(...p.M);
+    await paintPage(ctx, this.model.onPage(p.key), id => sync.picture(this.doc, id));
+  }
+
+  // ---------- the frame around the page ----------
+  #frame() {
+    const { doc } = this;
+    this.title = h("button.rtitle", { type: "button", title: "Rename", onclick: () => this.#rename() }, cleanName(doc.name));
+    this.chip = h("button.chip", { type: "button", onclick: e => this.#syncMenu(e.currentTarget) });
+    this.pageNo = h("button.pageno", { type: "button", title: "Go to page", onclick: () => this.#goto() });
+    this.head = h("header.rbar", btn("back", "Library", () => this.close()), this.title, this.chip, h(".grow"), this.pageNo, btn("search", "Find in this PDF (Ctrl+F)", () => this.find()), (this.panelBtn = btn("panel", "Pages, contents, notes", () => this.panel())), btn("more", "More", e => this.#more(e.currentTarget)));
+    this.toolRow = h(".tools", { role: "toolbar", "aria-label": "Tools" });
+    this.optRow = h(".opts");
+    this.dock = h(".dock.quiet", this.toolRow, this.optRow);
+    this.stage = h(".viewer");
+    this.pop = h(".pop", { hidden: true });
+    this.side = h("aside.side", { hidden: true });
+    this.finder = h(".finder", { hidden: true });
+    this.wait = h(".wait", h("p", "Opening"), h(".bar", h("i")));
+    fill(this.host, h(`.reader${settings.night ? ".night" : ""}`, this.head, this.dock, this.finder, h(".desk", this.side, h(".mat", this.stage, this.pop, this.wait))));
+    this.root = this.host.firstChild;
+    this.#status();
+  }
+  #wire() {
+    const { view, pen, model, doc } = this;
+    this.offs = [
+      pen.on("opts", () => this.#bars()), pen.on("select", () => this.#popup()), pen.on("text", () => this.#popup()), pen.on("moved", () => this.#placePop()),
+      pen.on("object", x => this.#objectMenu(x)), pen.on("link", l => this.#follow(l)), pen.on("tap", () => { if (isTouch && innerWidth < 1100) this.root.classList.toggle("bare"); }),
+      pen.on("box", b => this.#boxMenu(b)), view.on("slot", b => this.#boxMenu(b)),
+      pen.on("add", () => this.#addLast()), view.on("pulled", () => this.#addLast()), ...["pull", "scroll", "layout", "zoom"].map(k => view.on(k, () => this.#placeAdder())),
+      view.on("page", () => { this.#pageNo(); this.savePos(); }), view.on("pages", () => { this.#pageNo(); this.#panelSoon(); }), view.on("scroll", () => this.#placePop()), view.on("zoom", () => this.#placePop()), view.on("ink", () => { this.#undoState(); this.#panelSoon(); if (pen.boxed && pen.boxed.fit !== this.popFit) this.#popup(); }),
+      model.on("change", ({ local }) => { if (local) doc.touched = Date.now(); this.#undoState(); }),
+      sync.on("status", () => this.#status()), sync.on("progress", id => id === doc.id && this.#status()), lib.on("change", id => id === doc.id && this.#status()),
+      lib.on("picture", id => view.pictureArrived(id)), lib.on("text", id => { if (id === doc.id) { this.text = null; view.textChanged(); for (const p of view.pages) if (p.el) view.geo(p).then(g => { p.g = g; }, () => {}); } }),
+      sync.on("replaced", d => { if (d === doc) this.#say("This PDF was changed in Google Drive by another program.", { action: "Load it", ms: 60000, run: () => this.#reload() }); }),
+    ];
+    this.keys = e => this.#key(e);
+    this.keyup = e => { if (e.key === " ") { pen.space = false; view.host.classList.remove("hand"); } };
+    document.addEventListener("keydown", this.keys, true);
+    document.addEventListener("keyup", this.keyup, true);
+    this.host.addEventListener("paste", e => this.#pasteEvent(e));
+    this.adder = h("button.adder", { type: "button", hidden: true, onclick: () => this.#addLast() }, h("span.halo", { html: '<svg viewBox="0 0 36 36" aria-hidden="true"><circle cx="18" cy="18" r="15.5"/><circle class="part" cx="18" cy="18" r="15.500" pathLength="100"/><path d="M18 11.500v13M11.500 18h13"/></svg>' }), h("span.txt", "Add a page"));
+    view.host.append(this.adder);
+  }
+  // The button after the last page. Pulling past the end fills its ring, and letting go then adds a page.
+  #placeAdder() {
+    const v = this.view, p = v.pages.at(-1), el = this.adder;
+    if (!p || !el || this.closed) return;
+    const w = p.dw * v.S, ht = p.dh * v.S, left = p.left - v.scroll.scrollLeft, bottom = p.top + ht - v.scroll.scrollTop, pull = Math.max(0, v.over), slack = pull ? v.slack : 0;
+    let x = clamp(left + w / 2, 80, v.vw - 80), y = bottom + 31 - slack, side = false, small = false, show = y < v.vh + 30;
+    if (v.flow === "x") {
+      const right = v.vw - left - w, under = v.vh - bottom;
+      side = right >= 84 || under < 58;
+      small = side && right < 84 && !pull; // the page fills the screen: only a small round button at its edge
+      x = right >= 84 ? left + w + Math.min(right / 2, 74) - slack : under >= 58 ? v.vw / 2 : v.vw - (small ? 24 : Math.max(44, slack / 2));
+      y = side ? v.vh / 2 : bottom + Math.min(under / 2, 40);
+      show = left + w <= v.vw + 1;
+    }
+    el.hidden = !show;
+    if (!show) return;
+    const ready = pull >= PULL;
+    if (ready && !el.classList.contains("armed")) navigator.vibrate?.(12);
+    el.className = `adder${side ? " edge" : ""}${small ? " mini" : ""}${pull ? " pulled" : ""}${ready ? " armed" : ""}`;
+    el.style.transform = `translate(${Math.round(x)}px,${Math.round(y)}px) translate(-50%,-50%)`;
+    el.style.setProperty("--part", String(Math.min(100, (pull / PULL) * 100)));
+    const t = ready ? "Release to add a page" : pull > 5 ? "Pull to add a page" : "Add a page", label = el.lastChild;
+    if (label.textContent !== t) label.textContent = t;
+  }
+  #addLast() {
+    if (Date.now() - (this.added || 0) < 500) return; // a tap also arrives as a click
+    this.added = Date.now();
+    const n = this.view.pages.length;
+    const last = this.view.pages[n - 1];
+    const key = this.addPage(last.tpl || last.pp || settings.paper, n - 1, false);
+    this.addedNote?.close();
+    this.addedNote = this.#say(`Page ${n + 1} added`, { action: "Undo", run: () => this.model.remove(`pg:${key}`) });
+  }
+  #say(text, opt) { const t = toast(text, opt); this.stop.signal.addEventListener("abort", () => t.close()); return t; } // a message that makes no sense once the PDF is closed
+  savePos = debounce(() => { if (!this.closed && this.view) lib.save(this.doc, { last: this.view.current }); }, 1500);
+  #reload() { this.onsearch(null, this.doc); }
+
+  #status() {
+    if (!this.chip) return;
+    const d = this.doc, p = sync.progress.get(d.id), s = sync.status.state;
+    let ic = "cloudok", t = "Saved to Drive", c = "";
+    if (PREVIEW || d.local || (!d.driveId && !d.up)) { ic = "device"; t = "On this device only"; }
+    else if (p?.kind === "up") { ic = "cloudup"; t = `Uploading ${Math.round(p.part * 100)}%`; c = "busy"; }
+    else if (d.err) { ic = "warn"; t = "Not uploaded"; c = "bad"; }
+    else if (s === "auth" || s === "off") { ic = "warn"; t = "Connect Drive"; c = "bad"; }
+    else if (s === "offline") { ic = "cloudoff"; t = "Offline, saved here"; }
+    else if (s === "error") { ic = "warn"; t = "Sync problem"; c = "bad"; }
+    else if (d.up || (d.inkRev || 0) !== (d.inkPushed || 0) || this.model?.saver?.pending()) { ic = "sync"; t = "Syncing"; c = "busy"; }
+    if (this.chip.dataset.t === t) return;
+    this.chip.dataset.t = t;
+    this.chip.className = `chip ${c}`;
+    fill(this.chip, icon(ic, 18), h("span", t));
+    this.chip.title = d.err || t;
+  }
+  #syncMenu(a) {
+    const d = this.doc;
+    if (d.local) return menu(a, [{ icon: "cloudup", label: "Upload to Google Drive", hint: "Then it syncs with your other devices", off: !auth.connected, run: () => sync.toDrive(d) }, { icon: "save", label: "Save a copy to this device", run: () => this.export() }], { title: "On this device only" });
+    menu(a, [
+      sync.status.state === "auth" && { icon: "cloud", label: "Sign in to Google Drive", run: () => this.onsearch?.("settings") },
+      { icon: "sync", label: "Sync now", hint: d.err || `Annotations sync by themselves within seconds`, run: () => sync.kick() },
+      { icon: "cloudup", label: "Update the PDF in Drive now", hint: d.edited ? "Your latest annotations are not inside the PDF yet" : "The PDF in Drive has all your annotations", off: d.readOnly, run: () => this.#publish() },
+      { icon: "pin", label: "Keep on this device", hint: d.pin ? "Always available offline" : "May be removed when you free up space", on: !!d.pin, run: () => lib.save(d, { pin: !d.pin }) },
+    ], { title: this.chip.dataset.t });
+  }
+  async #publish() {
+    if (!auth.connected) return toast("Sign in to Google Drive first.");
+    this.pen.endText();
+    const t = toast("Updating the PDF in Google Drive", { ms: 120000 });
+    try { this.doc.pubFp = "?"; await sync.publish(this.doc); t.close(); toast("The PDF in Google Drive is up to date."); } catch (e) { t.close(); toast(`Not uploaded: ${e.message}`, { kind: "bad" }); }
+  }
+
+  // ---------- tools ----------
+  #bars() {
+    const { pen } = this, o = pen.opts, tool = pen.editor ? "text" : o.tool;
+    if (!this.toolRow.firstChild) {
+      this.toolRow.append(...TOOLS.map(([id, ic, label]) => btn(ic, label, () => { if (id !== "read" && pen.opts.tool === id) this.dock.classList.toggle("shut"); else { this.dock.classList.remove("shut"); pen.setTool(id); } }, { dataset: { tool: id } })),
+        btn("image", "Insert a picture", () => this.#picture()), h("i.sep"), (this.undoBtn = btn("undo", "Undo (Ctrl+Z)", () => this.#undo(false))), (this.redoBtn = btn("redo", "Redo (Ctrl+Y)", () => this.#undo(true))));
+    }
+    for (const b of this.toolRow.querySelectorAll("[data-tool]")) { const on = b.dataset.tool === tool; b.classList.toggle("on", on); b.setAttribute("aria-pressed", on); }
+    const ink = this.toolRow.querySelector('[data-tool="pen"]'), mk = this.toolRow.querySelector('[data-tool="hl"]');
+    ink.style.setProperty("--tip", o.pen.c);
+    mk.style.setProperty("--tip", o.hl.mode === "ul" || o.hl.mode === "st" ? o.hl.line : o.hl.c);
+    this.#undoState();
+
+    const seg = (list, now, pick) => h(".seg", { role: "group" }, list.map(([v, ic, label]) => h(`button${v === now ? ".on" : ""}`, { type: "button", title: label, "aria-label": label, "aria-pressed": v === now, onpointerdown: e => e.preventDefault(), onclick: () => pick(v) }, icon(ic, 20), h("span", label))));
+    const dots = (list, now, pick, c) => h(".dots", list.map(([w, label]) => h(`button${Math.abs(w - now) < 0.05 ? ".on" : ""}`, { type: "button", title: label, "aria-label": label, onclick: () => pick(w) }, h("i", { style: { width: `${clamp(w * 3.2, 4, 20)}px`, height: `${clamp(w * 3.2, 4, 20)}px`, background: c } }))));
+    const colours = (base, now, pick) => h(".swatches", [...new Set([...base, ...o.colors])].map(c => h(`button${c === now ? ".on" : ""}`, { type: "button", title: c, "aria-label": `Colour ${c}`, style: { "--c": c }, onpointerdown: e => e.preventDefault(), onclick: () => pick(c), oncontextmenu: e => { e.preventDefault(); if (o.colors.includes(c)) pen.set("colors", o.colors.filter(x => x !== c)); } })), this.#mixer(c => { if (!o.colors.includes(c) && !base.includes(c)) pen.set("colors", [...o.colors, c].slice(-4)); pick(c); }));
+    let row = [];
+    if (tool === "pen") row = [seg([["ball", "ball", "Ballpoint"], ["fountain", "fountain", "Fountain"]], o.pen.s, s => pen.set("pen", { s })), dots([[0.8, "Fine"], [1.4, "Medium"], [2.4, "Bold"], [4, "Extra bold"]], o.pen.w, w => pen.set("pen", { w }), o.pen.c), colours(PENS, o.pen.c, c => pen.set("pen", { c }))];
+    if (tool === "hl") {
+      const line = o.hl.mode === "ul" || o.hl.mode === "st";
+      row = [seg([["text", "marker", "On text"], ["free", "free", "Freehand"], ["ul", "underline", "Underline"], ["st", "strike", "Strike"]], o.hl.mode, mode => pen.set("hl", { mode })), !line && dots([[8, "Narrow"], [12, "Medium"], [20, "Wide"]].map(([w, l]) => [w, l]), o.hl.w, w => pen.set("hl", { w }), o.hl.c), line ? colours(PENS, o.hl.line, c => pen.set("hl", { line: c })) : colours(MARKERS, o.hl.c, c => pen.set("hl", { c }))];
+    }
+    if (tool === "erase") row = [seg([["whole", "eraser", "Whole stroke"], ["part", "free", "Only where I rub"]], o.erase.part ? "part" : "whole", v => pen.set("erase", { part: v === "part" })), dots([[5, "Small"], [9, "Medium"], [18, "Large"]], o.erase.r, r => pen.set("erase", { r }), "currentColor"), this.#check("Highlighter only", o.erase.only, v => pen.set("erase", { only: v }))];
+    if (tool === "shape") row = [seg([["rect", "rect", "Box"], ["oval", "oval", "Circle"], ["line", "line", "Line"], ["arrow", "arrow", "Arrow"]], o.shape.s, s => pen.set("shape", { s })), dots([[0.8, "Fine"], [1.6, "Medium"], [3, "Bold"]], o.shape.w, w => pen.set("shape", { w }), o.shape.c), colours(PENS, o.shape.c, c => pen.set("shape", { c })), (o.shape.s === "rect" || o.shape.s === "oval") && this.#check("Fill", o.shape.f, f => pen.set("shape", { f }))];
+    if (tool === "text") row = [h(".step", btn("minus", "Smaller", () => pen.styleText({ fs: clamp(Math.round(o.text.fs) - 1, 6, 72) }), { onpointerdown: e => e.preventDefault() }), h("b", `${Math.round(o.text.fs)}`), btn("plus", "Larger", () => pen.styleText({ fs: clamp(Math.round(o.text.fs) + 1, 6, 72) }), { onpointerdown: e => e.preventDefault() })), colours(PENS, o.text.c, c => pen.styleText({ c })), this.#check("Sticky note", !!o.text.bg, v => pen.styleText({ bg: v ? "#FFF6B8" : "" })), pen.editor ? h("button.plain.small", { type: "button", onclick: () => pen.endText() }, "Done") : h("span.hint", "Tap the page to type")];
+    if (tool === "lasso") row = [h("span.hint", "Circle drawings to move, resize, recolour or copy them"), pen.canPaste && h("button.plain.small", { type: "button", onclick: () => pen.paste() }, "Paste")];
+    fill(this.optRow, ...row.filter(Boolean));
+    this.dock.classList.toggle("quiet", !row.length);
+    this.root.dataset.tool = tool;
+  }
+  #check(label, on, set) { return h("label.check", h("input", { type: "checkbox", checked: on, onchange: e => set(e.target.checked) }), h("span", label)); }
+  #mixer(pick) { return h("label.mix", { title: "Another colour" }, h("input", { type: "color", "aria-label": "Another colour", onchange: e => pick(e.target.value.toUpperCase()) })); }
+  #undoState() { if (!this.undoBtn) return; this.undoBtn.disabled = !this.model.canUndo; this.redoBtn.disabled = !this.model.canRedo; }
+  #undo(redo) {
+    this.pen.endText();
+    const ids = redo ? this.model.redo() : this.model.undo();
+    const o = ids && this.model.objs.get(ids[0]), i = o?.p ? this.view.pages.findIndex(p => p.key === o.p) : -1;
+    if (i >= 0 && !this.view.pages[i].el) this.view.goTo(i); // show what changed
+  }
+  async #picture() {
+    const { view } = this, boxed = view.boxes(view.pages[view.current]).some(b => !b.o), files = await chooseFiles({ accept: "image/*", multiple: boxed });
+    if (files.length && !this.closed) this.#put(files);
+  }
+  // Pictures from the button, the clipboard or another window: into the empty boxes of this page, else freely onto it
+  async #put(files) {
+    const { view } = this, p = view.pages[view.current], free = view.boxes(p).find(b => !b.o);
+    if (free) return this.#fill(files, p, free.i);
+    for (const f of files) try { await this.pen.addPicture(f, this.doc); } catch { toast("That picture could not be read.", { kind: "bad" }); }
+  }
+  dropped(files, x, y) {
+    const pics = files.filter(f => f.type.startsWith("image/"));
+    if (!pics.length || !this.view) return;
+    const at = this.view.at(x, y), b = at.inside && this.view.boxAt(at.page, at.x, at.y);
+    b ? this.#fill(pics, at.page, b.i) : this.#put(pics);
+  }
+  #boxMenu({ page, i }) { // a picture box was tapped
+    const b = this.view.boxes(page)[i], sc = this.view.scroll;
+    if (!b) return;
+    const r = this.view.boxOnSheet(page, b.rect), o = sc.getBoundingClientRect(), x = clamp((r[0] + r[2]) / 2 - sc.scrollLeft, 0, sc.clientWidth) + o.left, y = clamp((r[1] + r[3]) / 2 - sc.scrollTop, 0, sc.clientHeight) + o.top;
+    menu({ left: x - 110, right: x + 110, top: y - 24, bottom: y + 30 }, [
+      { icon: "camera", label: "Take a photo", run: async () => this.#fill(await takePhoto(), page, i) },
+      { icon: "image", label: "Choose pictures", hint: "Several at once also fill the next boxes", run: async () => this.#fill(await chooseFiles({ accept: "image/*", multiple: true }), page, i) },
+    ], { title: b.o ? "Another picture" : "Picture box" });
+  }
+  async #fill(files, page, i) {
+    if (!files.length || this.closed) return;
+    const t = files.length > 2 ? toast(`Adding ${files.length} pictures`, { ms: 60000 }) : null, { view } = this;
+    const bad = await this.pen.fillBoxes(files, this.doc, page, i, p => { const n = view.pages.indexOf(p); this.addPage(p.tpl || p.pp, n, false); return view.pages[n + 1]; }).finally(() => t?.close());
+    if (bad) toast(bad === 1 ? "One picture could not be read." : `${bad} pictures could not be read.`, { kind: "bad" });
+  }
+  #pasteEvent(e) {
+    if (e.target.closest?.("textarea,input")) return;
+    const f = [...(e.clipboardData?.files || [])].find(x => x.type.startsWith("image/"));
+    if (f) { e.preventDefault(); this.#put([f]); } else if (this.pen.canPaste) this.pen.paste();
+  }
+
+  // ---------- small menus next to a selection ----------
+  #popup() {
+    const { pen, pop } = this, act = (name, label, run) => btn(name, label, run, { onpointerdown: e => e.preventDefault() });
+    const sw = (list, run) => list.map(c => h("button.dot", { type: "button", "aria-label": `Colour ${c}`, style: { "--c": c }, onclick: () => run(c) }));
+    if (pen.textSel) {
+      const t = pen.textSel;
+      fill(pop, ...sw(MARKERS, c => pen.markText("hl", c)), h("i.sep"), act("underline", "Underline", () => pen.markText("ul", pen.opts.hl.line)), act("strike", "Strike through", () => pen.markText("st", pen.opts.hl.line)), act("copy", "Copy", () => { this.#copy(t.geo.slice(t.a, t.b)); pen.clearText(); }), act("search", "Search all PDFs for this", () => { const q = t.geo.slice(t.a, t.b); pen.clearText(); this.onsearch(q); }));
+      this.popAt = () => { const b = t.quads.map(q => this.view.boxOnSheet(t.page, [Math.min(q[0], q[6], q[2], q[4]), Math.min(q[1], q[3], q[5], q[7]), Math.max(q[0], q[2], q[4], q[6]), Math.max(q[1], q[3], q[5], q[7])])); return b.reduce((a, c) => [Math.min(a[0], c[0]), Math.min(a[1], c[1]), Math.max(a[2], c[2]), Math.max(a[3], c[3])]); };
+      this.#grabs(t);
+    } else if (pen.boxed) {
+      const o = pen.boxed;
+      this.popFit = o.fit;
+      const fit = (mode, label) => h(`button${o.fit === mode ? ".on" : ""}`, { type: "button", "aria-pressed": o.fit === mode, onpointerdown: e => e.preventDefault(), onclick: () => pen.fitPicture(mode) }, label);
+      fill(pop, h(".poprow", h(".seg", { role: "group", "aria-label": "How the picture fits its box" }, fit("w", "Fit width"), fit("h", "Fit height"), fit("all", "Whole picture"))),
+        h(".poprow", act("zoomout", "Smaller", () => pen.zoomPicture(1 / 1.15)), act("zoomin", "Larger", () => pen.zoomPicture(1.15)), act("rotate", "Turn", () => pen.turnPicture(this.doc)), act("swap", "Another picture", () => this.#boxMenu({ page: pen.sel.page, i: o.bx })), act("trash", "Remove", () => pen.deleteSel()), act("check", "Done", () => pen.select(null))));
+      this.popAt = () => { const s = pen.box?.style; return s ? [parseFloat(s.left), parseFloat(s.top), parseFloat(s.left) + parseFloat(s.width), parseFloat(s.top) + parseFloat(s.height)] : null; };
+      this.#grabs(null);
+    } else if (pen.sel) {
+      const objs = pen.sel.ids.map(i => this.model.get(i)), hl = objs.every(o => o.k === "hl" || (o.k === "mark" && o.m === "hl"));
+      fill(pop, ...(objs.some(o => o.c) ? [...sw(hl ? MARKERS : PENS, c => pen.recolor(c)), h("i.sep")] : []), act("duplicate", "Duplicate", () => pen.duplicate()), act("copy", "Copy", () => { pen.copySel(); toast("Copied. Paste it on any page or in another PDF."); this.#bars(); }), act("trash", "Delete", () => pen.deleteSel()));
+      this.popAt = () => { const s = pen.box?.style; return s ? [parseFloat(s.left), parseFloat(s.top), parseFloat(s.left) + parseFloat(s.width), parseFloat(s.top) + parseFloat(s.height)] : null; };
+      this.#grabs(null);
+    } else { this.popAt = null; this.#grabs(null); }
+    pop.hidden = !this.popAt;
+    pop.classList.toggle("rows", !!pen.boxed && !pen.textSel);
+    this.#placePop();
+  }
+  #placePop() {
+    if (!this.popAt || this.pop.hidden) return;
+    const b = this.popAt();
+    if (!b) return;
+    const sc = this.view.scroll, w = this.pop.offsetWidth, ht = this.pop.offsetHeight, top = b[1] - sc.scrollTop, bottom = b[3] - sc.scrollTop;
+    this.pop.style.visibility = bottom < 0 || top > sc.clientHeight ? "hidden" : ""; // scrolled away
+    this.pop.style.left = `${clamp((b[0] + b[2]) / 2 - sc.scrollLeft - w / 2, 8, sc.clientWidth - w - 8)}px`;
+    this.pop.style.top = `${top - ht - 14 > 6 ? top - ht - 14 : clamp(bottom + 16, 6, sc.clientHeight - ht - 8)}px`;
+    if (this.pen.textSel) this.#grabs(this.pen.textSel);
+  }
+  #grabs(t) { // the two handles of a text selection
+    this.ends ||= [0, 1].map(end => h("i.grab", { onpointerdown: e => {
+      e.preventDefault(); e.stopPropagation();
+      const el = e.currentTarget, off = 18, mv = m => { this.pen.extendText(end, m.clientX, m.clientY - off); this.#popup(); }, up = () => { el.removeEventListener("pointermove", mv); el.removeEventListener("pointerup", up); };
+      el.setPointerCapture(e.pointerId); el.addEventListener("pointermove", mv); el.addEventListener("pointerup", up);
+    } }));
+    if (!t || this.pen.byMouse) { this.ends.forEach(x => x.remove()); return; }
+    const q0 = t.quads[0], q1 = t.quads.at(-1), pts = [this.view.toSheet(t.page, q0[6], q0[7]), this.view.toSheet(t.page, q1[4], q1[5])];
+    this.ends.forEach((x, i) => { x.style.left = `${pts[i][0]}px`; x.style.top = `${pts[i][1]}px`; if (!x.isConnected) this.view.sheet.append(x); });
+  }
+  #objectMenu({ page, o }) {
+    const { pen, pop } = this, act = (name, label, run) => btn(name, label, () => { this.#hidePop(); run(); });
+    if (o.k === "text") { pen.setTool("lasso"); pen.select({ page, ids: [o.id] }); return; }
+    fill(pop, ...(o.m === "hl" ? MARKERS : PENS).map(c => h("button.dot", { type: "button", "aria-label": `Colour ${c}`, style: { "--c": c }, onclick: () => { this.#hidePop(); this.model.update(o.id, { c }); } })), h("i.sep"), o.t && act("copy", "Copy text", () => this.#copy(o.t)), act("trash", "Remove", () => this.model.remove(o.id)));
+    const q = o.q[0], z = o.q.at(-1);
+    this.popAt = () => this.view.boxOnSheet(page, [Math.min(q[0], z[0]), Math.min(q[1], z[1]), Math.max(q[4], z[4]), Math.max(q[5], z[5])]);
+    pop.hidden = false;
+    this.#placePop();
+    const away = e => { if (pop.contains(e.target)) return; this.#hidePop(); };
+    setTimeout(() => this.stage.addEventListener("pointerdown", away, { once: true }));
+  }
+  #hidePop() { this.pop.hidden = true; this.popAt = null; }
+  async #copy(text) { try { await navigator.clipboard.writeText(text); toast("Copied"); } catch { toast("Copying is blocked by the browser.", { kind: "bad" }); } }
+
+  async #follow(l) {
+    if (l.url) { if (/^(https?|mailto):/i.test(l.url)) window.open(l.url, "_blank", "noopener"); return; }
+    if (l.dest) return this.#dest(l.dest);
+    const i = this.view.current;
+    if (l.action === "NextPage") this.view.goTo(i + 1); else if (l.action === "PrevPage") this.view.goTo(i - 1); else if (l.action === "FirstPage") this.view.goTo(0); else if (l.action === "LastPage") this.view.goTo(1e9);
+  }
+  async #dest(d) {
+    try {
+      const dest = typeof d === "string" ? await this.pdf.pdf.getDestination(d) : d;
+      if (!dest) return;
+      const src = typeof dest[0] === "number" ? dest[0] : await this.pdf.pdf.getPageIndex(dest[0]), i = this.view.pages.findIndex(p => p.src === src);
+      if (i < 0) return;
+      const info = this.view.infos[src], top = dest[1]?.name === "XYZ" ? dest[3] : dest[1]?.name === "FitH" ? dest[2] : null;
+      this.view.goTo(i, { y: top !== null && top !== undefined ? clamp((info.view[3] - top) * info.unit, 0, info.h) : 0, smooth: true });
+    } catch (e) { console.warn("link", e); }
+  }
+
+  // ---------- pages ----------
+  #pageNo() {
+    const i = this.view.current, n = this.view.pages.length;
+    this.pageNo.textContent = `${i + 1} / ${n}`;
+    this.side.querySelector(".thumb.on")?.classList.remove("on");
+    this.side.querySelector(`.thumb[data-i="${i}"]`)?.classList.add("on");
+  }
+  async #goto() {
+    const v = await askText("Go to page", { type: "number", value: String(this.view.current + 1), label: `1 to ${this.view.pages.length}`, yes: "Go" });
+    if (v) this.view.goTo(clamp(parseInt(v, 10) - 1 || 0, 0, this.view.pages.length - 1));
+  }
+  addPage(tpl, at = this.view.current, write = true) {
+    const { pages } = this.view, p = pages[at], key = `n${uid(8)}`;
+    this.model.put(`pg:${key}`, "pg", { p: key, tpl, wd: Math.round(p.dw), ht: Math.round(p.dh), pos: posAfter(pages, at) });
+    this.view.goTo(at + 1, { smooth: true });
+    if (write && this.pen.opts.tool === "read") this.pen.setTool("pen");
+    return key;
+  }
+  #repaper(at, tpl) { // pictures move to the new boxes; without a box they stay where they are
+    const p = this.view.pages[at], id = `pg:${p.key}`, now = this.view.boxes({ ...p, tpl });
+    this.pen.select(null);
+    this.model.apply([{ id, to: { ...this.model.get(id), tpl } }, ...this.model.onPage(p.key).filter(o => o.bx !== undefined).map(o => {
+      const { bx, ...free } = o, b = now[bx];
+      if (!b) return { id: o.id, to: free };
+      const f = frameOf(b.rect, o.r), fit = o.fit || "all";
+      return { id: o.id, to: { ...o, ...f, fit, cr: fitIn(f.wd, f.ht, o.ar, fit) } };
+    })]);
+    settings.set("paper", tpl);
+  }
+  turnPage(at = this.view.current) {
+    const p = this.view.pages[at], { fitted } = this.view;
+    if (p.src < 0) return toast("Note pages cannot be turned.");
+    this.model.put(`pg:${p.key}`, "pg", { p: p.key, rot: (p.turn + 90) % 360 });
+    if (fitted) this.view.fit();
+  }
+  deletePage(at = this.view.current) {
+    const { pages } = this.view, p = pages[at];
+    if (pages.length < 2) return toast("A PDF needs at least one page.");
+    const id = `pg:${p.key}`, before = this.model.get(id);
+    if (p.src < 0) this.model.remove(id); else this.model.put(id, "pg", { p: p.key, del: 1 });
+    this.#say(`Page ${at + 1} removed`, { action: "Undo", run: () => this.model.apply([{ id, to: before }]) });
+  }
+  mark(at = this.view.current) {
+    const p = this.view.pages[at], id = `bm:${p.key}`;
+    if (this.model.get(id)) { this.model.remove(id); toast("Bookmark removed"); } else { this.model.put(id, "bm", { p: p.key, t: "" }); toast(`Page ${at + 1} bookmarked`); }
+  }
+  #pageItems(at) {
+    const p = this.view.pages[at];
+    return [
+      { icon: "pageadd", label: "Add a note page after this", items: papers(k => { settings.set("paper", k); this.addPage(k, at, !BOXES[k]); }) },
+      p.src < 0 && { icon: "note", label: "Change the paper", items: papers(k => this.#repaper(at, k), p.tpl) },
+      { icon: "bookmark", label: this.model.get(`bm:${p.key}`) ? "Remove bookmark" : "Bookmark this page", run: () => this.mark(at) },
+      { icon: "rotate", label: "Turn this page", off: p.src < 0, run: () => this.turnPage(at) },
+      { icon: "trash", label: "Remove this page", danger: true, run: () => this.deletePage(at) },
+    ];
+  }
+
+  #more(a) {
+    const d = this.doc;
+    menu(a, [
+      ...this.#pageItems(this.view.current), "-",
+      { icon: "ocr", label: "Recognize text (OCR)", hint: "Makes scans searchable, Thai and English", run: () => this.ocr() },
+      { icon: "share", label: "Share or save a copy", run: () => this.export() },
+      d.local ? { icon: "cloudup", label: "Upload to Google Drive", off: !auth.connected, run: () => sync.toDrive(d) } : { icon: "cloudup", label: "Update the PDF in Drive now", off: d.readOnly || !auth.connected, run: () => this.#publish() },
+      { icon: "moon", label: "Dark pages", on: settings.night, run: async () => { await settings.set("night", !settings.night); this.root.classList.toggle("night", settings.night); } },
+      isTouch && { icon: "finger", label: "Draw with finger", on: this.pen.fingerDraws, run: async () => { await settings.set("finger", this.pen.fingerDraws ? "off" : "on"); toast(settings.finger === "on" ? "Fingers draw. Use two fingers to scroll." : "Fingers scroll. The pencil draws."); } },
+      { icon: settings.flow === "x" ? "sideways" : "updown", label: "Scroll", hint: settings.flow === "x" ? "Sideways, page by page" : "Up and down", items: [["y", "updown", "Up and down, without breaks"], ["x", "sideways", "Sideways, page by page"]].map(([v, ic, label]) => ({ icon: ic, label, on: settings.flow === v, run: () => { settings.set("flow", v); this.view.setFlow(v); } })) },
+      { icon: "fit", label: settings.flow === "x" ? "Fit the whole page" : "Fit page width", run: () => this.view.fit() },
+    ]);
+  }
+  async #rename() {
+    const v = await askText("Rename PDF", { value: cleanName(this.doc.name), yes: "Rename" });
+    if (v?.trim()) { await sync.rename(this.doc, v.trim()); this.title.textContent = cleanName(this.doc.name); }
+  }
+
+  // ---------- side panel ----------
+  #panelSoon = debounce(() => { if (!this.side.hidden && this.tab !== "pages") this.panel(this.tab); else if (!this.side.hidden) this.#thumbs(); }, 500);
+  panel(tab) {
+    if (!tab && !this.side.hidden) { this.side.hidden = true; this.panelBtn.classList.remove("on"); return; }
+    this.tab = tab ||= this.tab || "pages";
+    this.side.hidden = false;
+    this.panelBtn.classList.add("on");
+    const tabs = [["pages", "Pages"], ["outline", "Contents"], ["marks", "Bookmarks"], ["notes", "Notes"]];
+    this.list = h(".slist");
+    fill(this.side, h("nav.stabs", { role: "tablist" }, tabs.map(([k, l]) => h(`button${k === tab ? ".on" : ""}`, { type: "button", role: "tab", "aria-selected": k === tab, onclick: () => this.panel(k) }, l)), btn("close", "Close", () => this.panel())), this.list);
+    const go = i => { this.view.goTo(i); if (innerWidth < 760) this.panel(); };
+    if (tab === "pages") this.#thumbs();
+    if (tab === "outline") this.#outline(go);
+    if (tab === "marks") {
+      const items = this.view.pages.map((p, i) => [p, i]).filter(([p]) => this.model.get(`bm:${p.key}`));
+      fill(this.list, ...items.map(([, i]) => h("button.row", { type: "button", onclick: () => go(i) }, icon("bookmark", 18), h("span", `Page ${i + 1}`))), !items.length && h("p.empty", "No bookmarks yet. Bookmark a page from the More menu to find it here."));
+    }
+    if (tab === "notes") {
+      const rows = this.view.pages.flatMap((p, i) => this.model.onPage(p.key).filter(o => (o.k === "mark" && o.t) || o.k === "text").map(o => [o, i])), sort = ([o]) => (o.k === "text" ? o.y : o.q[0][1]);
+      rows.sort((a, b) => a[1] - b[1] || sort(a) - sort(b));
+      fill(this.list, rows.length ? h("button.plain.small.copyall", { type: "button", onclick: () => this.#copy(this.#notesText(rows)) }, "Copy all notes") : "", ...rows.map(([o, i]) => h("button.row.quote", { type: "button", style: { "--c": o.k === "text" ? o.bg || "transparent" : o.c }, onclick: () => { this.view.goTo(i, { y: Math.max(1, this.view.toDisplay(this.view.pages[i], ...(o.k === "text" ? [o.x, o.y] : [o.q[0][0], o.q[0][1]]))[1]) }); if (innerWidth < 760) this.panel(); } }, h("span", o.t), h("small", `Page ${i + 1}`))), !rows.length && h("p.empty", "Text you highlight and notes you type are listed here."));
+    }
+  }
+  #notesText(rows) {
+    let out = `${cleanName(this.doc.name)}\n`, page = -1;
+    for (const [o, i] of rows) { if (i !== page) { out += `\nPage ${i + 1}\n`; page = i; } out += `- ${o.t.replace(/\s*\n\s*/g, " ")}\n`; }
+    return out;
+  }
+  async #outline(go) {
+    const { list } = this, items = await this.pdf.pdf.getOutline().catch(() => null);
+    if (!items?.length) return fill(list, h("p.empty", "This PDF has no table of contents."));
+    const add = (arr, depth) => arr.map(it => [h("button.row", { type: "button", style: { paddingInlineStart: `${14 + depth * 16}px`, fontWeight: depth ? 400 : 500 }, onclick: async () => { if (it.dest) await this.#dest(it.dest); else if (it.url && /^https?:/i.test(it.url)) window.open(it.url, "_blank", "noopener"); if (innerWidth < 760) this.panel(); } }, h("span", it.title)), depth < 4 && it.items?.length ? add(it.items, depth + 1) : null]);
+    fill(list, ...add(items, 0).flat(9).filter(Boolean));
+    void go;
+  }
+  #thumbs() {
+    const { list, view } = this;
+    this.watch?.disconnect();
+    const queue = new Set();
+    let busy = false;
+    const next = async () => {
+      if (busy || this.closed) return;
+      const el = queue.values().next().value;
+      if (!el) return;
+      queue.delete(el);
+      busy = true;
+      try { await this.#thumb(el, view.pages[+el.dataset.i]); } catch {}
+      busy = false;
+      next();
+    };
+    this.watch = new IntersectionObserver(es => { for (const e of es) e.isIntersecting ? queue.add(e.target) : queue.delete(e.target); next(); }, { root: list, rootMargin: "300px" });
+    const cur = view.current;
+    fill(list, h(".thumbs", view.pages.map((p, i) => h(`.thumb${i === cur ? ".on" : ""}`, { dataset: { i } }, h("button.tp", { type: "button", "aria-label": `Page ${i + 1}`, style: { aspectRatio: `${p.dw} / ${p.dh}` }, onclick: () => { view.goTo(i); if (innerWidth < 760) this.panel(); } }), h("div", h("span", `${i + 1}`), this.model.get(`bm:${p.key}`) && icon("bookmark", 14), btn("more", `Page ${i + 1} options`, e => menu(e.currentTarget, this.#pageItems(i))))))));
+    for (const t of list.querySelectorAll(".thumb")) this.watch.observe(t);
+    list.querySelector(".on")?.scrollIntoView({ block: "center" });
+  }
+  async #thumb(el, p) {
+    if (!p) return;
+    const box = el.firstChild, w = Math.max(100, box.clientWidth) * Math.min(2, devicePixelRatio), k = w / p.dw, c = h("canvas");
+    c.width = Math.round(p.dw * k); c.height = Math.round(p.dh * k);
+    if (p.src >= 0) { const page = await this.pdf.page(p.src); await this.pdf.render(page, c, page.getViewport({ scale: k, rotation: p.rot })).promise; }
+    if (p.src < 0) { const ctx = c.getContext("2d"); ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, c.width, c.height); }
+    await this.#paintOn(c, p, k);
+    fill(box, c);
+  }
+
+  // ---------- find in this PDF ----------
+  find(q, from) {
+    if (q === undefined && !this.finder.hidden) { this.finder.querySelector("input").select(); return; }
+    this.finder.hidden = false;
+    const input = h("input", { type: "search", placeholder: "Find in this PDF", "aria-label": "Find in this PDF", value: q || "", autocapitalize: "off", autocomplete: "off", spellcheck: false, oninput: debounce(() => this.#search(input.value), 260), onkeydown: e => { e.stopPropagation(); if (e.key === "Enter") { e.preventDefault(); this.#step(e.shiftKey ? -1 : 1); } if (e.key === "Escape") this.#endFind(); } });
+    this.count = h("span.count", { "aria-live": "polite" });
+    fill(this.finder, icon("search", 20), input, this.count, btn("up", "Previous", () => this.#step(-1)), btn("down", "Next", () => this.#step(1)), btn("close", "Close", () => this.#endFind()));
+    if (q) this.#search(q, from); else input.focus();
+  }
+  #endFind() { this.view.scroll.focus({ preventScroll: true }); this.finder.hidden = true; this.found = null; this.view.setHits(new Map()); }
+  async #search(q, from) {
+    const run = (this.searching = {}), query = parseQuery(q || "");
+    this.found = null;
+    if (!query.terms.length) { this.count.textContent = ""; return this.view.setHits(new Map()); }
+    this.count.textContent = "Searching";
+    let t = this.text ||= await lib.text(this.doc);
+    if (!t?.p || t.id !== this.doc.base.id) t = this.text = await readText(this.doc, this.pdf, this.stop.signal);
+    if (run !== this.searching || !t) return;
+    const list = [];
+    this.view.pages.forEach((p, i) => {
+      if (p.src >= 0) for (const hit of matches(t.p[p.src] || "", query, { folded: t.f?.[p.src], ocr: !!t.o?.[p.src], max: 500 })) list.push({ i, key: p.key, src: p.src, hit });
+      for (const o of this.model.onPage(p.key)) if (o.k === "text" && matches(o.t, query).length) list.push({ i, key: p.key, o });
+    });
+    if (!list.length) { const none = (this.scans || []).length > this.pdf.count / 2; this.count.textContent = none ? "Not found. This is a scan: recognize its text first" : "Not found"; return this.view.setHits(new Map()); }
+    this.found = { list, now: 0, t };
+    const start = from ?? this.view.current;
+    this.found.now = Math.max(0, list.findIndex(x => x.i >= start));
+    await this.#show(true);
+  }
+  #step(d) { if (!this.found) return; const n = this.found.list.length; this.found.now = (this.found.now + d + n) % n; this.#show(true); }
+  async #show(move) {
+    const f = this.found, cur = f.list[f.now], map = new Map(), near = new Set(f.list.slice(Math.max(0, f.now - 60), f.now + 60).map(x => x.key));
+    this.count.textContent = `${f.now + 1} of ${f.list.length}`;
+    const quads = async x => {
+      if (x.o) { const a = boxPoint(x.o, 0, 0), b = boxPoint(x.o, x.o.wd, 0), c = boxPoint(x.o, x.o.wd, boxHeight(x.o)), d = boxPoint(x.o, 0, boxHeight(x.o)); return [[...a, ...b, ...c, ...d]]; }
+      const page = this.view.pages[x.i], g = await this.view.geo(page).catch(() => null);
+      if (!g) return [];
+      return g.quads(...x.hit);
+    };
+    for (const x of f.list) if (near.has(x.key)) { if (!map.has(x.key)) map.set(x.key, { quads: [], now: -1 }); const e = map.get(x.key); if (x === cur) e.now = e.quads.length; e.quads.push(await quads(x)); }
+    if (this.found !== f) return;
+    this.view.setHits(map);
+    if (move) { const e = map.get(cur.key), q = e?.quads[e.now]?.[0], page = this.view.pages[cur.i], at = q && this.view.toDisplay(page, (q[0] + q[4]) / 2, q[1]); this.view.goTo(cur.i, at ? { x: at[0], y: Math.max(1, at[1]) } : {}); }
+  }
+
+  // ---------- OCR ----------
+  async ocr() {
+    const t = await lib.text(this.doc), { pages } = this.view, here = pages[this.view.current].src, n = this.pdf.count;
+    const scans = Array.from({ length: n }, (_, i) => i).filter(i => needsOcr(t?.p?.[i]) && !t?.o?.[i]);
+    const choice = { which: scans.length ? "scans" : "page" };
+    const radio = (name, list, now, set) => h("fieldset", h("legend", name), list.map(([v, label, hint, off]) => h("label.pick", h("input", { type: "radio", name, checked: v === now, disabled: off, onchange: () => set(v) }), h("span", label, hint && h("small", hint)))));
+    const go = async () => { const list = choice.which === "scans" ? scans : choice.which === "page" ? [here] : Array.from({ length: n }, (_, i) => i); if (list.length && list[0] >= 0) this.#recognize(list); };
+    dialog({
+      title: "Recognize text",
+      body: [
+        radio("Pages", [["scans", `Pages without text (${scans.length})`, null, !scans.length], ["page", `Only page ${this.view.current + 1}`, null, here < 0], ["all", `All ${n} pages`, "Replaces the text this PDF already has"]], choice.which, v => (choice.which = v)),
+        radio("Language", [["tha+eng", "Thai and English"], ["eng", "English only", "Faster"]], settings.ocrLang, v => settings.set("ocrLang", v)),
+        radio("Method", [["device", "On this device", "Works offline. Shows exactly where each word is"], ["drive", "Google Drive OCR", "Better for Thai. Sends page images to your own Drive, finds the page but not the exact spot", !auth.connected]], settings.ocrEngine === "drive" && auth.connected ? "drive" : "device", v => settings.set("ocrEngine", v)),
+      ],
+      actions: [{ label: "Cancel" }, { label: "Recognize", kind: "primary", run: go }],
+    });
+  }
+  async #recognize(list) {
+    this.scanNote?.close();
+    const { recognize } = await import("./ocr.js"), stop = new AbortController(), bar = h("i"), text = h("span", `Reading page 1 of ${list.length}`);
+    const box = h(".job", h("div", text, h(".bar", bar)), h("button.plain.small", { type: "button", onclick: () => stop.abort() }, "Stop"));
+    this.stop.signal.addEventListener("abort", () => stop.abort());
+    this.stage.parentNode.append(box);
+    try {
+      const turn = src => this.view.pages.find(p => p.src === src)?.turn || 0;
+      const n = await recognize(this.doc, this.pdf, list, { turn, signal: stop.signal, onProgress: (d, all) => { bar.style.width = `${(d / all) * 100}%`; text.textContent = d < all ? `Reading page ${d + 1} of ${all}` : "Finishing"; } });
+      this.scans = (this.scans || []).filter(i => !list.includes(i));
+      if (settings.ocrInPdf) await lib.save(this.doc, { edited: true });
+      toast(stop.signal.aborted ? `Stopped. ${n} pages are searchable now.` : n === 1 ? "The text on this page is searchable now." : `${n} pages are searchable now.`);
+      sync.kick();
+    } catch (e) { console.warn(e); toast(`Text recognition stopped: ${e.message || e}`, { kind: "bad", ms: 8000 }); } finally { box.remove(); }
+  }
+
+  // ---------- out of the app ----------
+  async export() {
+    this.pen.endText();
+    const plain = { v: false };
+    dialog({
+      title: "Share or save a copy",
+      body: h("div", h("label.pick", h("input", { type: "radio", name: "what", checked: true, onchange: () => (plain.v = false) }), h("span", "With my annotations", h("small", "Every PDF program shows them"))), h("label.pick", h("input", { type: "radio", name: "what", onchange: () => (plain.v = true) }), h("span", "Original, without annotations"))),
+      actions: [{ label: "Cancel" }, { label: isIOS ? "Share" : "Save", kind: "primary", run: () => { exportDoc(this.doc, plain.v); } }],
+    });
+  }
+
+  // ---------- keyboard ----------
+  #key(e) {
+    if (e.target.closest?.("input,textarea,select,dialog,.menu") || document.querySelector("dialog[open]")) return;
+    const mod = e.ctrlKey || e.metaKey, k = e.key.toLowerCase(), { pen, view } = this, sc = view.scroll;
+    const did = () => { e.preventDefault(); e.stopPropagation(); };
+    if (mod) {
+      if (k === "z") { did(); this.#undo(e.shiftKey); } else if (k === "y") { did(); this.#undo(true); }
+      else if (k === "f") { did(); this.find(); } else if (k === "s") { did(); this.doc.local ? this.export() : this.#publish(); }
+      else if (k === "=" || k === "+") { did(); view.zoomTo(view.S * 1.2); } else if (k === "-") { did(); view.zoomTo(view.S / 1.2); } else if (k === "0") { did(); view.fit(); }
+      else if (k === "c" && (pen.textSel || pen.sel)) { did(); if (pen.textSel) this.#copy(pen.textSel.geo.slice(pen.textSel.a, pen.textSel.b)); else { pen.copySel(); toast("Copied"); } }
+      else if (k === "d" && pen.sel) { did(); pen.duplicate(); }
+      return;
+    }
+    const tool = { v: "read", p: "pen", h: "hl", e: "erase", l: "lasso", s: "shape", t: "text" }[k];
+    if (tool && !e.altKey) { did(); pen.setTool(tool); }
+    else if (e.key === "Escape") { did(); if (!this.finder.hidden) this.#endFind(); else if (pen.sel || pen.textSel) { pen.select(null); pen.clearText(); } else if (pen.opts.tool !== "read") pen.setTool("read"); }
+    else if ((e.key === "Delete" || e.key === "Backspace") && pen.sel) { did(); pen.deleteSel(); }
+    else if (e.key === " ") { did(); pen.space = true; view.host.classList.add("hand"); }
+    else if (e.key === "PageDown" || e.key === "ArrowRight") { did(); view.step(1); } else if (e.key === "PageUp" || e.key === "ArrowLeft") { did(); view.step(-1); }
+    else if (e.key === "ArrowDown" || e.key === "ArrowUp") { did(); const d = e.key === "ArrowDown" ? 1 : -1, was = sc.scrollTop; sc.scrollBy(0, 80 * d); if (view.flow === "x" && sc.scrollTop === was) view.step(d); }
+    else if (e.key === "Home") { did(); view.goTo(0); } else if (e.key === "End") { did(); view.goTo(1e9); }
+  }
+}
+
+// Annotations of one page onto a canvas (covers and thumbnails)
+async function paintPage(ctx, objs, picture) {
+  const rank = o => (o.k === "img" ? 0 : o.k === "hl" || o.k === "mark" ? 1 : 2);
+  for (const o of objs.sort((a, b) => rank(a) - rank(b) || a.z - b.z)) {
+    if (o.k !== "text" && o.k !== "img") { drawOn(ctx, o); continue; }
+    ctx.save();
+    ctx.translate(o.x, o.y);
+    ctx.rotate((o.r || 0) * Math.PI / 180);
+    if (o.k === "img") { const b = await picture(o.a).catch(() => null); if (b) { const bmp = await createImageBitmap(b); if (o.cr) { ctx.beginPath(); ctx.rect(0, 0, o.wd, o.ht); ctx.clip(); } ctx.drawImage(bmp, ...(o.cr || [0, 0, o.wd, o.ht])); bmp.close(); } }
+    else { if (o.bg) { ctx.fillStyle = o.bg; ctx.fillRect(0, 0, o.wd, boxHeight(o)); } ctx.fillStyle = o.c; ctx.font = `${o.fs}px ${NOTE_FONT}`; (o.ln || [o.t]).forEach((l, i) => ctx.fillText(l, 0, o.fs * (BASE + i * LINE))); }
+    ctx.restore();
+  }
+}
+
+export async function exportDoc(doc, plain) {
+  if (PREVIEW) return toast("Saving a copy works in your own copy of the app, not in this preview.");
+  const t = toast("Preparing the PDF", { ms: 60000 });
+  try {
+    const src = plain && doc.has ? files.open(doc.base) : await sync.build(doc), file = await toFile(src, doc.name);
+    t.close();
+    if (isTouch && navigator.canShare?.({ files: [file] })) { try { await navigator.share({ files: [file] }); return; } catch (e) { if (e.name === "AbortError") return; if (e.name === "NotAllowedError") { toast("The PDF is ready.", { action: "Share", ms: 20000, run: () => navigator.share({ files: [file] }).catch(() => {}) }); return; } } }
+    if (self.showSaveFilePicker) {
+      try { const f = await showSaveFilePicker({ suggestedName: doc.name, types: [{ description: "PDF", accept: { "application/pdf": [".pdf"] } }] }), w = await f.createWritable(); await w.write(file); await w.close(); toast("Saved"); return; } catch (e) { if (e.name === "AbortError") return; }
+    }
+    const url = URL.createObjectURL(file), a = h("a", { href: url, download: doc.name });
+    document.body.append(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+  } catch (e) { t.close(); toast(`The copy could not be made: ${e.message}`, { kind: "bad" }); }
+}

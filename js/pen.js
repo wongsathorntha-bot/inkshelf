@@ -1,0 +1,723 @@
+// Everything the pencil, fingers and mouse do on the page.
+import { Emitter, h, uid, clamp, isTouch } from "./util.js";
+import { db, settings } from "./db.js";
+import { packed } from "./files.js";
+import { bounds, union, hit, inLasso, moved, eraseAt, simplify, recognize, straight, textHeight, frameOf, fitIn, fillMode, NOTE_FONT, LINE } from "./objects.js";
+
+export const PENS = ["#17233B", "#1F49C7", "#D8343B", "#17803D", "#7A3FC4"];
+export const MARKERS = ["#FFE552", "#A8F0A0", "#A5DCFF", "#FFB8D9", "#FFCF8F"];
+const DEFAULT = {
+  tool: "read",
+  pen: { s: "ball", c: PENS[0], w: 1.4 },
+  hl: { mode: "text", c: MARKERS[0], w: 12, line: PENS[2] }, // mode: text | free | ul | st
+  erase: { part: false, r: 9, only: false },
+  shape: { s: "rect", c: PENS[2], w: 1.6, f: false },
+  text: { c: PENS[0], fs: 13, bg: "" },
+  colors: [], // own colours
+};
+let clipboard = null;
+
+export class Pen extends Emitter {
+  sel = null;   // { page, ids }
+  textSel = null; // { page, a, b, quads, geo }
+  act = null;
+  #touches = 0;
+  #pinched = false;
+  #palm = new Set();
+  #penAt = -1e9;
+  #spin = { at: 0, last: 0, sum: 0, low: 0, turned: 0 }; // the mouse wheel, when it turns pages
+
+  constructor(view, model) {
+    super();
+    Object.assign(this, { view, model, el: view.host, opts: structuredClone(DEFAULT), penSeen: false });
+    const on = (t, f, o) => this.el.addEventListener(t, f.bind(this), o);
+    on("pointerdown", this.#down); on("pointermove", this.#move); on("pointerup", this.#up); on("pointercancel", this.#cancel);
+    for (const t of ["touchstart", "touchmove", "touchend", "touchcancel"]) on(t, this.#touch, { passive: false });
+    on("wheel", this.#wheel, { passive: false });
+    for (const t of ["gesturestart", "gesturechange", "gestureend"]) on(t, this.#gesture, { passive: false });
+    on("contextmenu", e => { if (isTouch || this.opts.tool !== "read") e.preventDefault(); });
+    on("dblclick", e => { if (this.opts.tool === "read" && !e.target.closest(".sel,.editor")) this.#pickWord(e.clientX, e.clientY); });
+    view.on("layout", () => { this.#placeSel(); this.#placeEditor(); });
+    view.on("ink", ids => { if (this.sel && ids.some(i => this.sel.ids.includes(i))) { const ids2 = this.sel.ids.filter(i => this.model.get(i)); ids2.length ? this.#placeSel() : this.select(null); } });
+    view.on("drawn", p => { if (this.opts.tool === "read" || this.opts.tool === "hl") view.geo(p).then(g => { p.g = g; }, () => {}); });
+  }
+  async load() {
+    const saved = await db.get("kv", "pen");
+    if (saved) { for (const k in DEFAULT) if (saved[k] !== undefined) this.opts[k] = typeof DEFAULT[k] === "object" && !Array.isArray(DEFAULT[k]) ? { ...DEFAULT[k], ...saved[k] } : saved[k]; this.penSeen = !!saved.penSeen; }
+    this.opts.tool = "read";
+    this.#mode();
+  }
+  save() { db.put("kv", "pen", { ...this.opts, penSeen: this.penSeen }); }
+  set(key, props) { if (typeof this.opts[key] === "object") Object.assign(this.opts[key], props); else this.opts[key] = props; this.#mode(); this.save(); this.emit("opts"); }
+  setTool(t) {
+    if (this.editor) this.endText();
+    if (t !== this.opts.tool) { this.last = this.opts.tool; this.select(null); this.clearText(); }
+    this.opts.tool = t;
+    this.#mode();
+    if (t === "hl" || t === "read") for (const p of this.view.pages) if (p.el && !p.g) this.view.geo(p).then(g => { p.g = g; }, () => {});
+    this.save();
+    this.emit("opts");
+  }
+  get fingerDraws() { return settings.finger === "on" || (settings.finger === "auto" && !this.penSeen); }
+  #mode() {
+    const t = this.opts.tool, el = this.el;
+    el.classList.toggle("reading", t === "read");
+    el.dataset.tool = t;
+    const r = Math.round(this.opts.erase.r);
+    el.style.setProperty("--cur", t === "erase" ? `url("data:image/svg+xml,${encodeURIComponent(`<svg xmlns='http://www.w3.org/2000/svg' width='${2 * r + 2}' height='${2 * r + 2}'><circle cx='${r + 1}' cy='${r + 1}' r='${r}' fill='rgba(255,255,255,.5)' stroke='#17233B'/></svg>`)}") ${r + 1} ${r + 1}, cell` : t === "text" ? "text" : t === "read" ? "auto" : "crosshair");
+  }
+
+  // ---------- pointers ----------
+  #down(e) {
+    if (e.target.closest?.(".sel,.editor,.grab")) return;
+    const type = e.pointerType, now = performance.now();
+    this.byMouse = type === "mouse";
+    if (type === "pen") {
+      this.#penAt = now;
+      if (!this.penSeen) { this.penSeen = true; this.save(); this.emit("opts"); }
+      if (this.view.pinching) this.view.pinchEnd(); // the palm landed first and looked like two fingers
+    }
+    if (type === "touch" && (this.#pinched || (this.penSeen && (this.act?.pen || now - this.#penAt < 450)))) { this.#palm.add(e.pointerId); return; } // the hand resting while writing
+    if (this.act) { if (!(type === "pen" && !this.act.pen)) return; this.#abort(); } // the pencil always wins over a finger
+    if (this.editor) { this.endText(); e.preventDefault(); return; }
+    let act = null;
+    const slot = e.target.closest?.(".slotbtn");
+    if (slot) { if (e.button === 0) { const page = this.view.at(e.clientX, e.clientY).page; act = this.#pan(e, null, () => this.#openBox(page, +slot.dataset.i)); } }
+    else if (e.target.closest?.(".adder")) { if (e.button === 0) act = this.#pan(e, null, () => this.emit("add")); } // a tap adds a page, a drag still moves the pages
+    else if (e.button === 1 || (this.space && e.button === 0)) act = this.#pan(e);
+    else if (e.button === 0 || e.button === 5) {
+      const tool = e.button === 5 || e.buttons & 32 ? "erase" : this.opts.tool; // the eraser end of a Windows pen
+      const had = this.sel || this.textSel;
+      if (tool !== "read" && tool !== "text" && !(type === "touch" && !this.fingerDraws)) this.view.finish();
+      if (had && tool !== "lasso") { this.select(null); this.clearText(); }
+      if (tool === "read") act = this.#read(e, had);
+      else if (type === "touch" && !this.fingerDraws) act = this.#pan(e, had);
+      else act = { pen: this.#ink, hl: this.#marker, erase: this.#erase, lasso: this.#lasso, shape: this.#shape, text: this.#pan }[tool].call(this, e);
+    }
+    if (!act) return;
+    Object.assign(act, { id: e.pointerId, pen: type === "pen" });
+    this.act = act;
+    if (!act.native) { try { this.el.setPointerCapture(e.pointerId); } catch {} e.preventDefault(); }
+  }
+  #move(e) {
+    if (e.pointerType === "pen") this.#penAt = performance.now();
+    const a = this.act;
+    if (!a || a.id !== e.pointerId) return;
+    const all = e.getCoalescedEvents?.();
+    a.move?.(all?.length ? all : [e], e);
+  }
+  #up(e) {
+    this.#palm.delete(e.pointerId);
+    const a = this.act;
+    if (!a || a.id !== e.pointerId) return;
+    this.act = null;
+    a.up?.(e);
+  }
+  #cancel(e) {
+    this.#palm.delete(e.pointerId);
+    const a = this.act;
+    if (a?.id !== e.pointerId) return;
+    if (a.pen && a.keep) { this.act = null; a.up(e); } else this.#abort(); // the system interrupted the pencil: what was written stays
+  }
+  #abort() { const a = this.act; this.act = null; a?.cancel?.(); this.view.clearLive(); }
+
+  // Two fingers: zoom and move, in every tool
+  #touch(e) {
+    if (e.type === "touchstart") this.hush = false;
+    else if (e.type === "touchend" && this.hush && e.cancelable) e.preventDefault(); // the tap opened a menu: no click may follow, it would close it again
+    const t = [...e.touches].filter(x => x.touchType !== "stylus");
+    this.#touches = t.length;
+    if (e.type === "touchstart" && this.opts.tool !== "read" && e.cancelable && !e.target.closest?.(".editor,.sel")) e.preventDefault();
+    if (this.#zoomByTouch(e, t)) return;
+    if (this.act?.holding && e.cancelable) e.preventDefault();
+    const palm = this.penSeen && performance.now() - this.#penAt < 450; // a resting hand can look like two fingers
+    if (t.length === 1 && !this.act) this.#nativePull(e, t[0]);
+    else if (this.pulling) this.#nativePull(e, null);
+    if (t.length >= 2 && !this.act?.pen && (this.view.pinching || !palm)) {
+      if (e.cancelable) e.preventDefault();
+      const r = this.view.scroll.getBoundingClientRect(), [a, b] = t, x = (a.clientX + b.clientX) / 2 - r.left, y = (a.clientY + b.clientY) / 2 - r.top, d = Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
+      if (!this.two) { this.#abort(); this.#pinched = true; this.two = { x, y, d }; }
+      if (this.view.pinching) this.view.pinchMove(x, y, d / this.d0);
+      else if (Math.abs(d - this.two.d) > 9 || Math.hypot(x - this.two.x, y - this.two.y) > 6) { this.d0 = d; this.view.pinchStart(x, y); } // a still hand changes nothing
+    } else {
+      this.two = null;
+      if (this.view.pinching && this.#pinched && e.type !== "touchmove") this.view.pinchEnd();
+    }
+    if (!t.length) this.#pinched = false;
+  }
+  // The browser is scrolling, reaches the end, and the finger goes on: that is a pull too
+  #nativePull(e, t) {
+    const v = this.view;
+    if (e.type !== "touchmove" || !t) { if (this.pulling) { this.pulling = null; v.drop(0, 0, e.type === "touchend"); } return; }
+    if (v.flow === "x" || this.opts.tool !== "read") return;
+    if (!this.pulling) { if (v.atEnd) { this.pulling = { y: t.clientY }; v.grab(); } return; }
+    if (!v.atEnd) { this.pulling = null; v.drop(0, 0, false); return; }
+    v.drag(0, this.pulling.y - t.clientY);
+    this.pulling.y = t.clientY;
+  }
+  // Pages side by side: the wheel turns pages, except where the page itself is larger than the screen
+  #turnByWheel(e) {
+    e.preventDefault();
+    const v = this.view, sc = v.scroll, k = e.deltaMode === 1 ? 32 : e.deltaMode === 2 ? 400 : 1, dx = (e.shiftKey ? e.deltaX || e.deltaY : e.deltaX) * k, dy = e.shiftKey ? 0 : e.deltaY * k, now = e.timeStamp, w = this.#spin;
+    const quiet = now - w.at, side = Math.abs(dx) > Math.abs(dy), d = side ? dx : dy, size = Math.abs(d), p = v.pages[v.current];
+    w.at = now;
+    if (quiet > 160) { w.sum = 0; w.low = Infinity; w.free = true; }
+    const from = side ? sc.scrollLeft : sc.scrollTop, to = side ? clamp(from + d, p.slot, p.slot + p.span - v.vw) : clamp(from + d, 0, Math.max(0, v.tall - v.vh));
+    if (Math.abs(to - from) > 0.5 && now - w.turned > 400) { if (side) sc.scrollLeft = to; else sc.scrollTop = to; w.free = false; w.low = size; w.sum = 0; w.inside = now; return; }
+    // One flick of a trackpad goes on for a second with ever smaller steps: it turns one page. A stronger step is a new flick.
+    const notch = size >= 90 && quiet > 24, fresh = w.free || notch || size > w.low * 1.5 + 10;
+    w.low = Math.min(w.low, size);
+    if (!fresh || now - w.turned < (notch ? 170 : 300) || (!notch && now - (w.inside || 0) < 250)) return;
+    w.sum += d;
+    if (Math.abs(w.sum) < (notch ? 1 : 36)) { w.free = true; return; }
+    Object.assign(w, { sum: 0, free: false, turned: now, low: size });
+    v.turn(Math.sign(d), d < 0 && !side); // going back up leads to the lower end of the page before
+  }
+  #wheel(e) {
+    if ((e.ctrlKey || e.metaKey) && e.target.closest?.(".inbox")) { // over a picture in its box
+      e.preventDefault();
+      this.#zoomTo(Math.exp(-clamp(e.deltaY * (e.deltaMode ? 20 : 1), -60, 60) * 0.0085), this.view.at(e.clientX, e.clientY, this.sel.page));
+      clearTimeout(this.wt);
+      this.wt = setTimeout(() => this.#keepFrame(), 250);
+      return;
+    }
+    if (!e.ctrlKey && !e.metaKey) { if (this.view.flow === "x") this.#turnByWheel(e); return; }
+    e.preventDefault();
+    const r = this.view.scroll.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
+    if (!this.view.pinching) { this.wk = 1; this.view.pinchStart(x, y); }
+    this.wk *= Math.exp(-clamp(e.deltaY * (e.deltaMode ? 20 : 1), -60, 60) * 0.0085);
+    this.view.pinchMove(x, y, this.wk);
+    clearTimeout(this.wt);
+    this.wt = setTimeout(() => this.view.pinchEnd(), 130);
+  }
+  #gesture(e) { // trackpad pinch in Safari on the Mac
+    e.preventDefault();
+    if (isTouch) return;
+    const r = this.view.scroll.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
+    if (e.type === "gesturestart") this.view.pinchStart(x, y);
+    else if (this.view.pinching) e.type === "gesturechange" ? this.view.pinchMove(x, y, e.scale) : this.view.pinchEnd();
+  }
+
+  #pan(e, had, tap) {
+    const v = this.view, x0 = e.clientX, y0 = e.clientY;
+    let x = x0, y = y0, vx = 0, vy = 0, t = performance.now(), go = false;
+    v.grab();
+    return {
+      move: (_, m) => {
+        const now = performance.now(), dt = Math.max(1, now - t), dx = m.clientX - x, dy = m.clientY - y;
+        if (!go && Math.hypot(m.clientX - x0, m.clientY - y0) < 6) return;
+        go = true; x = m.clientX; y = m.clientY; t = now;
+        v.drag(-dx, -dy);
+        const k = Math.min(1, dt / 40);
+        vx += (dx / dt - vx) * k; vy += (dy / dt - vy) * k;
+      },
+      up: m => {
+        const still = !go || performance.now() - t > 70 || (e.pointerType === "mouse" && v.flow !== "x");
+        still ? v.drop() : v.drop(vx, vy);
+        if (!go) tap ? tap() : this.#tap(m, had);
+      },
+      cancel: () => v.drop(0, 0, false),
+    };
+  }
+
+  // ---------- reading: scroll, select text, follow links ----------
+  #read(e, had) {
+    const v = this.view, at = v.at(e.clientX, e.clientY), g = at.page.g;
+    if (e.pointerType === "mouse") {
+      const pos = at.inside && g ? g.at(at.x, at.y, 5) : -1;
+      if (pos < 0) return this.#pan(e, had);
+      let to = pos;
+      return {
+        move: (_, m) => { const q = v.at(m.clientX, m.clientY, at.page); to = g.at(q.x, q.y); this.#pickText(at.page, g, pos, to); },
+        up: m => (to === pos ? this.#tap(m, had) : this.#offerText()),
+        cancel: () => this.clearText(),
+      };
+    }
+    // finger or pencil: the browser scrolls (sideways and at the end this app does); holding still selects a word, then dragging extends it
+    const x0 = e.clientX, y0 = e.clientY, pan = v.flow === "x" || v.atEnd ? this.#pan(e, had) : null;
+    let word = null, off = false;
+    const act = {
+      native: true, holding: !!pan,
+      move: (_, m) => {
+        if (pan && !word) pan.move(_, m);
+        if (word) { const q = v.at(m.clientX, m.clientY, at.page), p = at.page.g.at(q.x, q.y); this.#pickText(at.page, at.page.g, p < word[0] ? word[1] : word[0], p < word[0] ? p : Math.max(p, word[1])); }
+        else if (Math.hypot(m.clientX - x0, m.clientY - y0) > 9) { off = true; clearTimeout(timer); }
+      },
+      up: m => { clearTimeout(timer); if (word) { pan?.cancel(); this.#offerText(); } else if (pan) pan.up(m); else if (!off) this.#tap(m, had); },
+      cancel: () => { clearTimeout(timer); pan?.cancel(); if (word) this.#offerText(); },
+    };
+    const timer = setTimeout(async () => {
+      const geo = await v.geo(at.page).catch(() => null);
+      if (this.act !== act || !geo) return;
+      at.page.g = geo;
+      const pos = geo.at(at.x, at.y, 12);
+      if (pos < 0) return;
+      word = geo.word(pos);
+      act.holding = true;
+      this.#pickText(at.page, geo, ...word);
+    }, 420);
+    return act;
+  }
+  #pickText(page, geo, a, b) {
+    if (a > b) [a, b] = [b, a];
+    [a, b] = geo.trim(a, b);
+    const quads = geo.quads(a, b);
+    this.textSel = quads.length ? { page, geo, a, b, quads } : null;
+    this.view.pick(page, quads);
+  }
+  async #pickWord(x, y) {
+    const at = this.view.at(x, y), g = at.inside && (await this.view.geo(at.page).catch(() => null)), pos = g ? g.at(at.x, at.y, 5) : -1;
+    if (pos < 0) return;
+    this.#pickText(at.page, g, ...g.word(pos));
+    this.#offerText();
+  }
+  #offerText() { if (this.textSel) this.emit("text", this.textSel); }
+  clearText() { if (!this.textSel) return; this.textSel = null; this.view.pick(null); this.emit("text", null); }
+  extendText(end, x, y) { // dragging a selection handle
+    const t = this.textSel;
+    if (!t) return;
+    const q = this.view.at(x, y, t.page), p = t.geo.at(q.x, q.y);
+    if (end ? p > t.a : p < t.b) this.#pickText(t.page, t.geo, end ? t.a : p, end ? p : t.b);
+  }
+  // Selected text -> highlight, underline or strike-through
+  markText(m, c) {
+    const t = this.textSel;
+    if (!t) return;
+    this.model.add({ k: "mark", p: t.page.key, m, c, q: t.quads, t: t.geo.slice(t.a, t.b), ...(m === "hl" && this.#onDark(t.page, t.quads) && { b: "n" }) });
+    this.clearText();
+  }
+  #onDark(page, quads) { return this.view.dark(page, quads.flatMap(q => [[q[0], q[1]], [q[2], q[3]], [q[4], q[5]], [q[6], q[7]]])); }
+
+  async #tap(e, had) {
+    const v = this.view, at = v.at(e.clientX, e.clientY), tool = this.opts.tool;
+    if (had) return;
+    const objs = at.inside ? this.model.onPage(at.page.key).reverse() : [], r = (e.pointerType === "mouse" ? 4 : 9) / v.S;
+    if (tool === "text") { const o = objs.find(x => x.k === "text" && hit(x, at.x, at.y, r)); if (at.inside) this.editText(at.page, o, at.x, at.y); return; }
+    const box = at.inside ? v.boxAt(at.page, at.x, at.y) : null, empty = box && !box.o;
+    if (tool === "lasso") { const o = objs.find(x => hit(x, at.x, at.y, r)); if (!o && empty) return this.#openBox(at.page, box.i); this.select(o ? { page: at.page, ids: [o.id] } : null); return; }
+    if (tool !== "read") { // the finger does not draw: its taps still reach the picture boxes
+      if (e.pointerType === "touch" && !this.fingerDraws && box) empty ? this.#openBox(at.page, box.i) : this.select({ page: at.page, ids: [box.o.id] });
+      return;
+    }
+    const o = objs.find(x => (x.k === "text" || x.k === "mark" || x.bx !== undefined) && hit(x, at.x, at.y, 1));
+    if (o?.k === "img") return this.select({ page: at.page, ids: [o.id] });
+    if (o) return this.emit("object", { page: at.page, o });
+    if (empty) return this.#openBox(at.page, box.i);
+    if (at.inside && at.page.src >= 0) {
+      at.page.links ||= await this.#links(at.page);
+      const l = at.page.links.find(k => at.x >= k.box[0] - 2 && at.x <= k.box[2] + 2 && at.y >= k.box[1] - 2 && at.y <= k.box[3] + 2);
+      if (l) return this.emit("link", l);
+    }
+    this.emit("tap");
+  }
+  #openBox(page, i) { this.hush = true; this.emit("box", { page, i }); }
+  async #links(p) {
+    const { view: [x0, , , y1], unit: u } = this.view.infos[p.src];
+    return (await (await this.view.pdf.page(p.src)).getAnnotations()).filter(a => a.subtype === "Link" && (a.url || a.dest || a.action)).map(a => ({ url: a.url, dest: a.dest, action: a.action, box: [(a.rect[0] - x0) * u, (y1 - a.rect[3]) * u, (a.rect[2] - x0) * u, (y1 - a.rect[1]) * u] }));
+  }
+
+  // ---------- pen ----------
+  #ink(e) {
+    const v = this.view, start = v.at(e.clientX, e.clientY), page = start.page, o = this.opts.pen;
+    if (!start.inside) return this.#pan(e);
+    const real = e.pointerType === "pen" && e.pressure > 0, pts = [], S = v.S;
+    const obj = { k: "pen", p: page.key, s: o.s, c: o.c, w: o.w, pts, ...(!real && { np: 1 }) };
+    const press = p => (real ? Math.min(1, Math.max(0.04, p) ** 0.62) : 0.5);
+    let shape = null, frame = 0, hold = 0, hx = e.clientX, hy = e.clientY;
+    const add = ev => { const q = v.at(ev.clientX, ev.clientY, page), n = pts.length; if (n && Math.hypot(q.x - pts[n - 3], q.y - pts[n - 2]) * S < 0.7) return; pts.push(q.x, q.y, press(ev.pressure)); };
+    const draw = extra => { frame = 0; v.sketch(page, (ctx, on) => on(ctx, shape || (extra?.length ? { ...obj, pts: pts.concat(extra) } : obj))); };
+    const wait = () => { clearTimeout(hold); hold = setTimeout(() => { const r = recognize(flat(pts)); if (r) { shape = { k: "shape", p: page.key, c: o.c, w: o.w, ...r }; draw(); navigator.vibrate?.(8); } }, 560); };
+    add(e); draw(); wait();
+    return {
+      keep: true,
+      move: (all, m) => {
+        if (shape) { if (shape.s === "line") { const q = v.at(m.clientX, m.clientY, page); shape.pts = straight(shape.pts[0], shape.pts[1], q.x, q.y); frame ||= requestAnimationFrame(() => draw()); } return; }
+        for (const ev of all) add(ev);
+        if (Math.hypot(m.clientX - hx, m.clientY - hy) > 3) { hx = m.clientX; hy = m.clientY; wait(); }
+        const next = real ? (m.getPredictedEvents?.() || []).slice(0, 3).flatMap(ev => { const q = v.at(ev.clientX, ev.clientY, page); return [q.x, q.y, press(ev.pressure)]; }) : null;
+        frame ||= requestAnimationFrame(() => draw(next));
+      },
+      up: () => {
+        clearTimeout(hold); cancelAnimationFrame(frame);
+        this.model.add(shape || { ...obj, pts: simplify(pts, 3, 0.2 / S) });
+        v.clearLive();
+      },
+      cancel: () => { clearTimeout(hold); cancelAnimationFrame(frame); },
+    };
+  }
+
+  // ---------- highlighter: along the text, or freehand where there is no text ----------
+  #marker(e) {
+    const v = this.view, at = v.at(e.clientX, e.clientY), page = at.page, o = this.opts.hl;
+    if (!at.inside) return this.#pan(e);
+    const g = page.g, a = o.mode !== "free" && g ? g.at(at.x, at.y, 9) : -1;
+    let frame = 0;
+    if (a >= 0) {
+      const m = o.mode === "text" ? "hl" : o.mode, c = m === "hl" ? o.c : o.line;
+      let b = a, quads = [], dark = null;
+      return {
+        move: (_, ev) => {
+          const q = v.at(ev.clientX, ev.clientY, page);
+          b = g.at(q.x, q.y);
+          quads = g.quads(Math.min(a, b), Math.max(a, b));
+          dark ??= quads.length ? this.#onDark(page, quads) : null;
+          frame ||= requestAnimationFrame(() => { frame = 0; v.sketch(page, (ctx, on) => quads.length && on(ctx, { k: "mark", m, c, q: quads, b: dark ? "n" : "" }), dark ? "" : "multiply"); });
+        },
+        up: () => {
+          cancelAnimationFrame(frame);
+          const [from, to] = g.trim(Math.min(a, b), Math.max(a, b)), q = g.quads(from, to);
+          if (q.length) this.model.add({ k: "mark", p: page.key, m, c, q, t: g.slice(from, to), ...(dark && m === "hl" && { b: "n" }) });
+          v.clearLive();
+        },
+        cancel: () => cancelAnimationFrame(frame),
+      };
+    }
+    const pts = [at.x, at.y], dark = v.dark(page, [[at.x, at.y], [at.x + 9, at.y], [at.x - 9, at.y], [at.x, at.y + 9]]);
+    const obj = { k: "hl", p: page.key, c: o.mode === "ul" || o.mode === "st" ? o.line : o.c, w: o.mode === "ul" || o.mode === "st" ? 1.4 : o.w, pts, ...(dark && { b: "n" }) };
+    const draw = () => { frame = 0; v.sketch(page, (ctx, on) => on(ctx, obj), dark ? "" : "multiply"); };
+    return {
+      keep: true,
+      move: all => { for (const ev of all) { const q = v.at(ev.clientX, ev.clientY, page), n = pts.length; if (Math.hypot(q.x - pts[n - 2], q.y - pts[n - 1]) * v.S > 1) pts.push(q.x, q.y); } frame ||= requestAnimationFrame(draw); },
+      up: () => {
+        cancelAnimationFrame(frame);
+        const n = pts.length;
+        if (n >= 4) {
+          let off = 0;
+          for (let i = 0; i < n; i += 2) off = Math.max(off, Math.abs(pts[i + 1] - (pts[1] + (pts[n - 1] - pts[1]) * (pts[i] - pts[0]) / ((pts[n - 2] - pts[0]) || 1e-6))));
+          const wide = Math.abs(pts[n - 2] - pts[0]);
+          this.model.add({ ...obj, pts: wide > 24 && off < Math.max(4, wide * 0.035) ? straight(pts[0], pts[1], pts[n - 2], pts[n - 1]) : simplify(pts, 2, 0.3 / v.S) });
+        }
+        v.clearLive();
+      },
+      cancel: () => cancelAnimationFrame(frame),
+    };
+  }
+
+  // ---------- eraser ----------
+  #erase(e) {
+    const v = this.view, at = v.at(e.clientX, e.clientY), page = at.page, o = this.opts.erase, r = o.r / v.S;
+    const can = x => (o.only ? x.k === "hl" || x.k === "mark" : x.k === "pen" || x.k === "hl" || x.k === "shape" || x.k === "mark");
+    const left = new Map(); // id -> pieces that remain ([] = gone)
+    let px = at.x, py = at.y, frame = 0;
+    const objs = this.model.onPage(page.key).filter(can);
+    const draw = () => { frame = 0; const parts = [...left.values()].flat(); if (parts.length) v.sketch(page, (ctx, on) => parts.forEach(q => on(ctx, q)), "multiply"); else v.clearLive(); };
+    const rub = (x, y) => {
+      for (const obj of objs) {
+        const now = left.get(obj.id);
+        if (now && !now.length) continue;
+        if (o.part && (obj.k === "pen" || obj.k === "hl")) {
+          let cut = false;
+          const next = (now || [obj]).flatMap(q => { const b = bounds(q); if (Math.max(px, x) + r < b[0] || Math.min(px, x) - r > b[2] || Math.max(py, y) + r < b[1] || Math.min(py, y) - r > b[3]) return [q]; const p = eraseAt(q, px, py, x, y, r); if (!p) return [q]; cut = true; return p.map(pts => ({ ...q, pts })); });
+          if (cut) { if (!now) v.ghost([obj.id], true); left.set(obj.id, next); }
+        } else {
+          const steps = Math.max(1, Math.ceil(Math.hypot(x - px, y - py) / Math.max(1, r)));
+          for (let i = 0; i <= steps; i++) if (hit(obj, px + (x - px) * i / steps, py + (y - py) * i / steps, r)) { v.ghost([obj.id], true); left.set(obj.id, []); break; }
+        }
+      }
+      px = x; py = y;
+    };
+    rub(at.x, at.y);
+    return {
+      move: all => { for (const ev of all) { const q = v.at(ev.clientX, ev.clientY, page); rub(q.x, q.y); } frame ||= requestAnimationFrame(draw); },
+      up: () => {
+        cancelAnimationFrame(frame);
+        const changes = [];
+        for (const [id, parts] of left) { changes.push({ id, to: null }); for (const q of parts) changes.push({ id: uid(), to: q }); }
+        this.model.apply(changes);
+        v.clearLive();
+      },
+      cancel: () => { cancelAnimationFrame(frame); v.ghost([...left.keys()], false); },
+    };
+  }
+
+  // ---------- shapes ----------
+  #shape(e) {
+    const v = this.view, at = v.at(e.clientX, e.clientY), page = at.page, o = this.opts.shape;
+    if (!at.inside) return this.#pan(e);
+    const obj = { k: "shape", p: page.key, s: o.s, c: o.c, w: o.w, ...(o.f && (o.s === "rect" || o.s === "oval") && { f: o.c }), pts: [at.x, at.y, at.x, at.y] };
+    let frame = 0;
+    return {
+      move: (_, m) => {
+        const q = v.at(m.clientX, m.clientY, page);
+        if (o.s === "line" || o.s === "arrow") obj.pts = straight(at.x, at.y, q.x, q.y);
+        else { let w = q.x - at.x, ht = q.y - at.y; const a = Math.abs(w), b = Math.abs(ht); if (m.shiftKey || Math.abs(a - b) < 0.06 * Math.max(a, b)) { const d = Math.max(a, b); w = Math.sign(w) * d; ht = Math.sign(ht) * d; } obj.pts = [at.x, at.y, at.x + w, at.y + ht]; }
+        frame ||= requestAnimationFrame(() => { frame = 0; v.sketch(page, (ctx, on) => on(ctx, obj)); });
+      },
+      up: () => { cancelAnimationFrame(frame); const p = obj.pts; if (Math.hypot(p[2] - p[0], p[3] - p[1]) * v.S > 5) this.model.add(obj); v.clearLive(); },
+      cancel: () => cancelAnimationFrame(frame),
+    };
+  }
+
+  // ---------- lasso and selection ----------
+  #lasso(e) {
+    const v = this.view, at = v.at(e.clientX, e.clientY), page = at.page, had = this.sel, pts = [at.x, at.y];
+    this.select(null);
+    let frame = 0, far = 0;
+    return {
+      move: all => {
+        for (const ev of all) { const q = v.at(ev.clientX, ev.clientY, page); far = Math.max(far, Math.hypot(q.x - at.x, q.y - at.y) * v.S); pts.push(q.x, q.y); }
+        frame ||= requestAnimationFrame(() => { frame = 0; v.sketch(page, ctx => { ctx.beginPath(); for (let i = 0; i < pts.length; i += 2) ctx.lineTo(pts[i], pts[i + 1]); ctx.setLineDash([5 / v.S, 4 / v.S]); ctx.lineWidth = 1.5 / v.S; ctx.strokeStyle = "#1F49C7"; ctx.fillStyle = "rgba(31,73,199,.08)"; ctx.fill(); ctx.stroke(); }); });
+      },
+      up: ev => {
+        cancelAnimationFrame(frame);
+        v.clearLive();
+        if (far < 8) return this.#tap(ev, had);
+        const ids = this.model.onPage(page.key).filter(o => o.bx === undefined && inLasso(o, pts)).map(o => o.id); // pictures stay in their boxes
+        this.select(ids.length ? { page, ids } : null);
+      },
+      cancel: () => cancelAnimationFrame(frame),
+    };
+  }
+  select(sel) {
+    if (!sel && !this.sel) return;
+    this.sel = sel;
+    this.box?.remove();
+    this.box = null;
+    if (sel?.ids.length === 1 && this.model.get(sel.ids[0])?.bx !== undefined) {
+      this.box = h(".sel.inbox", { onpointerdown: e => this.#slide(e) });
+      this.view.sheet.append(this.box);
+      this.#placeSel();
+    } else if (sel) {
+      this.box = h(".sel", { onpointerdown: e => this.#drag(e) }, h(".grip", { dataset: { grip: "scale" } }), sel.ids.length === 1 && this.model.get(sel.ids[0])?.k === "text" && h(".grip.side", { dataset: { grip: "width" } }));
+      this.view.sheet.append(this.box);
+      this.#placeSel();
+    }
+    this.emit("select", sel);
+  }
+  selBox() { return union(this.sel.ids.map(i => this.model.get(i)).filter(Boolean).map(bounds)); }
+  #placeSel(b) {
+    if (!this.sel) return;
+    const live = this.view.pages.find(p => p.key === this.sel.page.key);
+    if (!live) return this.select(null);
+    this.sel.page = live;
+    const r = this.view.boxOnSheet(live, b || this.selBox()), m = this.box.classList.contains("inbox") ? 0 : 6;
+    Object.assign(this.box.style, { left: `${r[0] - m}px`, top: `${r[1] - m}px`, width: `${r[2] - r[0] + 2 * m}px`, height: `${r[3] - r[1] + 2 * m}px` });
+    this.emit("moved");
+  }
+  #drag(e) {
+    e.preventDefault(); e.stopPropagation();
+    const v = this.view, { page, ids } = this.sel, from = v.at(e.clientX, e.clientY, page), b = this.selBox(), grip = e.target.dataset.grip, one = this.model.get(ids[0]), objs = ids.map(i => this.model.get(i));
+    let dx = 0, dy = 0, k = 1, wd = one.wd;
+    const [ox, oy] = v.fromDisplay(page, ...(() => { const [ax, ay] = v.toDisplay(page, b[0], b[1]), [bx, by] = v.toDisplay(page, b[2], b[3]); return [Math.min(ax, bx), Math.min(ay, by)]; })()); // top left as seen
+    const move = m => {
+      if (m.pointerId !== e.pointerId) return;
+      const q = v.at(m.clientX, m.clientY, page);
+      if (grip === "scale") { const d0 = Math.hypot(from.x - ox, from.y - oy), d1 = Math.hypot(q.x - ox, q.y - oy); k = clamp(d1 / d0, 0.1, 12); v.nudge(ids, `translate(${ox} ${oy}) scale(${k}) translate(${-ox} ${-oy})`); this.#placeSel([ox + (b[0] - ox) * k, oy + (b[1] - oy) * k, ox + (b[2] - ox) * k, oy + (b[3] - oy) * k]); }
+      else if (grip === "width") { wd = Math.max(24, one.wd + (q.dx - from.dx)); this.#placeSel(bounds({ ...one, wd })); }
+      else { dx = q.x - from.x; dy = q.y - from.y; v.nudge(ids, `translate(${dx} ${dy})`); this.#placeSel([b[0] + dx, b[1] + dy, b[2] + dx, b[3] + dy]); }
+    };
+    const up = m => {
+      if (m.pointerId !== e.pointerId) return;
+      for (const [t, f] of [["pointermove", move], ["pointerup", up], ["pointercancel", up]]) this.box?.removeEventListener(t, f);
+      v.nudge(ids, null);
+      if (grip === "width") { if (wd !== one.wd) this.model.update(one.id, { wd, ln: wrap(one.t, wd, one.fs) }); return; }
+      if (Math.hypot(dx, dy) * v.S < 2 && k === 1) { this.#placeSel(); if (ids.length === 1 && one.k === "text" && m.type === "pointerup") { this.select(null); this.editText(page, one); } return; }
+      // dropped on another page?
+      const end = v.at(m.clientX, m.clientY), over = end.inside && end.page !== page && grip === undefined ? end.page : null;
+      let shift = [dx, dy];
+      if (over) shift = [end.x - from.x, end.y - from.y];
+      this.model.apply(objs.map(o => ({ id: o.id, to: { ...moved(o, ...shift, k, ox, oy), ...(over && { p: over.key }) } })));
+      if (over) this.select({ page: over, ids });
+      else this.#placeSel();
+    };
+    try { this.box.setPointerCapture(e.pointerId); } catch {}
+    for (const [t, f] of [["pointermove", move], ["pointerup", up], ["pointercancel", up]]) this.box.addEventListener(t, f);
+  }
+  deleteSel() { if (this.sel) this.model.remove(...this.sel.ids); }
+  recolor(c) {
+    if (!this.sel) return;
+    this.model.apply(this.sel.ids.map(id => { const o = this.model.get(id); return { id, to: { ...o, ...(o.c && { c }), ...(o.f && { f: c }) } }; }).filter(x => x.to.c));
+  }
+  copySel() { if (this.sel) clipboard = structuredClone(this.sel.ids.map(i => this.model.get(i))); return !!this.sel; }
+  get canPaste() { return !!clipboard; }
+  async paste(at) {
+    if (!clipboard) return;
+    const v = this.view, r = v.scroll.getBoundingClientRect();
+    at ||= v.at(r.left + r.width / 2, r.top + r.height / 2);
+    const b = union(clipboard.map(bounds)), dx = clamp(at.x - (b[0] + b[2]) / 2, -b[0] + 4, at.page.w - b[2] - 4), dy = clamp(at.y - (b[1] + b[3]) / 2, -b[1] + 4, at.page.h - b[3] - 4);
+    const now = Date.now(), objs = [];
+    for (const [i, o] of clipboard.entries()) {
+      const n = { ...moved(o, dx, dy), id: uid(), p: at.page.key, z: now + i / 100 };
+      delete n.bx; // a copy is a picture of its own, cut out as it was
+      if (n.k === "img") { const a = await db.get("assets", n.a); if (!a) continue; n.a = uid(12); await db.put("assets", n.a, { ...a, id: n.a, up: false }); }
+      objs.push(n);
+    }
+    if (!objs.length) return;
+    this.model.add(...objs);
+    if (this.opts.tool !== "lasso") this.setTool("lasso");
+    this.select({ page: at.page, ids: objs.map(o => o.id) });
+  }
+  duplicate() { if (!this.copySel()) return; const b = this.selBox(), { page } = this.sel; this.paste({ page, x: (b[0] + b[2]) / 2 + 14, y: (b[1] + b[3]) / 2 + 14 }); }
+
+  // ---------- a picture in its box: move and zoom it there ----------
+  get boxed() { const o = this.sel?.ids.length === 1 ? this.model.get(this.sel.ids[0]) : null; return o?.bx !== undefined ? o : null; }
+  #frameTo(o, x, y, w, ht) { // the picture stays in its box: no gap where it is larger, not outside where it is smaller
+    const at = (v, size, room) => clamp(v, Math.min(0, room - size), Math.max(0, room - size));
+    this.live = { id: o.id, cr: [at(x, w, o.wd), at(y, ht, o.ht), w, ht], fit: this.live?.fit ?? o.fit };
+    this.view.reframe(o.id, this.live.cr);
+  }
+  #keepFrame() { const l = this.live, o = l && this.model.get(l.id); this.live = null; if (o && l.cr.some((v, i) => Math.abs(v - o.cr[i]) > 0.05)) this.model.update(l.id, { cr: l.cr, fit: l.fit }); }
+  #slide(e) {
+    e.preventDefault(); e.stopPropagation();
+    const o = this.boxed, v = this.view, { page } = this.sel;
+    if (!o || this.sliding) return;
+    let last = v.at(e.clientX, e.clientY, page);
+    this.sliding = true;
+    const move = m => {
+      if (m.pointerId !== e.pointerId) return;
+      const now = this.boxed, q = v.at(m.clientX, m.clientY, page); // changed by two fingers meanwhile?
+      if (now && !this.zoom2) { const [x, y, w, ht] = this.live?.cr || now.cr; this.#frameTo(now, x + q.dx - last.dx, y + q.dy - last.dy, w, ht); }
+      last = q;
+    };
+    const up = m => {
+      if (m.pointerId !== e.pointerId) return;
+      this.sliding = false;
+      for (const [t, f] of [["pointermove", move], ["pointerup", up], ["pointercancel", up]]) el.removeEventListener(t, f);
+      if (!this.zoom2) this.#keepFrame();
+    };
+    const el = this.box;
+    try { el.setPointerCapture(e.pointerId); } catch {}
+    for (const [t, f] of [["pointermove", move], ["pointerup", up], ["pointercancel", up]]) el.addEventListener(t, f);
+  }
+  #zoomTo(k, at, shift = [0, 0]) { // around a point of the page (or the middle of the box)
+    const o = this.boxed;
+    if (!o) return;
+    const [x, y, w, ht] = this.live?.cr || o.cr, whole = fitIn(o.wd, o.ht, o.ar, "all")[2], w2 = clamp(w * k, whole, whole * 12), z = w2 / w;
+    let cx = o.wd / 2, cy = o.ht / 2;
+    if (at) { const v = this.view, p = this.sel.page, b = bounds(o), a = v.toDisplay(p, b[0], b[1]), c = v.toDisplay(p, b[2], b[3]); cx = at.dx - Math.min(a[0], c[0]); cy = at.dy - Math.min(a[1], c[1]); }
+    if (Math.abs(z - 1) > 1e-4) this.live = { ...(this.live || { id: o.id, cr: o.cr }), fit: "" };
+    this.#frameTo(o, cx - (cx - x) * z + shift[0], cy - (cy - y) * z + shift[1], w2, ht * z);
+  }
+  #zoomByTouch(e, t) { // two fingers on the chosen picture
+    if (!this.boxed) { this.zoom2 = null; return false; }
+    if (t.length < 2 || !this.zoom2 && !(e.type === "touchstart" && t.every(x => x.target === this.box))) { if (this.zoom2) { this.zoom2 = null; this.#keepFrame(); } return false; }
+    if (e.cancelable) e.preventDefault();
+    const [a, b] = t, d = Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY), at = this.view.at((a.clientX + b.clientX) / 2, (a.clientY + b.clientY) / 2, this.sel.page), was = this.zoom2;
+    if (was) this.#zoomTo(d / was.d, was.at, [at.dx - was.at.dx, at.dy - was.at.dy]);
+    this.zoom2 = { d, at };
+    return true;
+  }
+  zoomPicture(k) { this.#zoomTo(k); this.#keepFrame(); }
+  fitPicture(mode) { const o = this.boxed; if (o) this.model.update(o.id, { fit: mode, cr: fitIn(o.wd, o.ht, o.ar, mode) }); }
+  async turnPicture(doc) { // a quarter turn to the right
+    const o = this.boxed, src = o && (await this.view.picture(o.a));
+    if (!src) return;
+    const bmp = await createImageBitmap(src), c = document.createElement("canvas"), ctx = c.getContext("2d");
+    c.width = bmp.height; c.height = bmp.width;
+    ctx.translate(c.width, 0); ctx.rotate(Math.PI / 2); ctx.drawImage(bmp, 0, 0);
+    bmp.close();
+    const { a, ar } = await this.#store(c, doc, 0.92), fit = o.fit === "all" ? "all" : fillMode(o.wd, o.ht, ar);
+    this.model.update(o.id, { a, ar, fit, cr: fitIn(o.wd, o.ht, ar, fit) });
+  }
+  async #store(c, doc, quality) {
+    const blob = await new Promise(ok => c.toBlob(ok, "image/jpeg", quality)), a = uid(12), size = { ar: c.width / c.height, w: c.width, ht: c.height };
+    await db.put("assets", a, { id: a, doc: doc.id, ...(await packed(blob)), up: false });
+    c.width = c.height = 0;
+    return { a, ...size };
+  }
+  async #load(file, doc) { // any picture the browser can read, upright, at most 1800 pixels long
+    const bmp = await createImageBitmap(file, { imageOrientation: "from-image" }), k = Math.min(1, 1800 / Math.max(bmp.width, bmp.height)), c = document.createElement("canvas"), ctx = c.getContext("2d");
+    c.width = Math.round(bmp.width * k); c.height = Math.round(bmp.height * k);
+    ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, c.width, c.height); ctx.drawImage(bmp, 0, 0, c.width, c.height);
+    bmp.close();
+    return this.#store(c, doc, 0.86);
+  }
+  // Puts pictures into boxes, starting with box i, then the empty ones after it. more() makes another page of the same kind.
+  // Returns how many could not be read.
+  async fillBoxes(files, doc, page, i, more) {
+    let bad = 0, first = null;
+    const list = [];
+    for (const file of files) {
+      let got;
+      try { got = await this.#load(file, doc); } catch (e) { console.warn(file.name, e); bad++; continue; }
+      const free = () => this.view.boxes(page).filter(b => (b.i === i && !list.some(o => o.p === page.key && o.bx === i)) || (!b.o && !list.some(o => o.p === page.key && o.bx === b.i)));
+      let slot = free().find(b => b.i === i) || free().find(b => b.i > i) || free()[0];
+      if (!slot) { page = more(page); i = 0; slot = this.view.boxes(page)[0]; }
+      const f = frameOf(slot.rect, (360 - page.rot) % 360), fit = fillMode(f.wd, f.ht, got.ar), old = slot.o;
+      list.push({ id: old?.id || uid(), z: old?.z || Date.now() + list.length / 100, k: "img", p: page.key, ...f, bx: slot.i, a: got.a, ar: got.ar, fit, cr: fitIn(f.wd, f.ht, got.ar, fit) });
+      first ||= { page, id: list[0].id };
+    }
+    if (list.length) this.model.apply(list.map(({ id, ...o }) => ({ id, to: o })));
+    if (list.length === 1) this.select({ page: first.page, ids: [first.id] });
+    return bad;
+  }
+
+  // ---------- pictures ----------
+  async addPicture(file, doc) {
+    const { a, w: pw, ht: ph } = await this.#load(file, doc);
+    const v = this.view, r = v.scroll.getBoundingClientRect(), at = v.at(r.left + r.width / 2, r.top + r.height / 2), p = at.page, turn = (360 - p.rot) % 360;
+    const wd = Math.min(p.dw * 0.5, pw / 2), ht = wd * ph / pw, dx = clamp(at.dx - wd / 2, 8, p.dw - wd - 8), dy = clamp(at.dy - ht / 2, 8, Math.max(8, p.dh - ht - 8)), [x, y] = v.fromDisplay(p, dx, dy);
+    const o = this.model.add({ k: "img", p: p.key, x, y, r: turn, wd, ht, a });
+    this.setTool("lasso");
+    this.select({ page: p, ids: [o.id] });
+  }
+
+  // ---------- text boxes ----------
+  editText(page, o, x, y) {
+    const v = this.view, t = this.opts.text, turn = (360 - page.rot) % 360;
+    this.select(null);
+    if (!o) {
+      const [dx, dy] = v.toDisplay(page, x, y), left = clamp(dx, 6, page.dw - 60), top = clamp(dy - t.fs * 0.8, 4, page.dh - t.fs * 1.5), [px, py] = v.fromDisplay(page, left, top);
+      o = { k: "text", p: page.key, x: px, y: py, r: turn, wd: Math.min(300, page.dw - left - 8), fs: t.fs, c: t.c, bg: t.bg, t: "" };
+    } else Object.assign(t, { fs: o.fs, c: o.c, bg: o.bg || "" });
+    const area = h("textarea.editor", { value: o.t, spellcheck: false, autocapitalize: "sentences", oninput: () => this.#placeEditor(), onkeydown: e => { e.stopPropagation(); if (e.key === "Escape") this.endText(); }, onblur: () => setTimeout(() => { if (this.editor?.area === area && document.activeElement !== area && !this.keepEditor) this.endText(); }, 150) });
+    this.editor = { page, o: { ...o }, area };
+    if (o.id) v.ghost([o.id], true);
+    v.sheet.append(area);
+    this.#placeEditor();
+    area.focus({ preventScroll: true });
+    area.setSelectionRange(area.value.length, area.value.length);
+    this.emit("opts");
+    setTimeout(() => { if (this.editor?.area === area) { const r = area.getBoundingClientRect(), lim = (window.visualViewport?.height || innerHeight) - 90; if (r.bottom > lim) v.scroll.scrollBy({ top: r.bottom - lim + 30, behavior: "smooth" }); } }, 350); // stay above the on-screen keyboard
+  }
+  styleText(props) { // while typing: applies to this box; always: becomes the default
+    Object.assign(this.opts.text, props);
+    if (this.editor) { Object.assign(this.editor.o, props); this.#placeEditor(); this.editor.area.focus({ preventScroll: true }); }
+    else if (this.sel) this.model.apply(this.sel.ids.map(i => this.model.get(i)).filter(o => o.k === "text").map(o => { const n = { ...o, ...props }; n.ln = wrap(n.t, n.wd, n.fs); return { id: o.id, to: n }; }));
+    this.save();
+    this.emit("opts");
+  }
+  #placeEditor() {
+    if (!this.editor) return;
+    const { page, o, area } = this.editor, S = this.view.S, [x, y] = this.view.toSheet(page, o.x, o.y);
+    Object.assign(area.style, { left: `${x}px`, top: `${y}px`, width: `${o.wd * S}px`, fontSize: `${o.fs * S}px`, lineHeight: String(LINE), color: o.c, background: o.bg || "", fontFamily: NOTE_FONT, transform: (o.r + page.rot) % 360 ? `rotate(${(o.r + page.rot) % 360}deg)` : "" });
+    area.style.height = "0px";
+    area.style.height = `${Math.max(area.scrollHeight, o.fs * S * LINE)}px`;
+  }
+  endText() {
+    const ed = this.editor;
+    if (!ed) return;
+    this.editor = null;
+    const { o, area } = ed, t = area.value.replace(/\s+$/, "");
+    area.remove();
+    if (o.id) this.view.ghost([o.id], false);
+    if (!t) { if (o.id) this.model.remove(o.id); }
+    else { const n = { ...o, t, ln: wrap(t, o.wd, o.fs) }; if (o.id) { const old = this.model.get(o.id); if (!old || ["t", "fs", "c", "bg", "wd"].some(k => (old[k] || "") !== (n[k] || ""))) this.model.apply([{ id: o.id, to: n }]); } else this.model.add(n); }
+    this.emit("opts");
+  }
+}
+const flat = p => { const o = []; for (let i = 0; i < p.length; i += 3) o.push(p[i], p[i + 1]); return o; };
+
+// Where the browser breaks the lines (it knows Thai word boundaries). Stored with the text, so every device shows the same.
+export function wrap(text, wd, fs) {
+  const K = 4, box = h("div", { style: { position: "fixed", left: "-9999px", top: "0", visibility: "hidden", width: `${wd * K}px`, font: `${fs * K}px ${NOTE_FONT}`, lineHeight: String(LINE), whiteSpace: "pre-wrap", overflowWrap: "anywhere" } });
+  document.body.append(box);
+  const out = [], range = document.createRange();
+  for (const para of text.split("\n")) {
+    box.textContent = para;
+    const node = box.firstChild;
+    if (!node) { out.push(""); continue; }
+    let from = 0, top = null;
+    for (let i = 0; i < para.length; i++) {
+      range.setStart(node, i);
+      range.setEnd(node, i + 1);
+      const r = [...range.getClientRects()].findLast(q => q.width > 0); // Safari also reports an empty box at the end of the line before
+      if (!r) continue;
+      if (top !== null && r.top > top + fs * K * 0.5) { out.push(para.slice(from, i).trimEnd()); from = i; }
+      if (top === null || r.top > top + fs * K * 0.5) top = r.top;
+    }
+    out.push(para.slice(from));
+  }
+  box.remove();
+  return out;
+}

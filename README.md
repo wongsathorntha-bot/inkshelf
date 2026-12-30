@@ -1,0 +1,60 @@
+# InkShelf
+
+Read, write on and search the PDFs in your Google Drive, on iPhone, iPad, Mac and Windows.
+
+**Open the app: https://wongsathorntha-bot.github.io/inkshelf/**
+
+## Register it with Google (once, a few minutes)
+
+Google only lets registered apps sign people in. It is free.
+
+1. Open the address above and press **Sign in with Google**. The app shows the one Google page you need and the address to paste there.
+2. Google then shows a Client ID and a client secret. Paste both into the app and press **Sign in with Google**. On Google's page, tick every box.
+
+Use the Google account whose Drive you want to work with: this kind of registration works only for the account that made it. (For other people with their own Drive, the setup page has a second, longer way for up to 100 people.) A hospital or university account may need its administrator's permission, a personal Gmail account does not.
+
+The app then shows one line for the file `config.js`, with a link to the right page on GitHub. Put it there. From then on every device has the sign-in button ready.
+
+## Your other devices
+
+Open the same address and press **Sign in with Google**. Nothing else.
+
+| Device | Install it like an app |
+|---|---|
+| iPhone, iPad | In Safari: Share, Add to Home Screen. **Then** open it from the Home Screen and sign in there. |
+| Mac | Safari: File, Add to Dock. Chrome or Edge: the install button in the address bar. |
+| Windows | Edge or Chrome: the install button in the address bar. |
+
+If signing in does not work on a device: on one that is signed in, open Settings, Your other devices, Show code, and use that code.
+
+## What it does
+
+- **Opening:** a PDF from anywhere in Drive (also shared folders and shortcuts) is copied into the Drive folder `InkShelf`. The original is never changed.
+- **Syncing:** handwriting reaches your other devices within seconds. The PDF itself is updated in Drive when you close it, with annotations that every PDF program shows.
+- **Smaller PDFs:** when a large PDF is saved to Drive, the app asks whether to store its pictures with less detail. Settings, PDF size when saving to Drive, sets the answer for good. For a PDF that is already in the library: its menu (three dots), Make smaller.
+- **Scrolling:** up and down without breaks, or sideways page by page. In a PDF: three dots, Scroll.
+- **More pages:** drag past the last page and hold. When it says "Release to add a page", let go. The new page gets the same paper as the last one.
+- **Picture boxes:** three dots, Add a note page after this, and choose 2 × 2, 1 × 3 or 1 × 4. Tap a box to take a photo or choose pictures. Tap a picture for Fit width, Fit height or Whole picture, drag it to move it in its box, and pinch to zoom it.
+- **Text recognition (OCR):** Thai and English, on the device. **Search** covers every PDF in the library.
+- **Without internet:** PDFs stored on the device open, and what you write is sent later.
+
+## Good to know
+
+- Syncing happens while the app is open. A web app cannot sync in the background.
+- On iPhone and iPad, use it from the Home Screen. Safari may delete the data of websites that were not used for 7 days.
+- The app keeps its helper files in `InkShelf/_InkShelf data (do not edit)`. Leave that folder alone.
+- PDFs that are protected or signed keep their size, because a change would break the protection or the signature.
+- After "Make smaller", Google Drive keeps the larger version for 30 days (three dots of the file, File information, Manage versions).
+
+## Safety
+
+- There is no server in between: the app talks only to Google. Your PDFs are in your Drive and in your own browsers, nowhere else.
+- The Client ID may be public. The **client secret** may not: type it only inside the app, never put it into a file on GitHub. For your other devices it is kept in a hidden folder of your own Drive that only this app can read.
+- Other pages under the same `wongsathorntha-bot.github.io` address could read the data of this app in your browser. Host only your own pages there.
+- To cut a lost device off: https://myaccount.google.com/connections, choose InkShelf, delete all connections. Then sign in again on your other devices.
+
+## Updating
+
+Every change on the branch `main` is online a minute or two later. Raise `CORE` in `sw.js` with each change, then the app offers a restart when it has found the new version. Keep `config.js` as it is.
+
+The app is plain HTML, CSS and JavaScript modules, without a build step. It uses PDF.js, Tesseract.js, perfect-freehand, qrcode-generator, jsQR and the fonts Bai Jamjuree and Sarabun. The licence notes are in `vendor/`.

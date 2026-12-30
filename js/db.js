@@ -1,0 +1,84 @@
+// IndexedDB: everything the app keeps on this device.
+//   kv      settings, sign-in, sync bookmarks        docs   one record per PDF in the library
+//   files   the PDFs, in pieces (see files.js)       ink    annotations per PDF
+//   text    extracted / recognized text per PDF      thumbs covers      assets  inserted pictures
+const STORES = ["kv", "docs", "files", "ink", "text", "thumbs", "assets"];
+let opening;
+
+function open() {
+  return (opening ||= new Promise((resolve, reject) => {
+    const rq = indexedDB.open("inkshelf", 1);
+    rq.onupgradeneeded = () => { for (const n of STORES) if (!rq.result.objectStoreNames.contains(n)) rq.result.createObjectStore(n); };
+    rq.onsuccess = () => {
+      const db = rq.result;
+      db.onversionchange = () => db.close();
+      db.onclose = () => { opening = null; };
+      resolve(db);
+    };
+    rq.onerror = () => { opening = null; reject(rq.error); };
+    rq.onblocked = () => console.warn("database upgrade is waiting for another window");
+  }));
+}
+// One transaction. iOS drops the database connection when the app sleeps: then open it again and repeat once.
+const LOST = new Set(["InvalidStateError", "UnknownError", "AbortError", "TransactionInactiveError"]);
+async function run(name, mode, work) {
+  for (let again = false; ; again = true) {
+    try {
+      const t = (await open()).transaction(name, mode);
+      return await new Promise((ok, no) => {
+        let out, bad = null;
+        const box = { set: v => { out = v; }, fail: e => { bad = e; t.abort(); } };
+        t.oncomplete = () => ok(out);
+        t.onabort = () => no(bad || t.error || new DOMException("storage write was aborted", "AbortError"));
+        work(t.objectStore(name), box);
+      });
+    } catch (e) {
+      if (again || !LOST.has(e?.name)) throw e;
+      opening = null;
+    }
+  }
+}
+const ask = (rq, box) => { rq.onsuccess = () => box.set(rq.result); };
+
+export const under = id => IDBKeyRange.bound([id], [id, []]); // every record whose key is [id, something]
+export const db = {
+  work: run,
+  get: (n, k) => run(n, "readonly", (st, box) => ask(st.get(k), box)),
+  keys: n => run(n, "readonly", (st, box) => ask(st.getAllKeys(), box)),
+  all: (n, range) => run(n, "readonly", (st, box) => ask(st.getAll(range), box)),
+  put: (n, k, v) => run(n, "readwrite", st => { st.put(v, k); }),
+  putMany: (n, list) => run(n, "readwrite", st => { for (const [k, v] of list) st.put(v, k); }),
+  del: (n, k) => run(n, "readwrite", st => { st.delete(k); }),
+  // Read-change-write in one transaction, so two open windows cannot overwrite each other.
+  update: (n, k, fn) => run(n, "readwrite", (st, box) => {
+    const rq = st.get(k);
+    rq.onsuccess = () => { try { const next = fn(rq.result); box.set(next); if (next === undefined) st.delete(k); else st.put(next, k); } catch (e) { box.fail(e); } };
+  }),
+};
+
+// Settings with defaults, cached in memory
+const DEFAULTS = {
+  publish: "close",      // when annotations are written into the PDF on Drive: "close" | "manual"
+  importTo: "drive",     // PDFs opened from this device: "drive" | "device"
+  fit: "ask",            // PDFs saved to Drive: "keep" their size, "small", "tiny", or "ask" for large ones
+  offlineAll: false,     // keep every library PDF on this device
+  flow: "y",             // pages scroll "y" up and down, or "x" sideways one by one
+  paper: "blank",        // the paper used last for a note page
+  finger: "auto",        // draw with finger: "auto" | "on" | "off"
+  ocrEngine: "device",   // "device" | "drive"
+  ocrLang: "tha+eng",    // "tha+eng" | "eng"
+  autoIndex: true,       // read the text of library PDFs in the background
+  readAll: false,        // also when that means downloading a very large library once
+  ocrInPdf: true,        // write recognized text into the PDF so other apps can search it
+  night: false, theme: "auto", view: "grid", sort: "opened",
+};
+export const settings = {
+  ...DEFAULTS,
+  async load() { Object.assign(this, await db.get("kv", "settings") || {}); },
+  async set(k, v) {
+    this[k] = v;
+    const o = {};
+    for (const key in DEFAULTS) o[key] = this[key];
+    await db.put("kv", "settings", o);
+  },
+};
