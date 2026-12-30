@@ -1,13 +1,13 @@
 // The text of every PDF, and searching all of it.
 import { db, settings } from "./db.js";
-import { lib } from "./lib.js";
+import { lib, byName } from "./lib.js";
 import { sync } from "./sync.js";
 import { auth } from "./auth.js";
 import { openPdf, split, baseId } from "./pdfdoc.js";
 import { files, first, packed } from "./files.js";
 import { drive } from "./drive.js";
-import { parseQuery, matches, pageHits, snippet } from "./text.js";
-import { idle, isIOS, toDataUrl, Emitter } from "./util.js";
+import { parseQuery, matches, nameHits, pageHits, snippet } from "./text.js";
+import { idle, isIOS, toDataUrl, cleanName, Emitter } from "./util.js";
 
 export const needsOcr = t => !t || t.replace(/\s/g, "").length < 12;
 
@@ -102,7 +102,15 @@ class Indexer extends Emitter {
 export const indexer = new Indexer();
 
 // ---------- searching ----------
-// Calls onResult({ doc, hits:[{ page, n, before, hit, after }], total, title }) as PDFs are found; only the first three hits
+// PDFs and folders by their names: [{ doc | folder, name, at: [[from, to] ...] }], names that begin with the words first
+export function searchNames(q) {
+  const query = parseQuery(q), list = [];
+  if (!query.terms.length) return list;
+  for (const doc of lib.docs.values()) if (!doc.trash) { const name = cleanName(doc.name), at = nameHits(name, query); if (at) list.push({ doc, name, at }); }
+  for (const folder of lib.folders.values()) if (folder.id !== lib.root) { const at = nameHits(folder.name, query); if (at) list.push({ folder, name: folder.name, at }); }
+  return list.sort((a, b) => (a.at[0][0] > 0) - (b.at[0][0] > 0) || (b.doc?.opened || 0) - (a.doc?.opened || 0) || byName(a, b));
+}
+// The words inside. Calls onResult({ doc, hits:[{ page, n, before, hit, after }], total }) as PDFs are found; only the first three hits
 // carry their words, see hitWords for the others. Returns how many PDFs were searched and how many could not be.
 export async function searchAll(q, onResult, signal, onProgress) {
   const query = parseQuery(q);
@@ -116,7 +124,6 @@ export async function searchAll(q, onResult, signal, onProgress) {
     const t = await ahead[at].catch(() => null);
     ahead[at] = null;
     if (at % 20 === 19) onProgress?.(at + 1, docs.length);
-    const title = matches(doc.name, query).length > 0;
     const hits = [];
     let total = 0, scans = 0;
     if (t?.p) {
@@ -135,7 +142,7 @@ export async function searchAll(q, onResult, signal, onProgress) {
     }
     const all = [...notes, ...hits];
     for (const x of all.slice(0, 3)) if (!x.note) Object.assign(x, words(t, x.page, query));
-    if (all.length || title) onResult({ doc, hits: all, total, title });
+    if (all.length) onResult({ doc, hits: all, total });
     if (t?.scan !== false && scans > (t?.p?.length || 0) / 2) missing++;
   }
   return { searched, missing };

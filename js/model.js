@@ -7,8 +7,12 @@
 //   pen   { c, w, s:"ball"|"fountain", pts:[x,y,pressure, ...] }      hl   { c, w, b:"n" on dark pages, pts:[x,y, ...] }
 //   mark  { m:"hl"|"ul"|"st", c, q:[[8 numbers]...], t:text }         shape{ s:"line"|"arrow"|"rect"|"oval"|"poly", c, w, f, pts }
 //   text  { x, y, r, wd, fs, c, bg, t, ln:[lines] }                   img  { x, y, r, wd, ht, a:assetId }
-//   img in a picture box: { ..., bx:box, ar:width/height, fit:"w"|"h"|"all"|"", cr:[x,y,w,h] of the picture inside its frame }
-//   pg    page setting: { pos, rot, del, tpl, wd, ht } tpl = paper of a note page, pp = paper an original page was made with
+//         img may be cut: cr:[x,y,w,h] = where the whole picture lies, seen from its frame. fx:1 = merged with the page (not to be moved),
+//         bl:"m" = the paper shows through it
+//   img in a picture box: { ..., bx:box, ar:width/height, fit:"w"|"h"|"all"|"", cr }
+//   Parts of one line that runs over the edge of a page have the same g.
+//   pg    page setting: { pos, rot, del, tpl, pc, wd, ht } tpl = template of a note page, pc = its colour (see paper.js),
+//         pp = template an original page was made with (a notebook), np = another one it shows instead
 //   bm    bookmark: { t }
 //   toc   the contents made here, only one: { auto, items:[[depth, page key, x, y, title], ...] }
 import { uid, hash, Emitter } from "./util.js";
@@ -161,11 +165,11 @@ export function pageList(model, count, size) {
   for (let i = 0; i < count; i++) {
     const s = model.get(`pg:b${i}`);
     if (s?.del) continue;
-    list.push({ key: `b${i}`, src: i, pos: s?.pos ?? i, turn: s?.rot || 0, pp: s?.pp });
+    list.push(s?.np ? { key: `b${i}`, src: -1, pos: s.pos ?? i, turn: 0, tpl: s.np, pc: s.pc, w: s.wd, h: s.ht } : { key: `b${i}`, src: i, pos: s?.pos ?? i, turn: s?.rot || 0, pp: s?.pp, pc: s?.pc });
   }
   for (const s of model.living("pg")) {
     if (!s.tpl || s.del) continue;
-    list.push({ key: s.p, src: -1, pos: s.pos, turn: 0, tpl: s.tpl, w: s.wd, h: s.ht });
+    list.push({ key: s.p, src: -1, pos: s.pos, turn: 0, tpl: s.tpl, pc: s.pc, w: s.wd, h: s.ht });
   }
   list.sort((a, b) => a.pos - b.pos || (a.key < b.key ? -1 : 1));
   return list;

@@ -118,6 +118,16 @@ export function matches(text, query, { folded, ocr, max = 200 } = {}) {
   else if (ocr && query.loose) { f = loosen(fold(text)); hits = pageHits(f.s, query.loose, max); }
   return hits.map(([a, b]) => [f.map[a], f.map[b - 1] + 1]);
 }
+// Names are often typed only in part: every word of the query has to be in the name, a short one at the start of a word.
+export function nameHits(name, query) {
+  const { s, map } = fold(name), find = t => {
+    const out = [];
+    for (let at = s.indexOf(t); at >= 0; at = s.indexOf(t, at + t.length)) if (t.length > 3 || !/^[a-z0-9]/.test(t) || !word(s[at - 1])) out.push([map[at], map[at + t.length - 1] + 1]);
+    return out;
+  };
+  const whole = query.whole ? find(query.whole) : [], each = whole.length ? [whole] : query.terms.map(find);
+  return each.length && each.every(x => x.length) ? each.flat().sort((a, b) => a[0] - b[0]) : null;
+}
 export function snippet(text, [from, to], around = 60) {
   let left = Math.max(0, from - around), right = Math.min(text.length, Math.round(to + around * 1.6));
   const clean = t => t.replace(/([a-z])[-\u00ad]\s*\n\s*([a-z])/g, "$1$2").replace(/\s+/g, " ");

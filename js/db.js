@@ -66,8 +66,11 @@ const DEFAULTS = {
   fit: "ask",            // PDFs saved to Drive: "keep" their size, "small", "tiny", or "ask" for large ones
   offlineAll: false,     // keep every library PDF on this device
   flow: "y",             // pages scroll "y" up and down, or "x" sideways one by one
-  paper: "blank",        // the paper used last for a note page
-  finger: "auto",        // draw with finger: "auto" | "on" | "off"
+  up: 1,                 // pages seen at once: 1, 2 (1 x 2) or 4 (2 x 2)
+  paper: "blank",        // the template used last for a note page
+  paperTone: "",         // and its colour: "" white, "y" yellow, "d" dark
+  finger: "auto",        // a finger draws: "auto" until a pencil is used, "both" also then, "off" never ("on" of older versions is the same as "auto")
+  glide: true,           // on an iPad: the system scrolls under a finger while a drawing tool is chosen (see pen.js)
   ocrEngine: "device",   // "device" | "drive"
   ocrLang: "tha+eng",    // "tha+eng" | "eng"
   autoIndex: true,       // read the text of library PDFs in the background
@@ -76,6 +79,7 @@ const DEFAULTS = {
   autoToc: false,        // make contents for every opened PDF that has none
   night: false, theme: "auto", view: "grid", sort: "opened",
   flat: false,           // a folder also shows the PDFs of its subfolders
+  searchIn: "all",       // searching looks in "names", "text", or both
 };
 export const settings = {
   ...DEFAULTS,

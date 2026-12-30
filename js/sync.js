@@ -20,6 +20,11 @@ const GZ = "application/gzip";
 export const APP_FOLDER = "InkShelf";
 export const FULL = "Google Drive is full";
 const DATA_FOLDER = "_InkShelf data (do not edit)";
+const READS = 2; // grows when more is wanted to know about each file than before: then the whole library is read once more
+// Google Drive's own folder colours. Any other one would be replaced there by the closest of these.
+export const TINTS = ["#ac725e", "#d06b64", "#f83a22", "#fa573c", "#ff7537", "#ffad46", "#fad165", "#fbe983", "#b3dc6c", "#7bd148", "#16a765", "#42d692", "#92e1c0", "#9fe1e7", "#9fc6e7", "#4986e7", "#9a9cff", "#b99aff", "#a47ae2", "#cd74e6", "#f691b2", "#cca6ac", "#cabdbf", "#c2c2c2"];
+const PLAIN = "#8f8f8f"; // what Drive says about a folder without a colour
+const tint = c => { c = (c || "").toLowerCase(); return c && c !== PLAIN ? c : undefined; };
 const online = () => navigator.onLine !== false;
 
 class Sync extends Emitter {
@@ -62,7 +67,7 @@ class Sync extends Emitter {
   pending() {
     let n = 0;
     for (const d of lib.docs.values()) if (d.up || d.trash || d.rename || (d.driveId && (d.moved || this.#inkDue(d) || this.#pdfDue(d)))) n++;
-    for (const f of lib.folders.values()) if (f.up || f.rename || f.moved) n++;
+    for (const f of lib.folders.values()) if (f.up || f.rename || f.moved || f.paint) n++;
     return n;
   }
   #inkDue(d) { return (d.inkRev || 0) !== (d.inkPushed || 0); }
@@ -181,7 +186,7 @@ class Sync extends Emitter {
 
   // ---------- Drive -> here ----------
   async pull(full = false) {
-    let token = full ? null : await db.get("kv", "changes");
+    let token = full || (await db.get("kv", "reads")) !== READS ? null : await db.get("kv", "changes");
     if (token) {
       try {
         const changed = [];
@@ -216,6 +221,7 @@ class Sync extends Emitter {
     for (const f of await drive.inData(lib.data)) await this.#side(f, sides);
     for (const n in this.sides) if (!sides[n]) delete this.sides[n];
     await db.put("kv", "changes", token);
+    await db.put("kv", "reads", READS);
     await this.#readInk();
   }
   async #tree(ids, dirs) {
@@ -249,7 +255,7 @@ class Sync extends Emitter {
   // Takes over what Drive says about a folder. A name or place that was changed here and not sent yet stays.
   #folder(f) {
     const old = lib.folders.get(f.id), at = f.parents[0], away = old?.moved && old.parent !== at && lib.folders.has(old.parent);
-    lib.folders.set(f.id, { id: f.id, name: old?.rename ? old.name : f.name, parent: away ? old.parent : at, ...(old?.rename && { rename: true }), ...(away && { moved: at }) });
+    lib.folders.set(f.id, { id: f.id, name: old?.rename ? old.name : f.name, parent: away ? old.parent : at, ...(old?.rename && { rename: true }), ...(away && { moved: at }), ...(old?.paint ? { color: old.color, paint: true } : { color: tint(f.folderColorRgb) }) });
   }
   // A folder is gone from Drive, and everything in it. What was only put there on this device goes back or to the top.
   async #dropFolder(id) {
@@ -586,6 +592,14 @@ class Sync extends Emitter {
     await lib.saveFolders();
     this.kick();
   }
+  async paintFolder(id, color) { // "" takes the colour away
+    const f = lib.folders.get(id);
+    if (!f || (f.color || "") === color) return;
+    f.color = color || undefined;
+    if (!f.up) f.paint = true;
+    await lib.saveFolders();
+    this.kick();
+  }
   async moveFolder(id, place) {
     const f = lib.folders.get(id), to = lib.place(place) || lib.root;
     if (!f || (lib.place(f.parent) || lib.root) === to || lib.inside(id).has(to)) return false; // not into itself
@@ -610,7 +624,7 @@ class Sync extends Emitter {
   #dirs = Promise.resolve();
   #pushFolders() { return (this.#dirs = this.#dirs.catch(() => {}).then(() => this.#sendFolders())); } // one after the other
   async #sendFolders() {
-    const tried = new Set(), next = () => [...lib.folders.values()].find(f => (f.up || f.rename || f.moved) && !tried.has(f.id) && !lib.folders.get(f.parent)?.up); // parents before children
+    const tried = new Set(), next = () => [...lib.folders.values()].find(f => (f.up || f.rename || f.moved || f.paint) && !tried.has(f.id) && !lib.folders.get(f.parent)?.up); // parents before children
     for (let f; (f = next()); ) {
       tried.add(f.id);
       try { await (f.up ? this.#makeFolder(f) : this.#changeFolder(f)); } catch (e) {
@@ -622,6 +636,7 @@ class Sync extends Emitter {
         } else { // Drive does not allow it: back to how it is there
           delete f.rename;
           delete f.moved;
+          delete f.paint;
           await db.del("kv", "changes");
           this.#again = true;
           this.emit("notice", `The folder "${f.name}" could not be changed in Google Drive: ${e.message}`);
@@ -642,17 +657,18 @@ class Sync extends Emitter {
     if (docs.length) await lib.saveMany(docs);
     for (const k of lib.folders.values()) if (k.parent === old) k.parent = id;
     lib.folders.delete(old);
-    lib.folders.set(id, { id, name: now.name, parent: lib.place(now.parent) || lib.root });
+    lib.folders.set(id, { id, name: now.name, parent: lib.place(now.parent) || lib.root, ...(now.color && { color: now.color, paint: true }) });
     if (now.name !== name) lib.folders.get(id).rename = true;
     if ((lib.place(now.parent) || lib.root) !== to) lib.folders.get(id).moved = to;
     this.emit("folder", { old, id });
     await lib.saveFolders();
   }
   async #changeFolder(f) {
-    const { id, name, parent, moved } = f, to = lib.place(parent) || lib.root;
-    await drive.patch(id, f.rename ? { name } : {}, moved && moved !== to ? { addParents: to, removeParents: moved } : {});
+    const { id, name, parent, moved, color, paint } = f, to = lib.place(parent) || lib.root;
+    const got = await drive.patch(id, { ...(f.rename && { name }), ...(paint && { folderColorRgb: color || PLAIN }) }, moved && moved !== to ? { addParents: to, removeParents: moved } : {});
     const now = lib.folders.get(id);
     if (!now) return;
+    if (paint && now.color === color) { delete now.paint; now.color = tint(got.folderColorRgb) ?? (got.folderColorRgb ? undefined : color); }
     if (now.name === name) delete now.rename;
     if (now.parent === parent) delete now.moved; else if (moved) now.moved = to;
     await lib.saveFolders();

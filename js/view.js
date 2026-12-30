@@ -1,14 +1,18 @@
 // Shows the pages: layout, zoom, scrolling, drawing PDF pages and the annotations on top of them.
-// Pages run either in one long column ("y") or side by side, one at a time ("x"). Sideways every page has a slot at least as
+// Pages run either in one long column ("y") or sideways, one at a time ("x"). Sideways every page has a slot at least as
 // wide as the screen, and the screen always comes to rest inside one slot.
+// In a column the pages join into one long sheet: no gap, no edge, and what is written runs on from one page to the next.
+// Several pages can be seen at once: two beside each other (1 x 2), or four (2 x 2). Then a column has rows of two pages, and a slot
+// holds two or four. Such a group of pages shares its place along the way (slot, span).
 import { Emitter, h, s, clamp, debounce, idle, isTouch, isIOS, isWebKit } from "./util.js";
-import { paint, svgD, drawOn, boxHeight, paper, boxes, notes, bounds, NOTE_FONT, LINE, BASE } from "./objects.js";
+import { paint, svgD, drawOn, boxHeight, boxInner, bounds, hit, stacked, NOTE_FONT, LINE, BASE } from "./objects.js";
+import { paper, boxes, notes, isDark, TONES } from "./paper.js";
 import { icon } from "./ui.js";
 import { pageList } from "./model.js";
 import { TextGeo } from "./text.js";
 import { ocrBack, RenderingCancelledException } from "./pdfdoc.js";
 
-const GAP = 14, PAD = 12, TAIL = 62; // GAP between pages when they fit the screen; the tail leaves room for the button that adds a page
+const GAP = 14, PAD = 12, TAIL = 62; // GAP between pages seen at once, when they fit the screen; the tail leaves room for the button that adds a page
 const LEAST = 0.18, MOST = 8; // the smallest and the largest zoom
 export const PULL = 88; // this far past the last page, letting go adds a page
 const MAXPX = isTouch ? 5.6e6 : 15e6; // picture size limit per page: iPads run out of canvas memory beyond this
@@ -22,6 +26,7 @@ export class Viewer extends Emitter {
   hits = new Map(); // page key -> search hits { quads:[...], now:index }
   pinching = null;
   flow = "y";
+  up = 1;           // pages seen at once: 1, 2 or 4
   over = 0;         // pixels pulled past the last page (or, negative, the first)
   slack = 0;        // the same on the screen, where it follows less and less
   nap = null;       // while another PDF is in front: where this one was
@@ -29,13 +34,16 @@ export class Viewer extends Emitter {
   #hold = null;     // a drag in progress: { x, y, page }
   #frame = 0;       // the animation after letting go
   #jobs = 0;
+  #held = [];       // pages half drawn, waiting until somebody has finished writing
+  #speed = 0;       // how fast the pages go by, in pixels per millisecond
+  #seenAt = { t: 0, v: 0 };
   #geo = new Map();
   #small = new Map(); // page key -> a small picture of a page seen before, shown until the page is drawn again
 
-  constructor(host, { pdf, model, picture, text, flow = "y" }) {
+  constructor(host, { pdf, model, picture, text, flow = "y", up = 1 }) {
     super();
-    Object.assign(this, { host, pdf, model, picture, text, flow });
-    this.sheet = h(".sheet");
+    Object.assign(this, { host, pdf, model, picture, text, flow, up });
+    this.sheet = h(".sheet", (this.leaves = h(".leaves"))); // the pages, in their order, below everything that belongs to a selection
     this.corner = h("i.corner"); // holds the scroll range open while the sheet is stretched: else the browser would move the pages
     this.scroll = h(".scroll", { tabIndex: 0 }, this.sheet, this.corner);
     this.live = h("canvas.live");
@@ -44,7 +52,7 @@ export class Viewer extends Emitter {
     this.scroll.addEventListener("scroll", () => this.#onScroll(), { passive: true });
     this.scroll.addEventListener("scrollend", () => this.#snap()); // after dragging the scroll bar
     this.host.classList.toggle("across", flow === "x");
-    this.settle = debounce(() => { if (!("onscrollend" in window)) this.#snap(); this.#sharpen(); }, 170);
+    this.settle = debounce(() => { this.#speed = 0; if (!("onscrollend" in window)) this.#snap(); this.#sharpen(); this.#peek(); }, 170);
     this.ro = new ResizeObserver(() => this.#resized());
     this.ro.observe(host);
     this.off = model.on("change", ({ ids }) => this.changed(ids));
@@ -66,28 +74,30 @@ export class Viewer extends Emitter {
     if (spot) this.#spotTo(spot);
   }
   // Another PDF comes to the front: the pages leave the screen, and their pictures give the memory back. wake() puts everything where it was.
-  get spot() { return this.nap || { at: this.rest || this.#anchor(), S: this.S, fitted: this.fitted, flow: this.flow }; }
+  get spot() { return this.nap || { at: this.rest || this.#anchor(), S: this.S, fitted: this.fitted, flow: this.flow, up: this.up }; }
   sleep() {
     this.finish();
     this.settle.cancel();
+    this.#peek.cancel();
+    this.writing = false;
     this.nap = this.spot;
     for (const p of this.pages) this.#unmount(p);
     this.#forget(4); // the last ones are there at once when it comes back
     this.live.width = this.live.height = 0;
   }
-  wake(flow = this.flow) {
+  wake(flow = this.flow, up = this.up) {
     const spot = this.nap;
     this.nap = null;
     if (!spot || this.closed) return;
     this.dpr = Math.min(window.devicePixelRatio || 1, 3);
-    this.flow = flow;
+    Object.assign(this, { flow, up });
     this.host.classList.toggle("across", flow === "x");
     this.#measure();
     this.#spotTo(spot);
     this.emit("zoom");
   }
-  #spotTo({ at, S, fitted, flow }) {
-    const same = flow === this.flow;
+  #spotTo({ at, S, fitted, flow, up = 1 }) {
+    const same = flow === this.flow && up === this.up;
     this.S = fitted || !same ? this.#fitScale() : clamp(S, 0.18, 8);
     this.layout();
     const i = at ? this.pages.findIndex(p => p.key === at.key) : -1;
@@ -95,6 +105,7 @@ export class Viewer extends Emitter {
   }
   close() {
     this.closed = true;
+    this.#peek.cancel();
     this.halt();
     cancelAnimationFrame(this.#flight);
     this.pinching = null;
@@ -113,54 +124,71 @@ export class Viewer extends Emitter {
       const i = p.src >= 0 ? this.infos[p.src] : { w: p.w, h: p.h, rot: 0 }, rot = (i.rot + p.turn) % 360, side = rot % 180 !== 0;
       const n = { ...p, w: i.w, h: i.h, rot, dw: side ? i.h : i.w, dh: side ? i.w : i.h, M: MATRIX(rot, i.w, i.h) };
       const o = old.get(p.key);
-      if (o && o.rot === rot && o.w === n.w && o.h === n.h && o.tpl === n.tpl && o.pp === n.pp) { old.delete(p.key); return Object.assign(o, n); }
+      if (o && o.rot === rot && o.w === n.w && o.h === n.h && o.tpl === n.tpl && o.pp === n.pp && o.pc === n.pc && o.src === n.src) { old.delete(p.key); return Object.assign(o, n); }
       return n;
     });
     for (const p of old.values()) { this.#unmount(p); this.#forget(0, p.key); }
+    this.pages.forEach((p, i) => { p.i = i; });
     this.widest = Math.max(...this.pages.map(p => p.dw));
     this.tallest = Math.max(...this.pages.map(p => p.dh));
     this.layout();
     if (keep) this.#restore(keep);
     this.emit("pages");
   }
+  get cols() { return this.up > 1 ? 2 : 1; }
+  get group() { return this.flow === "x" ? this.up : this.cols; } // so many pages have the same place along the way
+  first(i) { return i - (i % this.group); } // the first page of the group of page i
+  next(i) { return this.first(i) + this.group; } // and of the one after it
+  get joined() { return this.flow === "y" && this.up === 1; } // one long sheet
+  get pad() { return this.joined && this.vw < 1000 ? 0 : PAD; } // around the pages. A long sheet is as wide as a small screen
   layout() {
-    if (this.flow === "x") {
-      let x = 0;
-      this.tall = Math.max(this.vh, Math.ceil(this.tallest * this.S) + PAD * 2);
-      for (const p of this.pages) {
-        const w = Math.round(p.dw * this.S);
-        p.slot = x;
-        p.span = Math.max(this.vw, w + PAD * 2);
-        p.left = x + Math.round((p.span - w) / 2);
-        p.top = Math.round((this.tall - p.dh * this.S) / 2);
-        x += p.span;
-        if (p.el) this.#place(p);
-      }
-      this.wide = x;
-    } else {
-      // The gaps grow and shrink with the pages. So zooming is one plain stretch, and nothing shifts when it is over.
-      const u = 1 / Math.max(0.05, this.#fitScale());
-      let y = PAD * u; // in points, like the pages
-      this.wide = this.#width(this.S);
-      for (const p of this.pages) {
-        p.y0 = y;
-        y += p.dh + GAP * u;
-        p.slot = p.top = Math.round(p.y0 * this.S);
-        p.span = Math.round(y * this.S) - p.top;
-        p.left = Math.round((this.wide - p.dw * this.S) / 2);
-        if (p.el) this.#place(p);
-      }
-      this.gap = GAP * u * this.S;
-      this.end = y - GAP * u;
-      this.tall = Math.round(this.end * this.S) + TAIL;
+    // The gaps grow and shrink with the pages. So zooming is one plain stretch, and nothing shifts when it is over.
+    const S = this.S, across = this.flow === "x", { cols, group: n, pages } = this, u = 1 / Math.max(0.05, this.#fitScale()), joined = this.joined, gap = joined ? 0 : GAP * u, groups = [];
+    let way = across ? 0 : this.pad * u; // along the way: in points in a column, in pixels sideways
+    for (let i = 0; i < pages.length; i += n) {
+      const all = pages.slice(i, i + n), lines = all.length > 1 || cols > 1 ? Array.from({ length: Math.ceil(all.length / cols) }, (_, k) => all.slice(k * cols, (k + 1) * cols)) : [all];
+      const wide = Math.max(...all.map(p => p.dw)), hs = lines.map(l => Math.max(...l.map(p => p.dh))), full = n / cols;
+      while (hs.length < full) hs.push(hs[0]); // the last one may be half empty: its pages stay at the top
+      const high = hs.reduce((a, b) => a + b, gap * (full - 1)), g = { all, high, wide: cols > 1 ? 2 * wide + gap : wide }; // in points
+      let y = across ? -high / 2 : way;
+      lines.forEach((l, k) => { l.forEach((p, c) => { p.x0 = cols === 1 ? -p.dw / 2 : c ? gap / 2 : -gap / 2 - p.dw; p.y0 = y + (hs[k] - p.dh) / 2; }); y += hs[k] + gap; }); // from the middle line
+      if (!across) { g.from = way; way = y; }
+      groups.push(g);
     }
+    this.high = Math.max(...groups.map(g => g.high));
+    this.broad = cols > 1 ? 2 * this.widest + gap : this.widest;
+    this.gap = gap * S;
+    if (across) this.tall = this.#height(S);
+    else {
+      this.wide = this.#width(S);
+      this.end = way - gap;
+      this.tall = Math.round(this.end * S) + TAIL;
+    }
+    for (const g of groups) {
+      const slot = across ? way : Math.round(g.from * S), span = across ? Math.max(this.vw, Math.round(g.wide * S) + PAD * 2) : Math.round((g.from + g.high + gap) * S) - slot;
+      for (const p of g.all) {
+        Object.assign(p, { slot, span, broad: g.wide, high: g.high });
+        p.left = across ? slot + Math.round(span / 2 + p.x0 * S) : Math.round(this.wide / 2 + p.x0 * S);
+        p.top = Math.round((across ? this.tall / 2 : 0) + p.y0 * S);
+        p.ht = joined ? span : Math.round(p.dh * S); // on the screen. Joined pages leave no line of the desk between them
+        if (p.el) this.#place(p);
+      }
+      if (across) way += span;
+    }
+    if (across) this.wide = way;
+    this.host.classList.toggle("joined", joined);
     this.sheet.style.width = `${this.wide}px`;
     this.sheet.style.height = `${this.tall}px`;
     this.corner.style.transform = `translate(${this.wide - 1}px,${this.tall - 1}px)`;
     this.emit("layout");
   }
-  #width(S) { return Math.max(this.vw, Math.ceil(this.widest * S) + PAD * 2); }
-  #place(p) { Object.assign(p.el.style, { top: `${p.top}px`, left: `${p.left}px`, width: `${Math.round(p.dw * this.S)}px`, height: `${Math.round(p.dh * this.S)}px` }); }
+  #width(S) { return Math.max(this.vw, Math.ceil(this.broad * S) + this.pad * 2); }
+  #height(S) { return Math.max(this.vh, Math.ceil(this.high * S) + PAD * 2); }
+  get lastBox() { // the last page, or the last few of them that belong together: [left, top, right, bottom] on the sheet
+    const all = this.pages.slice(this.first(this.pages.length - 1));
+    return [Math.min(...all.map(p => p.left)), Math.min(...all.map(p => p.top)), Math.max(...all.map(p => p.left + p.dw * this.S)), Math.max(...all.map(p => p.top + p.dh * this.S))];
+  }
+  #place(p) { Object.assign(p.el.style, { top: `${p.top}px`, left: `${p.left}px`, width: `${Math.round(p.dw * this.S)}px`, height: `${p.ht}px` }); }
   #measure() {
     const r = this.host.getBoundingClientRect();
     this.vw = this.scroll.clientWidth || r.width;
@@ -181,12 +209,16 @@ export class Viewer extends Emitter {
     this.#restore(keep);
     this.#visible();
   }
-  #fitScale() { return this.flow === "x" ? Math.min((this.vw - PAD * 2) / (this.widest || 600), (this.vh - PAD * 2) / (this.tallest || 800), 3) : Math.min((this.vw - PAD * 2) / (this.widest || 600), 1.45); }
-  setFlow(flow) {
-    if (flow === this.flow) return;
+  #fitScale() { // one page in a column is as wide as the screen. In all other cases whole pages fit on it
+    const c = this.cols, r = this.up > 2 ? 2 : 1, wide = (this.vw - this.pad * 2 - GAP * (c - 1)) / (c * (this.widest || 600)), high = (this.vh - PAD * 2 - GAP * (r - 1)) / (r * (this.tallest || 800));
+    return this.flow === "x" ? Math.min(wide, high, 3) : this.up > 1 ? Math.min(wide, high, 1.45) : Math.min(wide, 1.45);
+  }
+  setFlow(flow, up = this.up) {
+    if (flow === this.flow && up === this.up) return;
     this.land();
     const i = this.current;
     this.halt();
+    this.up = up;
     this.flow = flow;
     this.host.classList.toggle("across", flow === "x");
     this.#dropDetail();
@@ -213,18 +245,25 @@ export class Viewer extends Emitter {
   #inside(p, x) { return this.flow === "x" ? clamp(x, p.slot, p.slot + p.span - this.vw) : x; }
   get along() { return this.flow === "x" ? this.scroll.scrollLeft : this.scroll.scrollTop; }
   get room() { return this.flow === "x" ? this.vw : this.vh; }
-  indexAt(v) { // the page at this place along the way
-    let a = 0, b = this.pages.length - 1;
-    while (a < b) { const m = (a + b + 1) >> 1; if (this.pages[m].slot <= v) a = m; else b = m - 1; }
-    return a;
+  indexAt(v) { // the (first) page at this place along the way
+    const n = this.group;
+    let a = 0, b = Math.ceil(this.pages.length / n) - 1;
+    while (a < b) { const m = (a + b + 1) >> 1; if (this.pages[m * n].slot <= v) a = m; else b = m - 1; }
+    return Math.max(0, a * n);
   }
-  get current() { // the page that fills most of the screen
-    const a = this.along, b = a + this.room, gap = this.flow === "x" ? 0 : this.gap;
-    if (gap && this.#far > 4 && a >= this.#far - 3) return this.pages.length - 1; // several small pages fit on the screen, and this is the end
+  #most() { // the (first) page that fills most of the screen
+    const a = this.along, b = a + this.room, gap = this.flow === "x" ? 0 : this.gap, n = this.group;
+    if (this.flow === "y" && this.#far > 4 && a >= this.#far - 3) return this.first(this.pages.length - 1); // several small pages fit on the screen, and this is the end
     let best = 0, most = -1;
-    for (let i = this.indexAt(a); i < this.pages.length && this.pages[i].slot < b; i++) { const p = this.pages[i], v = Math.min(b, p.slot + p.span - gap) - Math.max(a, p.slot); if (v > most) { most = v; best = i; } }
+    for (let i = this.indexAt(a); i < this.pages.length && this.pages[i].slot < b; i += n) { const p = this.pages[i], v = Math.min(b, p.slot + p.span - gap) - Math.max(a, p.slot); if (v > most) { most = v; best = i; } }
     return best;
   }
+  get current() { // of several pages seen at once, the one that was used last
+    const i = this.#most(), f = this.focus;
+    return f && this.pages[f.i] === f && f.i >= i && f.i < i + this.up ? f.i : i;
+  }
+  look(p) { this.focus = p; const now = this.current; if (now !== this.shown) { this.shown = now; this.emit("page", now); } } // somebody works on this page
+  get seen() { const i = this.#most(); return [i, Math.min(this.pages.length, i + this.up) - 1]; } // first and last page on the screen
   goTo(i, { x, y = 0, smooth = false, low = false } = {}) { // x, y: a place on the page that should be in sight
     i = clamp(i, 0, this.pages.length - 1);
     const p = this.pages[i];
@@ -232,15 +271,22 @@ export class Viewer extends Emitter {
     this.land();
     this.halt();
     if (this.#carry) { this.flow === "x" ? (this.scroll.scrollLeft += this.#carry) : (this.scroll.scrollTop += this.#carry); this.#carry = 0; } // on from where the finger let go
+    const from = this.current, wider = this.wide > this.vw;
+    this.focus = p;
     if (this.flow === "x") {
-      const near = Math.abs(i - this.current) <= 2, ht = p.dh * this.S, top = y ? p.top + y * this.S - this.vh * 0.3 : ht + PAD * 2 <= this.vh ? p.top - (this.vh - ht) / 2 : low ? p.top + ht + PAD - this.vh : p.top - PAD;
-      if (smooth && near) this.#glide(p.slot, top); else this.scroll.scrollTo({ left: x === undefined ? p.slot : this.#inside(p, p.left + x * this.S - this.vw / 2), top, behavior: "instant" });
-    } else this.scroll.scrollTo({ ...(x !== undefined && this.wide > this.vw && { left: p.left + x * this.S - this.vw / 2 }), top: p.top - (y ? this.vh * 0.3 - y * this.S : 8), behavior: smooth && Math.abs(p.top - this.scroll.scrollTop) < this.vh * 3 ? "smooth" : "instant" });
+      const near = Math.abs(this.first(i) - this.first(from)) <= 2 * this.group, whole = p.high * this.S, start = this.tall / 2 - whole / 2, ht = this.up > 1 ? whole : p.dh * this.S, t0 = this.up > 1 ? start : p.top; // sideways: the middle of what belongs together
+      const top = y ? p.top + y * this.S - this.vh * 0.3 : ht + PAD * 2 <= this.vh ? t0 - (this.vh - ht) / 2 : low ? t0 + ht + PAD - this.vh : p.top - PAD, side = this.#inside(p, x === undefined ? p.left - PAD : p.left + x * this.S - this.vw / 2);
+      if (smooth && near) this.#glide(side, top); else this.scroll.scrollTo({ left: side, top, behavior: "instant" });
+    } else this.scroll.scrollTo({ ...(wider && (x !== undefined || this.up > 1) && { left: x === undefined ? p.left - PAD : p.left + x * this.S - this.vw / 2 }), top: y ? p.top + y * this.S - this.vh * 0.3 : p.slot - (this.joined ? 0 : 8), behavior: smooth && Math.abs(p.top - this.scroll.scrollTop) < this.vh * 3 ? "smooth" : "instant" });
     this.#visible();
   }
-  step(d) { this.flow === "x" ? this.turn(d) : this.goTo(this.current + d); }
-  turn(d, low) { // one page on or back, sliding
-    const i = clamp(this.#bound ?? this.current, 0, this.pages.length - 1) + d;
+  step(d) { // on or back by what fits on the screen
+    if (this.flow === "x") return this.turn(d);
+    const n = this.up > 2 && this.pages[0].high * this.S * 2 <= this.vh ? this.up : this.group;
+    this.goTo(clamp(this.first(this.current) + d * n, 0, this.first(this.pages.length - 1)));
+  }
+  turn(d, low) { // one page (or one group of them) on or back, sliding
+    const i = this.first(clamp(this.#bound ?? this.current, 0, this.pages.length - 1)) + d * this.group;
     if (i < 0 || i >= this.pages.length) return;
     this.goTo(i, { smooth: true, low });
     if (this.#frame) this.#bound = i;
@@ -280,7 +326,7 @@ export class Viewer extends Emitter {
     if (this.flow === "x") {
       const p = q.page, a = p.slot, b = a + p.span - this.vw, out = q.x > b + 1 ? q.x - b : q.x < a - 1 ? q.x - a : 0;
       if (out) {
-        const on = Math.abs(out) > Math.min(this.vw * 0.25, 120) || (Math.abs(vx) > 0.3 && Math.sign(-vx) === Math.sign(out)), i = this.pages.indexOf(p) + Math.sign(out), n = on ? this.pages[i] : null;
+        const on = Math.abs(out) > Math.min(this.vw * 0.25, 120) || (Math.abs(vx) > 0.3 && Math.sign(-vx) === Math.sign(out)), i = this.first(this.pages.indexOf(p)) + Math.sign(out) * this.group, n = on ? this.pages[i] : null;
         this.#glide(n ? (out > 0 ? n.slot : n.slot + n.span - this.vw) : out > 0 ? b : a);
         if (n && this.#frame) this.#bound = i;
         return;
@@ -290,7 +336,7 @@ export class Viewer extends Emitter {
     let last = performance.now(), { x, y } = q;
     const [a, b] = this.flow === "x" ? [q.page.slot, q.page.slot + q.page.span - this.vw] : [0, this.wide - this.vw];
     const step = now => {
-      const dt = Math.min(40, now - last), f = Math.exp(-dt / 325);
+      const dt = Math.min(40, now - last), f = Math.exp(-dt / 500); // rolls out like everything else on an iPad
       last = now;
       this.scroll.scrollLeft = x = clamp(x - vx * dt, a, b);
       this.scroll.scrollTop = y = clamp(y - vy * dt, 0, Math.max(0, this.tall - this.vh));
@@ -363,7 +409,7 @@ export class Viewer extends Emitter {
       this.pinching = { p, k: 1, l0: p.left, t0: p.top, x: p.left - sl, y: p.top - st }; // the page, how much larger, where it lies in the sheet and on the screen
       this.sheet.style.willChange = "transform";
       this.host.classList.add("zooming");
-      p.el?.classList.add("held");
+      for (const n of this.#mates(p)) n.el?.classList.add("held");
       if (isWebKit) for (const n of this.pages) { n.task?.cancel(); n.dtask?.cancel(); } // there one and the same thread draws the pages and moves them
     }
     const q = this.pinching, S = this.S * q.k;
@@ -384,13 +430,13 @@ export class Viewer extends Emitter {
     this.#commit();
   }
   #stretchTo(cx, cy, S) {
-    const q = this.pinching, p = q.p, w = p.dw * S, ht = p.dh * S, { scrollLeft, scrollTop } = this.scroll;
+    const q = this.pinching, p = q.p, { scrollLeft, scrollTop } = this.scroll;
     if (this.flow === "x") {
-      const span = Math.max(this.vw, w + PAD * 2), tall = Math.max(this.vh, Math.ceil(this.tallest * S) + PAD * 2), left = (span - w) / 2, top = (tall - ht) / 2;
+      const span = Math.max(this.vw, p.broad * S + PAD * 2), tall = this.#height(S), left = span / 2 + p.x0 * S, top = tall / 2 + p.y0 * S;
       q.x = left - clamp(left + q.px * S - cx, 0, span - this.vw);
       q.y = top - clamp(top + q.py * S - cy, 0, tall - this.vh);
     } else {
-      const wide = this.#width(S), left = (wide - w) / 2, top = p.y0 * S;
+      const wide = this.#width(S), left = wide / 2 + p.x0 * S, top = p.y0 * S;
       q.x = left - clamp(left + q.px * S - cx, 0, wide - this.vw);
       q.y = top - clamp(top + q.py * S - cy, 0, Math.max(0, this.end * S + TAIL - this.vh));
     }
@@ -417,7 +463,7 @@ export class Viewer extends Emitter {
     this.pinching = null;
     this.sheet.style.transform = this.sheet.style.willChange = "";
     this.host.classList.remove("zooming");
-    q.p.el?.classList.remove("held");
+    for (const n of this.pages) if (n.el) n.el.classList.remove("held");
     if (!same) { this.S *= q.k; if (Math.abs(this.S / this.#fitScale() - 1) < 1e-6) this.S = this.#fitScale(); this.layout(); }
     this.scroll.scrollLeft = q.p.left - q.x;
     this.scroll.scrollTop = q.p.top - q.y;
@@ -439,14 +485,42 @@ export class Viewer extends Emitter {
   at(clientX, clientY, within) { // -> { page, x, y } in page points; `within` keeps a stroke on the page where it began
     const r = this.scroll.getBoundingClientRect(), sx = clientX - r.left + this.scroll.scrollLeft, sy = clientY - r.top + this.scroll.scrollTop;
     let p = within;
-    if (!p) { const i = this.indexAt(this.flow === "x" ? sx : sy), next = this.pages[i + 1]; p = this.pages[i]; if (this.flow === "y" && next && sy > p.top + p.dh * this.S && next.top - sy < sy - p.top - p.dh * this.S) p = next; }
+    if (!p) {
+      let i = this.indexAt(this.flow === "x" ? sx : sy);
+      const g = this.pages[i], next = this.pages[this.next(i)], end = g.slot + g.span - this.gap;
+      if (this.flow === "y" && next && sy > end && next.slot - sy < sy - end) i = this.next(i); // between two rows: the nearer one
+      const off = n => Math.max(n.left - sx, 0, sx - n.left - n.dw * this.S) + Math.max(n.top - sy, 0, sy - n.top - n.dh * this.S);
+      p = this.#mates(this.pages[i]).reduce((a, b) => (off(b) < off(a) ? b : a));
+    }
     const dx = (sx - p.left) / this.S, dy = (sy - p.top) / this.S, inside = dx >= 0 && dy >= 0 && dx <= p.dw && dy <= p.dh;
     const [x, y] = this.fromDisplay(p, dx, dy);
     return { page: p, x, y, dx, dy, inside };
   }
+  #mates(p) { const i = this.first(this.pages.indexOf(p)); return i < 0 ? [p] : this.pages.slice(i, i + this.group); } // the pages that belong together with p
   fromDisplay(p, dx, dy) { return p.rot === 90 ? [dy, p.h - dx] : p.rot === 180 ? [p.w - dx, p.h - dy] : p.rot === 270 ? [p.w - dy, dx] : [dx, dy]; }
   toDisplay(p, x, y) { const [a, b, c, d, e, f] = p.M; return [a * x + c * y + e, b * x + d * y + f]; }
   toSheet(p, x, y) { const [dx, dy] = this.toDisplay(p, x, y); return [p.left + dx * this.S, p.top + dy * this.S]; }
+  // In one long sheet a line may run on over the edge of its page. Then every page gets its part of it: [{ page, o }]
+  across(page, o) {
+    const b = bounds(o), [ax, ay] = this.toDisplay(page, b[0], b[1]), [bx, by] = this.toDisplay(page, b[2], b[3]), top = Math.min(ay, by), low = Math.max(ay, by);
+    if (!this.joined || Math.max(ax, bx) < 0 || (top >= -0.3 && low <= page.dh + 0.3)) return [{ page, o }];
+    const out = [], st = o.k === "pen" ? 3 : 2;
+    let i = page.i;
+    while (i > 0 && this.pages[i].y0 > page.y0 + top) i--;
+    for (; i < this.pages.length && this.pages[i].y0 < page.y0 + low; i++) {
+      const n = this.pages[i], sx = page.x0 - n.x0, sy = page.y0 - n.y0, to = (x, y) => { const [dx, dy] = this.toDisplay(page, x, y); return this.fromDisplay(n, dx + sx, dy + sy); }, all = p => { const r = []; for (let k = 0; k < p.length; k += 2) r.push(...to(p[k], p[k + 1])); return r; };
+      if (o.k === "shape") { out.push({ page: n, o: { ...o, p: n.key, pts: all(o.pts) } }); continue; }
+      if (o.q) { out.push({ page: n, o: { ...o, p: n.key, q: o.q.map(all) } }); continue; }
+      const pts = o.pts, len = pts.length / st, m = (o.w || 1) + 1, y = Array.from({ length: len }, (_, k) => this.toDisplay(page, pts[k * st], pts[k * st + 1])[1] + sy);
+      let from = -1, till = -1; // the first and the last piece of the line that touches this page
+      for (let k = 0; k < Math.max(1, len - 1); k++) { const a = y[k], b = y[Math.min(k + 1, len - 1)]; if (Math.max(a, b) >= -m && Math.min(a, b) <= n.dh + m) { if (from < 0) from = k; till = Math.min(k + 1, len - 1); } }
+      if (from < 0) continue;
+      const mine = [];
+      for (let k = Math.max(0, from - 3); k <= Math.min(len - 1, till + 3); k++) { mine.push(...to(pts[k * st], pts[k * st + 1])); if (st === 3) mine.push(pts[k * 3 + 2]); } // a little more than needed: so the curve has the same shape on both sides
+      out.push({ page: n, o: { ...o, p: n.key, pts: mine } });
+    }
+    return out.length ? out : [{ page, o }];
+  }
   // Box in page points -> box in sheet pixels [left, top, right, bottom]
   boxOnSheet(p, b) { const [ax, ay] = this.toSheet(p, b[0], b[1]), [bx, by] = this.toSheet(p, b[2], b[3]); return [Math.min(ax, bx), Math.min(ay, by), Math.max(ax, bx), Math.max(ay, by)]; }
 
@@ -455,14 +529,22 @@ export class Viewer extends Emitter {
   #onScroll() {
     if (this.#ticking) return;
     this.#ticking = true;
-    requestAnimationFrame(() => { this.#ticking = false; if (!this.closed && !this.pinching) this.#visible(); this.emit("scroll"); });
+    requestAnimationFrame(now => {
+      const v = this.along, q = this.#seenAt, dt = now - q.t;
+      this.#speed = dt > 0 && dt < 120 ? this.#speed * 0.6 + (v - q.v) / dt * 0.4 : 0;
+      this.#seenAt = { t: now, v };
+      this.#ticking = false;
+      if (!this.closed && !this.pinching) this.#visible();
+      this.emit("scroll");
+    });
   }
   #visible() {
     if (!this.pages.length || !this.vh || this.nap || this.pinching) return;
-    const a = this.along, room = this.room, b = a + room, margin = room * 0.6;
-    const from = this.indexAt(a - margin), want = new Set();
-    for (let i = from; i < this.pages.length && this.pages[i].slot < b + margin; i++) want.add(this.pages[i]);
-    for (const p of this.pages) if (p.el && !want.has(p) && (p.slot > b + room * 1.5 || p.slot + p.span < a - room * 1.5)) this.#unmount(p);
+    // The next pages are drawn before they are needed: about a screen ahead, further where the pages are going
+    const a = this.along, room = this.room, b = a + room, long = this.flow === "y", go = clamp(this.#speed / 1.5, -1, 1), over = room * (long ? 1 - Math.max(0, go) * 0.7 - Math.min(0, go) * 0.8 : 0.6), under = room * (long ? 1 + Math.max(0, go) * 0.8 + Math.min(0, go) * 0.7 : 0.6), far = room * (long ? 2.4 : 1.5);
+    const from = this.indexAt(a - over), want = new Set();
+    for (let i = from; i < this.pages.length && this.pages[i].slot < b + under; i++) want.add(this.pages[i]);
+    for (const p of this.pages) if (p.el && !want.has(p) && (p.slot > b + far || p.slot + p.span < a - far)) this.#unmount(p);
     for (const p of want) if (!p.el) this.#mount(p);
     this.#queue();
     this.settle();
@@ -472,15 +554,19 @@ export class Viewer extends Emitter {
   }
   #mount(p) {
     const layer = c => { const g = s("g", { transform: `matrix(${p.M.join(" ")})` }), el = s("svg", { class: `lay ${c}`, viewBox: `0 0 ${p.dw} ${p.dh}`, preserveAspectRatio: "none" }); el.append(g); return { el, g }; };
-    p.L = { img: layer("img"), hl: layer("hl"), ink: layer("ink"), find: layer("find") }; // shown when there is something in them, see lit()
+    p.L = { paper: layer("paper"), under: layer("under"), img: layer("img"), hl: layer("hl"), ink: layer("ink"), find: layer("find") }; // shown when there is something in them, see lit()
     p.nodes = new Map();
-    p.el = h(".page", { dataset: { key: p.key } }, p.L.img.el, p.L.hl.el, p.L.ink.el, p.L.find.el);
-    if (p.tpl) for (const l of paper(p.tpl, p.w, p.h)) p.L.img.g.append(s("path", { d: svgD(l.path), stroke: l.color, "stroke-width": l.width, fill: "none", ...(l.dash && { "stroke-linecap": "round", "stroke-dasharray": `0 ${l.dash}` }) }));
-    if (this.pinching?.p === p) p.el.classList.add("held");
+    p.el = h(".page", { dataset: { key: p.key } }, Object.values(p.L).map(l => l.el));
+    if (isDark(p.pc)) p.el.classList.add("dusk");
+    if (p.tpl) for (const l of paper(p.tpl, p.w, p.h, p.pc)) p.L.paper.g.append(s("path", l.fill ? { d: svgD(l.path), fill: l.fill } : { d: svgD(l.path), stroke: l.color, "stroke-width": l.width, fill: "none", ...(l.dash && { "stroke-linecap": "round", "stroke-dasharray": `0 ${l.dash}` }) }));
+    if (this.pinching && this.pinching.p.slot === p.slot) p.el.classList.add("held");
     p.stand = this.#small.get(p.key) || null;
     if (p.stand) p.el.prepend(p.stand);
     this.#place(p);
-    this.sheet.append(p.el);
+    let after = null;
+    for (let i = p.i + 1; i < this.pages.length && !after; i++) after = this.pages[i].el || null;
+    this.leaves.insertBefore(p.el, after); // a later page lies on the edge of the one before it
+    if (p.tpl) p.el.style.setProperty("--leaf", TONES[p.pc || ""]?.bg || "#fff");
     for (const o of this.model.onPage(p.key)) this.#draw(p, o);
     this.#drawHits(p);
     lit(p);
@@ -513,7 +599,7 @@ export class Viewer extends Emitter {
     p.slots = null;
     const all = [...this.boxes(p), ...this.notes(p).map(n => ({ ...n, note: true }))];
     if (!all.some(b => !b.o)) return;
-    const drawn = this.model.onPage(p.key).filter(o => o.bx === undefined).map(bounds), used = ([a, b, c, d]) => drawn.some(r => { const x = (r[0] + r[2]) / 2, y = (r[1] + r[3]) / 2; return x > a && x < c && y > b && y < d; }); // somebody wrote there by hand
+    const drawn = this.model.onPage(p.key).filter(o => o.bx === undefined && !o.fx).map(bounds), used = ([a, b, c, d]) => drawn.some(r => { const x = (r[0] + r[2]) / 2, y = (r[1] + r[3]) / 2; return x > a && x < c && y > b && y < d; }); // somebody wrote there by hand
     const pc = (v, all) => `${v / all * 100}%`;
     p.slots = h(".slots", all.filter(b => !b.o && !(b.note && (used(b.rect) || (this.typing?.key === p.key && this.typing.i === b.i)))).map(({ i, note, rect: [a, b, c, d] }) => {
       const [ax, ay] = this.toDisplay(p, a, b), [bx, by] = this.toDisplay(p, c, d), x = Math.min(ax, bx), y = Math.min(ay, by);
@@ -553,10 +639,10 @@ export class Viewer extends Emitter {
   // ---------- drawing the PDF itself ----------
   #scaleFor(p) { return Math.min(this.S * (this.pinching?.k || 1) * this.dpr, Math.sqrt(MAXPX / (p.dw * p.dh)), p.limit || 1e9); }
   #queue() {
-    if (this.closed || this.#bound !== null) return; // while a page slides in, nothing else needs the processor
+    if (this.closed || this.#bound !== null || this.writing) return; // while a page slides in or somebody writes, nothing else needs the processor
     const zoom = this.pinching;
     if (zoom && isWebKit) return;
-    const mid = zoom ? zoom.t0 + (this.vh / 2 - zoom.y) / zoom.k : this.along + this.room / 2, off = p => Math.abs(p.slot + p.span / 2 - mid), other = (p, scale) => Math.abs(this.#scaleFor(p) / (scale || 1e-6) - 1) > 0.02;
+    const mid = zoom ? zoom.t0 + (this.vh / 2 - zoom.y) / zoom.k : this.along + this.room / 2 + clamp(this.#speed * 260, -this.room, this.room), off = p => Math.abs(p.slot + p.span / 2 - mid), other = (p, scale) => Math.abs(this.#scaleFor(p) / (scale || 1e-6) - 1) > 0.02;
     for (const p of this.pages) if (p.task && (!p.el || (!zoom && (p.drawn || p.stand) && p.task.scale && other(p, p.task.scale)))) p.task.cancel(); // gone, or zoomed meanwhile
     const jobs = this.pages.filter(p => p.el && p.src >= 0 && !p.task && !p.failed && (zoom ? !p.drawn && !p.stand : other(p, p.drawn))).sort((a, b) => off(a) - off(b));
     while (this.#jobs < 2 && jobs.length) this.#render(jobs.shift());
@@ -572,7 +658,7 @@ export class Viewer extends Emitter {
       const viewport = page.getViewport({ scale, rotation: p.rot });
       canvas.width = Math.round(p.dw * scale);
       canvas.height = Math.round(p.dh * scale);
-      const task = this.pdf.render(page, canvas, viewport);
+      const task = this.#gently(this.pdf.render(page, canvas, viewport));
       p.task = { scale, cancel: () => { cancelled = true; task.cancel(); } };
       await task.promise;
       if (cancelled || !p.el) return;
@@ -598,6 +684,36 @@ export class Viewer extends Emitter {
       this.#queue();
     }
   }
+  // Safari draws the pages with the same processor thread that moves them and that follows the pencil: there drawing gives way
+  #gently(task) {
+    if (isWebKit) task.onContinue = go => { if (this.writing) return this.#held.push(go); self.inkshelfSlice = this.#frame || this.#hold ? 6 : 15; go(); }; // in small portions while the pages move
+    return task;
+  }
+  pause(on) { // somebody writes, or has finished
+    this.writing = on;
+    if (on) return;
+    const all = this.#held;
+    this.#held = [];
+    for (const go of all) go();
+    this.#queue();
+  }
+  // While nobody does anything: small pictures of the pages around, so that no page is empty when they go by fast
+  #peek = debounce(async () => {
+    const n = this.pages.length, i = this.current, ahead = isIOS ? 5 : 14, still = () => !this.closed && !this.nap && !this.writing && !this.pinching && !this.#jobs && this.current === i && performance.now() - this.#seenAt.t > 500;
+    for (let k = 1; k <= ahead; k++) for (const p of [this.pages[i + k], k <= ahead / 2 && this.pages[i - k]]) {
+      if (!p || p.src < 0 || p.failed || this.#small.has(p.key) || p.canvas) continue;
+      await idle();
+      if (!still()) return;
+      const scale = Math.sqrt(SMALL * 0.7 / (p.dw * p.dh)), c = h("canvas.pdf", { width: Math.round(p.dw * scale), height: Math.round(p.dh * scale) });
+      this.#jobs++;
+      try {
+        const page = await this.pdf.page(p.src);
+        await this.#gently(this.pdf.render(page, c, page.getViewport({ scale, rotation: p.rot }))).promise;
+        if (this.#small.has(p.key) || this.closed || this.nap || n !== this.pages.length) c.width = c.height = 0;
+        else { this.#small.set(p.key, c); this.#forget(SMALLS); if (p.el && !p.canvas && !p.stand) p.el.prepend((p.stand = c)); }
+      } catch (e) { c.width = c.height = 0; console.warn("small picture", e); return; } finally { this.#jobs--; this.#queue(); }
+    }
+  }, 700);
   // Pictures that were replaced: they stay below the new one until that is surely on the screen. Else the page would blink.
   #drop(old) {
     const small = new Set(this.#small.values());
@@ -657,8 +773,8 @@ export class Viewer extends Emitter {
   #draw(p, o) {
     const el = this.node(o);
     if (!el) return;
-    const under = o.k === "img" ? "img" : (o.k === "hl" || o.k === "mark" && o.m === "hl") && o.b !== "n" ? "hl" : "ink", g = p.L[under].g;
-    el._z = o.b === "n" ? o.z - 1e13 : o.z; // highlights on dark pages lie below the handwriting
+    const under = o.k === "img" ? (o.bl && o.fx && !isDark(p.pc) ? "under" : "img") : (o.k === "hl" || o.k === "mark" && o.m === "hl") && o.b !== "n" ? "hl" : "ink", g = p.L[under].g;
+    el._z = o.b === "n" || o.fx ? o.z - 1e13 : o.z; // highlights on dark pages lie below the handwriting, merged pictures below the others
     let next = null;
     for (let c = g.lastElementChild; c && c._z > el._z; c = c.previousElementSibling) next = c;
     g.insertBefore(el, next);
@@ -675,7 +791,7 @@ export class Viewer extends Emitter {
     }
     if (o.k === "img") {
       const [x, y, width, height] = o.cr || [0, 0, o.wd, o.ht], im = s("image", { x, y, width, height, preserveAspectRatio: "none" }), g = s("g", { transform: `translate(${o.x} ${o.y}) rotate(${o.r || 0})` });
-      this.picture(o.a).then(b => { if (b) im.setAttribute("href", this.#url(o.a, b)); }).catch(() => {});
+      this.picture(o.a).then(b => { if (b) { im.setAttribute("href", this.url(o.a, b)); this.#tone(o.a, b); } }).catch(() => {});
       if (o.cr) { const frame = s("svg", { width: o.wd, height: o.ht }); frame.append(im); g.append(frame); } else g.append(im); // the inner svg cuts off what lies outside the box
       return g;
     }
@@ -683,17 +799,38 @@ export class Viewer extends Emitter {
     return p && s("path", { d: svgD(p.path), fill: p.fill || "none", "fill-opacity": p.fillAlpha, stroke: p.stroke, "stroke-width": p.width, "stroke-linecap": p.cap, "stroke-linejoin": "round", opacity: p.alpha });
   }
   static urls = new Map();
-  #url(id, blob) { if (!Viewer.urls.has(id)) Viewer.urls.set(id, URL.createObjectURL(blob)); return Viewer.urls.get(id); }
+  url(id, blob) { if (!Viewer.urls.has(id)) Viewer.urls.set(id, URL.createObjectURL(blob)); return Viewer.urls.get(id); }
   pictureArrived(id) { this.changed([...this.model.objs.values()].filter(o => o.a === id && !o.gone).map(o => o.id)); }
   ghost(ids, on) { for (const p of this.pages) if (p.nodes) for (const id of ids) p.nodes.get(id)?.classList.toggle("ghost", on); }
   nudge(ids, transform) { for (const p of this.pages) if (p.nodes) for (const id of ids) { const el = p.nodes.get(id); if (!el) continue; el._t ??= el.getAttribute("transform") || ""; if (transform === null) { el._t ? el.setAttribute("transform", el._t) : el.removeAttribute("transform"); el._t = undefined; } else el.setAttribute("transform", `${transform} ${el._t}`); } }
 
+  // How bright a picture is, coarsely: id -> { w, h, v }. An X-ray needs other highlights than a table.
+  static tones = new Map();
+  async #tone(id, blob) {
+    if (Viewer.tones.has(id)) return;
+    Viewer.tones.set(id, null);
+    try {
+      await idle();
+      const bmp = await createImageBitmap(blob), w = 48, ht = clamp(Math.round(48 * bmp.height / bmp.width), 1, 200), c = h("canvas", { width: w, height: ht }), ctx = c.getContext("2d", { willReadFrequently: true });
+      ctx.drawImage(bmp, 0, 0, w, ht);
+      bmp.close();
+      const px = ctx.getImageData(0, 0, w, ht).data;
+      Viewer.tones.set(id, { w, h: ht, v: Uint8Array.from({ length: w * ht }, (_, i) => px[i * 4] * 0.3 + px[i * 4 + 1] * 0.59 + px[i * 4 + 2] * 0.11) });
+    } catch { Viewer.tones.delete(id); }
+  }
   // Average brightness of the page under some points: highlights on dark slides need another look
   dark(p, pts) {
-    if (!p.canvas) return false;
-    const ctx = p.canvas.getContext("2d");
+    const pics = stacked(this.model.onPage(p.key).filter(o => o.k === "img" && Viewer.tones.get(o.a))).reverse(), paperDark = isDark(p.pc);
+    if (!p.canvas && !pics.length) return paperDark;
+    const ctx = p.canvas?.getContext("2d");
     let sum = 0, n = 0;
     for (const [x, y] of pts) {
+      const o = pics.find(o => hit(o, x, y, 0)), t = o && Viewer.tones.get(o.a);
+      if (t) {
+        const [u, v] = boxInner(o, x, y), [l, tp, w, ht] = o.cr || [0, 0, o.wd, o.ht], i = Math.floor((u - l) / w * t.w), j = Math.floor((v - tp) / ht * t.h);
+        if (i >= 0 && j >= 0 && i < t.w && j < t.h) { sum += t.v[j * t.w + i]; n++; continue; }
+      }
+      if (!ctx) { sum += paperDark ? 30 : 245; n++; continue; }
       const [dx, dy] = this.toDisplay(p, x, y), px = Math.round(dx * p.drawn), py = Math.round(dy * p.drawn);
       if (px < 0 || py < 0 || px >= p.canvas.width || py >= p.canvas.height) continue;
       const d = ctx.getImageData(px, py, 1, 1).data;
@@ -704,15 +841,16 @@ export class Viewer extends Emitter {
 
   // ---------- drawing in progress, on the transparent layer above everything ----------
   #dirty = null;
-  sketch(p, draw, blend) {
+  sketch(p, draw, blend, more) { // more: added to what is there
     const { ctx, liveK: k } = this;
-    this.clearLive();
+    if (!more) this.clearLive();
     this.live.style.mixBlendMode = blend || "normal";
+    this.live.classList.toggle("dusk", isDark(p.pc));
     const r = this.scroll.getBoundingClientRect(), hr = this.host.getBoundingClientRect(), S = this.S * k, [a, b, c, d, e, f] = p.M;
     const ox = (r.left - hr.left + p.left - this.scroll.scrollLeft) * k, oy = (r.top - hr.top + p.top - this.scroll.scrollTop) * k;
     ctx.save();
     ctx.beginPath();
-    ctx.rect(ox, oy, p.dw * S, p.dh * S);
+    if (this.joined) { const i = p.i, over = (this.pages[i - 1]?.dh || 0) * S, under = (this.pages[i + 1]?.dh || 0) * S; ctx.rect(ox, oy - over, p.dw * S, over + p.dh * S + under); } else ctx.rect(ox, oy, p.dw * S, p.dh * S);
     ctx.clip();
     ctx.transform(a * S, b * S, c * S, d * S, e * S + ox, f * S + oy);
     draw(ctx, drawOn);

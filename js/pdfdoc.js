@@ -4,7 +4,8 @@
 // where the original ended - so the app can always get the untouched original back, and always edits from there.
 import * as pdfjs from "../vendor/pdfjs/pdf.min.mjs";
 import { b64encode, b64decode, deflate, inflate, hash, sleep, clamp, isWebKit } from "./util.js";
-import { paint, pdfPath, bounds, textHeight, boxHeight, boxPoint, paper, simplify, NOTE_FONT, LINE, BASE } from "./objects.js";
+import { paint, pdfPath, bounds, textHeight, boxHeight, boxPoint, simplify, stacked, NOTE_FONT, LINE, BASE } from "./objects.js";
+import { paperPdf } from "./paper.js";
 import { structureChanged } from "./model.js";
 import { readAll } from "./files.js";
 
@@ -121,9 +122,16 @@ export class PdfDoc {
   }
   // Annotations we wrote earlier but that now live in the original (the PDF was re-saved by another program):
   // our own editable copy wins, so the burned-in twin is hidden and dropped on the next save.
+  // A picture that was merged with the page belongs to that page now: there our own copy goes.
   async adopt(model) {
+    const { OPS } = pdfjs;
     for (let i = 0; i < this.count; i++) {
-      const ids = (await (await this.page(i)).getAnnotations()).filter(a => a.nm && model.objs.has(a.nm.slice(9))).map(a => a.id);
+      const page = await this.page(i), fixed = model.onPage(`b${i}`).filter(o => o.fx);
+      if (fixed.length) {
+        const { fnArray, argsArray } = await page.getOperatorList(), there = new Set(fnArray.map((f, n) => (f === OPS.beginMarkedContentProps ? argsArray[n]?.[0] : ""))), now = fixed.filter(o => there.has(`InkShelf_${o.id}`));
+        if (now.length) model.apply(now.map(o => ({ id: o.id, to: null })), { undo: false });
+      }
+      const ids = (await page.getAnnotations()).filter(a => a.nm && model.objs.has(a.nm.slice(9))).map(a => a.id);
       if (!ids.length) continue;
       this.hidden.set(i, ids);
       for (const id of ids) this.pdf.annotationStorage.setValue(id, { noView: true, noPrint: true });
@@ -137,7 +145,7 @@ export class PdfDoc {
     if (structureChanged(list, this.count)) {
       job.pages = [];
       for (const p of list) {
-        if (p.src < 0) job.pages.push({ src: -1, w: p.w, h: p.h, content: paperOps(p) });
+        if (p.src < 0) job.pages.push({ src: -1, w: p.w, h: p.h, content: paperPdf(p.tpl, p.w, p.h, p.pc) || "\n" });
         else { const { rot } = await this.info(p.src); job.pages.push({ src: p.src, ...(p.turn && { rotate: (rot + p.turn) % 360 }) }); }
       }
     }
@@ -146,13 +154,14 @@ export class PdfDoc {
       if (!objs.length && !scan?.lines?.length && !drop) continue;
       let map = (x, y) => [x, p.h - y], k = 1, info = null;
       if (p.src >= 0) { info = await this.info(p.src); const [vx, , , vy] = info.view, u = info.unit; map = (x, y) => [vx + x / u, vy - y / u]; k = 1 / u; }
-      const annots = [];
-      const rank = { img: 0, hl: 1, mark: 1 };
-      for (const o of objs.sort((a, b) => (rank[a.k] ?? 2) - (rank[b.k] ?? 2) || a.z - b.z)) {
+      const annots = [], over = { ops: "", res: {} }, use = (kind, name, v) => { (over.res[kind] ||= {})[name] = v; };
+      for (const o of stacked(objs)) {
+        if (o.fx) { await placed(o, map, asset, over, use); continue; }
         const spec = await annotation(o, map, k, asset);
         if (spec) annots.push(spec);
       }
-      job.edits.push({ out, annots, drop, text: scan?.lines?.length ? ocrOps(scan, info, map, k) : "" });
+      if (scan?.lines?.length) { over.ops += ocrOps(scan, info, map, k); use("Font", "InkShelfOCR", { o: "ocrFont" }); }
+      job.edits.push({ out, annots, drop, over: over.ops ? over : null });
     }
     const toc = model.get("toc"), at = new Map(list.map((p, i) => [p.key, i]));
     if (toc) { // contents made here, for every program that shows contents
@@ -196,17 +205,31 @@ const n2 = v => Math.round(v * 100) / 100;
 const utf16 = t => { let s = "\xfe\xff"; for (let i = 0; i < t.length; i++) { const c = t.charCodeAt(i); s += String.fromCharCode(c >> 8, c & 255); } return s; };
 const date = t => { const d = new Date(t || Date.now()), p = v => String(v).padStart(2, "0"); return `D:${d.getUTCFullYear()}${p(d.getUTCMonth() + 1)}${p(d.getUTCDate())}${p(d.getUTCHours())}${p(d.getUTCMinutes())}${p(d.getUTCSeconds())}Z`; };
 
+// The matrix that puts a unit square (a PDF image) onto a part of an object's frame, whatever its orientation
+function onto(o, map, [x, y, w, h] = [0, 0, o.wd, boxHeight(o)]) {
+  const p0 = map(...boxPoint(o, x, y + h)), p1 = map(...boxPoint(o, x + w, y + h)), p2 = map(...boxPoint(o, x, y));
+  return [p1[0] - p0[0], p1[1] - p0[1], p2[0] - p0[0], p2[1] - p0[1], p0[0], p0[1]].map(n2).join(" ");
+}
+const around = (o, map) => { const b = bounds(o), [ax, ay] = map(b[0], b[3]), [bx, by] = map(b[2], b[1]); return [ax, ay, bx, by].map(n2); };
+const cutOut = r => `${r[0]} ${r[1]} ${n2(r[2] - r[0])} ${n2(r[3] - r[1])} re W n `;
+async function photo(blob) { // a JPEG as a PDF image
+  const size = await imageSize(blob);
+  return { s: new Uint8Array(await blob.arrayBuffer()), d: { Type: { n: "XObject" }, Subtype: { n: "Image" }, Width: size.w, Height: size.h, ColorSpace: { n: "DeviceRGB" }, BitsPerComponent: 8, Filter: { n: "DCTDecode" } } };
+}
+// A picture that was merged with the page: drawn into the page itself, so no other program can move it either
+async function placed(o, map, asset, over, use) {
+  const blob = await asset?.(o.a);
+  if (!blob) return;
+  use("XObject", `Ink_${o.id}`, await photo(blob));
+  if (o.bl) use("ExtGState", "InkMultiply", { d: { Type: { n: "ExtGState" }, BM: { n: "Multiply" } } });
+  over.ops += `/InkShelf_${o.id} <<>> BDC\nq ${o.bl ? "/InkMultiply gs " : ""}${o.cr ? cutOut(around(o, map)) : ""}${onto(o, map, o.cr)} cm /Ink_${o.id} Do Q\nEMC\n`;
+}
+
 async function annotation(o, map, k, asset) {
-  const b = bounds(o), [ax, ay] = map(b[0], b[3]), [bx, by] = map(b[2], b[1]);
-  const rect = [ax, ay, bx, by].map(n2);
+  const rect = around(o, map);
   const spec = { Type: { n: "Annot" }, Subtype: null, Rect: rect, NM: `InkShelf:${o.id}`, F: 4, M: date(o.u) };
   const form = (content, res = {}) => ({ d: { N: { s: content, d: { Type: { n: "XObject" }, Subtype: { n: "Form" }, BBox: rect, Resources: { d: res } } } } });
   if (o.c) spec.C = rgb(o.c);
-  // The matrix that puts a unit square (a PDF image) onto the box, whatever its orientation
-  const box = ([x, y, w, h] = [0, 0, o.wd, boxHeight(o)]) => {
-    const p0 = map(...boxPoint(o, x, y + h)), p1 = map(...boxPoint(o, x + w, y + h)), p2 = map(...boxPoint(o, x, y));
-    return [p1[0] - p0[0], p1[1] - p0[1], p2[0] - p0[0], p2[1] - p0[1], p0[0], p0[1]].map(n2).join(" ");
-  };
 
   if (o.k === "text") {
     const img = rasterText(o);
@@ -214,16 +237,15 @@ async function annotation(o, map, k, asset) {
     const px = { Type: { n: "XObject" }, Subtype: { n: "Image" }, Width: img.w, Height: img.h };
     return Object.assign(spec, {
       Subtype: { n: "FreeText" }, Contents: utf16(o.t), DA: `${rgb(o.c).join(" ")} rg /Helv ${n2(o.fs * k)} Tf`, C: o.bg ? rgb(o.bg) : [], BS: { d: { W: 0 } },
-      AP: form(`${bg}q ${box()} cm /T Do Q`, { XObject: { d: { T: { s: new Uint8Array(((img.w + 7) >> 3) * img.h), d: { ...px, BitsPerComponent: 1, ColorSpace: [{ n: "Indexed" }, { n: "DeviceRGB" }, 0, String.fromCharCode(...[1, 3, 5].map(i => parseInt(o.c.slice(i, i + 2), 16)))], SMask: { s: img.alpha, d: { ...px, BitsPerComponent: 8, ColorSpace: { n: "DeviceGray" } } } } } } } }),
+      AP: form(`${bg}q ${onto(o, map)} cm /T Do Q`, { XObject: { d: { T: { s: new Uint8Array(((img.w + 7) >> 3) * img.h), d: { ...px, BitsPerComponent: 1, ColorSpace: [{ n: "Indexed" }, { n: "DeviceRGB" }, 0, String.fromCharCode(...[1, 3, 5].map(i => parseInt(o.c.slice(i, i + 2), 16)))], SMask: { s: img.alpha, d: { ...px, BitsPerComponent: 8, ColorSpace: { n: "DeviceGray" } } } } } } } }),
     });
   }
   if (o.k === "img") {
     const blob = await asset?.(o.a);
     if (!blob) return null;
-    const size = await imageSize(blob);
     return Object.assign(spec, {
       Subtype: { n: "Stamp" }, Name: { n: "Image" },
-      AP: form(o.cr ? `q ${rect[0]} ${rect[1]} ${n2(rect[2] - rect[0])} ${n2(rect[3] - rect[1])} re W n ${box(o.cr)} cm /I Do Q` : `q ${box()} cm /I Do Q`, { XObject: { d: { I: { s: new Uint8Array(await blob.arrayBuffer()), d: { Type: { n: "XObject" }, Subtype: { n: "Image" }, Width: size.w, Height: size.h, ColorSpace: { n: "DeviceRGB" }, BitsPerComponent: 8, Filter: { n: "DCTDecode" } } } } } }),
+      AP: form(`q ${o.cr ? cutOut(rect) : ""}${onto(o, map, o.cr)} cm /I Do Q`, { XObject: { d: { I: await photo(blob) } } }),
     });
   }
 
@@ -280,9 +302,6 @@ export async function imageSize(blob) {
   const r = { w: bmp.width, h: bmp.height };
   bmp.close();
   return r;
-}
-function paperOps(p) {
-  return paper(p.tpl, p.w, p.h).map(l => `q ${rgb(l.color).join(" ")} RG ${l.width} w ${l.dash ? `1 J [0 ${l.dash}] 0 d ` : ""}\n${pdfPath(l.path, (x, y) => [x, p.h - y])}S Q\n`).join("") || "\n";
 }
 
 // ---------- recognized text, written invisibly over the scan so any PDF program can search and copy it ----------

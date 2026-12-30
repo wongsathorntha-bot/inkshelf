@@ -4,21 +4,23 @@ import { btn, icon, toast, menu, dialog, ask, askText, chooseFiles } from "./ui.
 import { db, settings } from "./db.js";
 import { unpacked } from "./files.js";
 import { lib, byName } from "./lib.js";
-import { sync, APP_FOLDER, FULL } from "./sync.js";
+import { sync, APP_FOLDER, FULL, TINTS } from "./sync.js";
 import { auth } from "./auth.js";
 import { drive, FOLDER, SHORTCUT } from "./drive.js";
-import { indexer, searchAll, hitWords } from "./search.js";
+import { indexer, searchAll, searchNames, hitWords } from "./search.js";
 import { exportDoc } from "./reader.js";
 import { setupView, connectDevice, siteBox } from "./setup.js";
-import { newNotebook, papers } from "./notebook.js";
+import { newNotebook, choosePaper } from "./notebook.js";
 import { shrinker, chooseSize, askSmaller } from "./shrink.js";
-import { BOXES } from "./objects.js";
+import { hasBoxes } from "./paper.js";
 
-export const VERSION = "1.3";
+export const VERSION = "1.4";
 export const HOME = "InkShelf Drive"; // the library, with its folders
 const SHOWN = 200; // search results on one screen
 const urls = new Map(); // cover pictures
 const near = new IntersectionObserver(es => { for (const e of es) if (e.isIntersecting) { near.unobserve(e.target); e.target.load?.(); e.target.load = null; } }, { rootMargin: "500px" });
+
+const dye = (el, id) => { const c = lib.folders.get(id)?.color; if (c) { el.classList.add("dyed"); el.style.setProperty("--tint", c); } return el; }; // a folder in its colour
 
 export class Shelf {
   view = "all"; // all (InkShelf Drive) | f:<folder id> | device | drive | search | settings | setup
@@ -98,6 +100,7 @@ export class Shelf {
     const branch = (place, name, depth) => { // a folder, and the folders in it when it is unfolded
       const list = kids.get(place), open = this.open.has(place), nav = item(place ? `f:${place}` : "all", place ? "folder" : "shelf", name, total.get(place));
       nav.style.setProperty("--deep", depth);
+      dye(nav, place);
       nav.title = name;
       this.#target(nav, place);
       if (place) this.#grip(nav, `f:${place}`);
@@ -165,6 +168,7 @@ export class Shelf {
     const el = h(`.fold${on ? ".chosen" : ""}`, { dataset: { f: f.id }, oncontextmenu: e => { e.preventDefault(); if (!this.picked) this.#folderMenu(el.lastChild, f); } },
       h("button.fopen", { type: "button", "aria-pressed": this.picked ? String(!!on) : null, onclick: e => this.#tap(e, key, () => this.show(key)) }, icon("folder", 28), h("span", h("b", f.name), h("small", this.#count(n, dirs)))),
       this.picked ? h("i.tick", on && icon("check", 16)) : btn("more", `Options for the folder ${f.name}`, e => this.#folderMenu(e.currentTarget, f), { className: "ib tm" }));
+    dye(el, f.id);
     this.#grip(el, key);
     this.#target(el, f.id);
     return el;
@@ -220,7 +224,7 @@ export class Shelf {
       let sel = not.has(at) ? "" : at, out = null;
       const draw = show => {
         const { kids, total } = lib.tree();
-        const row = (id, name, depth) => h(`button.drow${id === sel ? ".on" : ""}`, { type: "button", role: "option", "aria-selected": String(id === sel), style: { paddingInlineStart: `${8 + Math.min(depth, 8) * 20}px` }, onclick: () => { sel = id; draw(); } }, icon(id ? "folder" : "shelf", 20), h("span.name", name), h("small", total.get(id) || ""));
+        const row = (id, name, depth) => dye(h(`button.drow${id === sel ? ".on" : ""}`, { type: "button", role: "option", "aria-selected": String(id === sel), style: { paddingInlineStart: `${8 + Math.min(depth, 8) * 20}px` }, onclick: () => { sel = id; draw(); } }, icon(id ? "folder" : "shelf", 20), h("span.name", name), h("small", total.get(id) || "")), id);
         const walk = (id, depth) => kids.get(id).filter(f => !not.has(f.id)).flatMap(f => [row(f.id, f.name, depth), ...walk(f.id, depth + 1)]);
         sel = lib.place(sync.now(sel));
         const top = list.scrollTop;
@@ -280,12 +284,18 @@ export class Shelf {
       { icon: "folder", label: "Open", run: () => this.show(key) },
       { icon: "folderadd", label: "New folder inside", run: async () => { if (await this.#newFolder(f.id)) this.show(key); } },
       { icon: "rename", label: "Rename", run: async () => { const v = await askText("Rename folder", { value: f.name, yes: "Rename" }); if (v?.trim()) sync.renameFolder(sync.now(f.id), v.trim()); } },
+      { icon: "palette", label: "Colour", hint: "The same as in Google Drive", run: () => this.#colour(f) },
       { icon: "move", label: "Move to folder", run: () => this.#moveTo([key]) },
       { icon: "select", label: "Select several", run: () => this.#pick(key) },
       !f.up && auth.connected && { icon: "drive", label: "Show in Google Drive", run: () => open(`https://drive.google.com/drive/folders/${f.id}`, "_blank", "noopener") },
       "-",
       { icon: "trash", label: "Delete", danger: true, run: () => this.#remove([key]) },
     ], { title: f.name });
+  }
+  #colour(f) { // Drive's own folder colours, so it looks the same there
+    const now = lib.folders.get(sync.now(f.id))?.color || "", set = c => { d.close(""); sync.paintFolder(sync.now(f.id), c); };
+    const one = (c, i) => h(`button.paint${c === now ? ".on" : ""}`, { type: "button", "aria-label": c ? `Colour ${i + 1}` : "No colour", "aria-pressed": c === now, title: c ? null : "No colour", style: c ? { "--tint": c } : null, onclick: () => set(c) }, c === now && icon("check", 20));
+    const d = dialog({ title: `Colour of "${f.name}"`, body: h(".paints", one("", 0), TINTS.map(one)) });
   }
   async #remove(keys) { // PDFs and folders, one or many
     const dirs = keys.filter(k => k.startsWith("f:")).map(k => k.slice(2)), all = new Set(dirs.flatMap(id => [...lib.inside(id)]));
@@ -304,7 +314,7 @@ export class Shelf {
   }
 
   #empty(folder) { // the id of the folder, "" at the top
-    if (PREVIEW) return h(".welcome", h("h2", "Try writing on a PDF"), h("p", "Open one from this device, or start with an empty notebook. Drag past the last page to add another one. This preview has no Google Drive."), h(".actions", h("button.primary", { type: "button", onclick: () => this.pick() }, "Open a PDF from this device"), h("button.plain", { type: "button", onclick: () => this.#notebook("My first notebook", "lined") }, "Start an empty notebook"), h("button.plain", { type: "button", onclick: () => this.#notebook("Picture boxes", "box22") }, "Try picture boxes")));
+    if (PREVIEW) return h(".welcome", h("h2", "Try writing on a PDF"), h("p", "Open one from this device, or start with an empty notebook. Drag past the last page to add another one. This preview has no Google Drive."), h(".actions", h("button.primary", { type: "button", onclick: () => this.pick() }, "Open a PDF from this device"), h("button.plain", { type: "button", onclick: () => this.#notebook("My first notebook", { tpl: "lined" }) }, "Start an empty notebook"), h("button.plain", { type: "button", onclick: () => this.#notebook("Picture boxes", { tpl: "box22" }) }, "Try picture boxes")));
     if (!auth.connected && this.view === "all") return h(".welcome",
       h(".sheetpic", { html: `<svg viewBox="0 0 300 190" role="img" aria-label="A page with a highlighted line and handwriting"><rect x="42" y="8" width="150" height="182" fill="#fff" stroke="#C9D3E6"/><g stroke="#C9D3E6" stroke-width="6"><path d="M60 34h84M60 52h112M60 88h112M60 106h96M60 142h112M60 160h70"/></g><path d="M58 70h104" stroke="#FFE552" stroke-width="15"/><path d="M60 70h100" stroke="#17233B" stroke-width="5"/><path d="M206 62c14-18 26-20 28-8s-16 22-14 34 20-4 26-14 14-14 14-2-10 16-6 22 14-4 20-12" fill="none" stroke="#1F49C7" stroke-width="3.500" stroke-linecap="round"/><path d="M206 128l70 0" stroke="#D8343B" stroke-width="3" stroke-linecap="round"/><path d="M170 70c16 0 20-4 30-8" fill="none" stroke="#1F49C7" stroke-width="2" stroke-linecap="round"/></svg>` }),
       h("h2", "Read, write on and search your Drive PDFs"),
@@ -379,11 +389,11 @@ export class Shelf {
       !isIOS && "webkitdirectory" in HTMLInputElement.prototype && { icon: "folder", label: "Folder from this device", hint: "With its subfolders", run: () => this.pick(true) },
       { icon: "link", label: "From a Drive link", hint: "Paste the link of a shared PDF", off: !auth.connected, run: () => this.fromLink() },
       "-",
-      { icon: "note", label: "New notebook", hint: "Lined, dotted, or with boxes for pictures", items: papers(async k => { const name = await askText("New notebook", { value: `Notes ${new Date().toLocaleDateString("en-CA")}`, yes: "Create" }); if (name) this.#notebook(name, k, sync.now(this.here)); }) },
+      { icon: "note", label: "New notebook", hint: "Ruled, dotted, planners, pictures", run: async () => { const got = await choosePaper({ title: "New notebook", name: `Notes ${new Date().toLocaleDateString("en-CA")}`, now: { tpl: settings.paper, pc: settings.paperTone } }); if (got) this.#notebook(got.name, got, sync.now(this.here)); } },
       { icon: "folderadd", label: "New folder", run: () => this.#newFolder(this.here).then(() => { if (this.view === "device") this.show(this.here ? `f:${this.here}` : "all"); }) },
     ].filter(Boolean));
   }
-  async #notebook(name, tpl, parent) { this.openDoc(await newNotebook(name, tpl, parent), { tool: BOXES[tpl] ? "read" : "pen" }); }
+  async #notebook(name, paper, parent) { this.openDoc(await newNotebook(name, paper, parent), { tool: hasBoxes(paper.tpl) ? "read" : "pen" }); }
   async pick(folder, open) { const files = await chooseFiles(folder ? { webkitdirectory: true } : { accept: "application/pdf,.pdf", multiple: true }); if (files.length) this.importFiles(files, open); }
   // Files from this device. Those from a folder say where they were (webkitRelativePath, or the path a dropped folder gave them): the same folders are made here.
   // open: they are wanted now, each in its tab. Else several PDFs are only added.
@@ -533,38 +543,52 @@ export class Shelf {
     } catch (e) { say.close(); if (e.name !== "AbortError") toast(`The folder was not copied: ${e.message}`, { kind: "bad", ms: 9000 }); }
   }
 
-  // ---------- search everything ----------
+  // ---------- search everything: names, and the words inside, each in its own list ----------
   #search(q = this.q || "") {
-    const list = h(".results"), note = h("p.note", { "aria-live": "polite" });
+    const names = h("section.found"), list = h("section.found"), note = h("p.note", { "aria-live": "polite" }), kinds = h(".places");
     const input = h("input", { type: "search", placeholder: "Search every PDF, also in Thai", "aria-label": "Search every PDF", value: q, autocomplete: "off", autocapitalize: "off", spellcheck: false, oninput: debounce(() => run(), 280), onkeydown: e => { if (e.key === "Enter") run(); } });
+    const tabs = () => fill(kinds, [["all", "search", "All"], ["names", "file", "Names"], ["text", "text", "Text inside"]].map(([k, ic, label]) => h(`button${settings.searchIn === k ? ".on" : ""}`, { type: "button", "aria-pressed": String(settings.searchIn === k), onclick: async () => { await settings.set("searchIn", k); tabs(); run(); } }, icon(ic, 18), h("span", label))));
     let stop = null;
     const run = async () => {
       stop?.abort();
-      const my = (stop = new AbortController()), text = (this.q = input.value.trim());
+      const my = (stop = new AbortController()), text = (this.q = input.value.trim()), what = settings.searchIn;
+      fill(names);
       fill(list);
-      if (text.length < 2) { note.textContent = "Finds words inside PDFs, recognized scans, your typed notes and file names. Put a phrase in quotes for an exact match."; return; }
-      note.textContent = "Searching";
+      if (text.length < 2) { note.textContent = what === "names" ? "Finds PDFs and folders by their names." : `Finds ${what === "all" ? "names, and " : ""}words inside PDFs, recognized scans and your typed notes. Put a phrase in quotes for an exact match.`; return; }
+      const named = what === "text" ? [] : searchNames(text), some = what === "all" ? 6 : SHOWN, rows = h(".rows", named.slice(0, some).map(x => this.#named(x)));
+      if (named.length) fill(names, h("h2", "Names", h("em", String(named.length))), rows, named.length > some && h("button.linky", { type: "button", onclick: e => { e.currentTarget.remove(); rows.append(...named.slice(some, SHOWN).map(x => this.#named(x))); } }, `Show ${Math.min(named.length, SHOWN) - some} more names`));
+      const rest = auth.connected && h("button.linky", { type: "button", onclick: () => this.show("drive", { q: text }) }, "Search the rest of Google Drive");
+      if (what === "names") return void fill(note, named.length ? "" : "No PDF or folder has this name.", " ", rest);
+      note.textContent = "Searching inside the PDFs";
+      const head = h("em"), box = h(".results");
       let found = 0;
-      const r = await searchAll(text, x => { found++; if (!my.signal.aborted && found <= SHOWN) list.append(this.#result(x, text)); }, my.signal, (n, all) => { if (!my.signal.aborted && all > 100) note.textContent = `Searching, ${n} of ${all}`; });
+      const r = await searchAll(text, x => { if (my.signal.aborted) return; if (!found++) fill(list, h("h2", "Text inside", head), box); head.textContent = String(found); if (found <= SHOWN) box.append(this.#result(x, text)); }, my.signal, (n, all) => { if (!my.signal.aborted && all > 100) note.textContent = `Searching, ${n} of ${all}`; });
       if (my.signal.aborted || !r) return;
-      fill(note, found ? `${found} ${found === 1 ? "PDF" : "PDFs"} found${found > SHOWN ? `, the first ${SHOWN} are shown` : ""}.` : `Nothing found in ${r.searched} PDFs.`, r.missing ? ` ${r.missing} ${r.missing === 1 ? "PDF is" : "PDFs are"} not searchable yet: not read, or a scan.` : "", " ", auth.connected && h("button.linky", { type: "button", onclick: () => this.show("drive", { q: text }) }, "Search the rest of Google Drive"));
+      fill(note, found ? `Found in the text of ${found} ${found === 1 ? "PDF" : "PDFs"}${found > SHOWN ? `, the first ${SHOWN} are shown` : ""}.` : `Not found in the text of ${r.searched} PDFs.`, r.missing ? ` ${r.missing} ${r.missing === 1 ? "PDF is" : "PDFs are"} not searchable yet: not read, or a scan.` : "", " ", rest);
       const w = !isIOS && indexer.waiting;
       if (w) note.append(h("span.more", `${w.n} PDFs (${fmtBytes(w.bytes)}) are not read yet, because that downloads each of them once. `, h("button.linky", { type: "button", onclick: async () => { await settings.set("readAll", true); indexer.run(); toast("Reading them in the background. You can keep working."); run(); } }, "Read them now")));
     };
-    fill(this.main, this.#top("Search all PDFs"), h(".searchbox.big", icon("search", 22), input), note, list);
+    tabs();
+    fill(this.main, this.#top("Search all PDFs"), h(".searchbox.big", icon("search", 22), input), kinds, note, names, list);
     run();
     if (!isTouch || !q) input.focus();
   }
-  #result({ doc, hits, total, title }, q) {
+  #named({ doc, folder, name, at }) { // one name that fits, with the words marked in it
+    let from = 0;
+    const words = at.flatMap(([a, b]) => { if (a < from) return []; const out = [name.slice(from, a), h("mark", name.slice(a, b))]; from = b; return out; });
+    const { total, kids } = folder ? lib.tree() : {}, place = lib.path((doc || folder).parent).map(f => f.name).join(" / ");
+    return h("button.named", { type: "button", onclick: () => (doc ? this.openDoc(doc) : this.show(`f:${folder.id}`)) }, doc ? this.#cover(doc) : dye(h("i.dir", icon("folder", 26)), folder.id), h("span", h("b", words, name.slice(from)), h("small", [folder && `Folder, ${this.#count(total.get(folder.id), kids.get(folder.id).length)}`, place && `in ${place}`, doc && !place && this.#meta(doc)].filter(Boolean).join(", "))));
+  }
+  #result({ doc, hits, total }, q) {
     const row = x => h("button.hit", { type: "button", onclick: () => this.openDoc(doc, { page: x.page, key: x.key, query: q }) }, h("b", x.note ? "Note" : `Page ${x.page + 1}`), h("span", x.before, h("mark", x.hit), x.after));
     const box = h(".hits", hits.slice(0, 3).map(row)), rest = hits.slice(3, 60);
-    return h("section.res", h("button.rhead2", { type: "button", onclick: () => this.openDoc(doc) }, this.#cover(doc), h("span", h("b", cleanName(doc.name)), h("small", [hits.length ? `${total} ${total === 1 ? "match" : "matches"} on ${hits.length} ${hits.length === 1 ? "page" : "pages"}` : title ? "Name matches" : "", lib.place(doc.parent) && `in ${lib.path(doc.parent).map(f => f.name).join(" / ")}`].filter(Boolean).join(", ")))), box, rest.length > 0 && h("button.linky", { type: "button", onclick: async e => { e.currentTarget.remove(); box.append(...(await hitWords(doc, rest, q)).map(row)); } }, `Show ${rest.length} more`));
+    return h("section.res", h("button.rhead2", { type: "button", onclick: () => this.openDoc(doc) }, this.#cover(doc), h("span", h("b", cleanName(doc.name)), h("small", [`${total} ${total === 1 ? "match" : "matches"} on ${hits.length} ${hits.length === 1 ? "page" : "pages"}`, lib.place(doc.parent) && `in ${lib.path(doc.parent).map(f => f.name).join(" / ")}`].filter(Boolean).join(", ")))), box, rest.length > 0 && h("button.linky", { type: "button", onclick: async e => { e.currentTarget.remove(); box.append(...(await hitWords(doc, rest, q)).map(row)); } }, `Show ${rest.length} more`));
   }
 
   // ---------- settings ----------
   async #settings() {
     const top = this.main.querySelector(".settings") ? this.main.scrollTop : 0;
-    const pick = (key, label, list, hint) => h("label.set", h("span", h("b", label), hint && h("small", hint)), h("select", { "aria-label": label, onchange: async e => { await settings.set(key, e.target.value); if (key === "theme") applyTheme(); } }, list.map(([v, t]) => h("option", { value: v, selected: settings[key] === v }, t))));
+    const pick = (key, label, list, hint) => h("label.set", h("span", h("b", label), hint && h("small", hint)), h("select", { "aria-label": label, onchange: async e => { await settings.set(key, list[e.target.selectedIndex][0]); if (key === "theme") applyTheme(); } }, list.map(([v, t]) => h("option", { value: v, selected: settings[key] === v }, t))));
     const flip = (key, label, hint, after) => h("label.set", h("span", h("b", label), hint && h("small", hint)), h("input", { type: "checkbox", className: "switch", checked: settings[key], onchange: async e => { await settings.set(key, e.target.checked); after?.(); } }));
     const act = (label, hint, text, run, kind = "plain") => h(".set", h("span", h("b", label), hint && h("small", hint)), h(`button.${kind}.small`, { type: "button", onclick: run }, text));
     const u = await lib.usage(), s = sync.status, on = auth.connected, folder = lib.folders.get(lib.root)?.name || APP_FOLDER;
@@ -589,8 +613,9 @@ export class Shelf {
         flip("offlineAll", "Keep every PDF offline", "Downloads the whole library", () => sync.kick()),
         act("Storage", `${fmtBytes(u.files) || "Nothing"} of PDFs stored${u.quota ? `, ${fmtBytes(u.quota - u.used)} available` : ""}`, "Remove downloads", async () => { const list = [...lib.docs.values()].filter(d => d.has && d.driveId && !d.edited && (d.inkRev || 0) === (d.inkPushed || 0)); if (list.length && await ask("Remove downloaded PDFs?", `${list.length} PDFs are removed from this device. They stay in Google Drive and download again when you open them.`, "Remove")) { for (const d of list) await lib.dropFile(d); toast("Removed"); this.#settings(); } })),
       sec("Reading", pick("flow", "Scroll pages", [["y", "Up and down"], ["x", "Sideways, page by page"]], "Drag past the last page and let go to add a page"),
+        pick("up", "Pages at once", [[1, "One page"], [2, "Two pages, 1 × 2"], [4, "Four pages, 2 × 2"]]),
         flip("autoToc", "Make contents by itself", "For every PDF you open that has no table of contents, from its headings or slide titles")),
-      sec("Writing", pick("finger", "Draw with finger", [["auto", "Until I use a pencil"], ["on", "Always"], ["off", "Never"]], "With a pencil in use, fingers scroll and zoom")),
+      sec("Writing", pick("finger", "Draw with finger", [["auto", "Until I use a pencil"], ["both", "Also with a pencil"], ["off", "Never"]], "When it does not draw, your finger moves the page")),
       sec("Text recognition and search",
         pick("ocrLang", "Language of scans", [["tha+eng", "Thai and English"], ["eng", "English only"]]),
         pick("ocrEngine", "Method", [["device", "On this device"], ["drive", "Google Drive OCR"]], "Drive is better for Thai but needs internet and only finds the page"),

@@ -133,6 +133,10 @@ export function boxPoint(o, u, v) {
   const c = o.r === 180 ? -1 : o.r ? 0 : 1, n = o.r === 90 ? 1 : o.r === 270 ? -1 : 0;
   return [o.x + u * c - v * n, o.y + u * n + v * c];
 }
+export function boxInner(o, x, y) { // the other way: a point of the page, seen from the frame
+  const c = o.r === 180 ? -1 : o.r ? 0 : 1, n = o.r === 90 ? 1 : o.r === 270 ? -1 : 0, a = x - o.x, b = y - o.y;
+  return [a * c + b * n, b * c - a * n];
+}
 export function bounds(o) {
   if (o.k === "text" || o.k === "img") {
     const [ax, ay] = boxPoint(o, 0, 0), [bx, by] = boxPoint(o, o.wd, boxHeight(o));
@@ -145,6 +149,9 @@ export function bounds(o) {
   const m = o.k === "mark" ? 0.8 : (o.w || 1) * (o.s === "fountain" ? 1.1 : 0.6) + (o.s === "arrow" ? 3 + o.w * 1.6 : 0) + 0.5;
   return [x0 - m, y0 - m, x1 + m, y1 + m];
 }
+// How the things on a page lie on top of each other: pictures that belong to the paper, other pictures, highlights, everything else
+const level = o => (o.k === "img" ? (o.fx ? (o.bl ? 0 : 1) : 2) : o.k === "hl" || o.k === "mark" ? 3 : 4);
+export const stacked = list => [...list].sort((a, b) => level(a) - level(b) || a.z - b.z);
 export const union = list => list.reduce((a, b) => [Math.min(a[0], b[0]), Math.min(a[1], b[1]), Math.max(a[2], b[2]), Math.max(a[3], b[3])]);
 function segDist(px, py, ax, ay, bx, by) {
   const dx = bx - ax, dy = by - ay;
@@ -274,17 +281,7 @@ export function straight(x0, y0, x1, y1) { // snap nearly horizontal / vertical 
   return Math.abs(a - near) < 0.07 ? [x0, y0, x0 + len * Math.cos(near), y0 + len * Math.sin(near)] : [x0, y0, x1, y1];
 }
 
-// ---------- pages with picture boxes ----------
-export const BOXES = { box12: "2 picture boxes, 1 × 2", box12t: "2 picture boxes with text, 1 × 2", box22: "4 picture boxes, 2 × 2", box23: "6 picture boxes, 2 × 3" }; // offered for new pages
-const GRID = { box12: [1, 2], box12t: [1, 2], box22: [2, 2], box23: [2, 3], box13: [1, 3], box14: [1, 4] }; // columns and rows of an upright page. The last two are not offered any more, pages made with them stay as they are
-const TEXT = 0.3; // beside a picture: this much of the width is for text
-function cells(tpl, w, ht) { // [left, top, right, bottom] of each. On a wide page there are as many columns as there were rows, except with text
-  const grid = GRID[tpl], [cols, rows] = !grid || ht >= w || tpl === "box12t" ? grid || [0, 0] : [grid[1], grid[0]], m = Math.min(28, Math.min(w, ht) * 0.05), g = m * 0.72;
-  const bw = (w - 2 * m - g * (cols - 1)) / cols, bh = (ht - 2 * m - g * (rows - 1)) / rows;
-  return Array.from({ length: cols * rows }, (_, i) => { const x = m + (i % cols) * (bw + g), y = m + Math.floor(i / cols) * (bh + g); return [x, y, x + bw, y + bh, g]; });
-}
-export const boxes = (tpl, w, ht) => cells(tpl, w, ht).map(([a, b, c, d, g]) => [a, b, tpl === "box12t" ? a + (c - a) * (1 - TEXT) - g / 2 : c, d].map(r2)); // for the pictures
-export const notes = (tpl, w, ht) => (tpl === "box12t" ? cells(tpl, w, ht).map(([a, b, c, d, g]) => [a + (c - a) * (1 - TEXT) + g / 2, b, c, d].map(r2)) : []); // for the text beside them
+// ---------- pictures in boxes ----------
 // The same rectangle as a picture's own frame, for a picture turned by r
 export function frameOf([x0, y0, x1, y1], r) {
   const side = r % 180 !== 0;
@@ -298,25 +295,3 @@ export function fitIn(wd, ht, ar, mode) {
   return [(wd - w) / 2, (ht - h) / 2, w, h].map(r2);
 }
 export const fillMode = (wd, ht, ar) => (wd / ar >= ht ? "w" : "h"); // the one of the two that leaves no gap
-
-// ---------- note paper ----------
-export const PAPERS = { blank: "Blank", lined: "Lined", grid: "Grid", dots: "Dotted" };
-export function paper(tpl, w, ht) { // list of { path, color, width, dash }
-  const out = [];
-  if (GRID[tpl]) out.push({ path: [...boxes(tpl, w, ht), ...notes(tpl, w, ht)].flatMap(([a, b, c, d]) => [0, a, b, 1, c, b, 1, c, d, 1, a, d, 4]), color: "#B9C6DC", width: 0.8 });
-  else if (tpl === "lined") {
-    const rows = [];
-    for (let y = 72; y < ht - 30; y += 22.7) rows.push(0, 0, y, 1, w, y);
-    out.push({ path: rows, color: "#B9CBE8", width: 0.6 }, { path: [0, 56, 0, 1, 56, ht], color: "#E9A3A6", width: 0.7 });
-  } else if (tpl === "grid") {
-    const g = [], st = 14.17;
-    for (let x = st; x < w; x += st) g.push(0, x, 0, 1, x, ht);
-    for (let y = st; y < ht; y += st) g.push(0, 0, y, 1, w, y);
-    out.push({ path: g, color: "#D5DFF0", width: 0.4 });
-  } else if (tpl === "dots") {
-    const g = [], st = 14.17;
-    for (let y = st; y < ht; y += st) g.push(0, st, y, 1, w - st / 2, y);
-    out.push({ path: g, color: "#A9B4C6", width: 1.1, dash: st });
-  }
-  return out;
-}

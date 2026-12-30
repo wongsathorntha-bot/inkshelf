@@ -46,7 +46,7 @@ hr { border: 0; border-top: 1px solid var(--rule); margin: 5px 0; }
 .small { min-height: 36px; padding: 0 13px; font-size: 14px; }
 .linky { color: var(--act); text-decoration: underline; text-underline-offset: 3px; font-weight: 500; }
 .ib { flex: none; display: grid; place-items: center; width: 44px; height: 44px; border-radius: 8px; position: relative; }
-@media (hover: hover) { .ib:hover, .plain:hover, .mi:hover, .nav:hover, .drow:hover, .twist:hover, .row:hover, .hit:hover { background: var(--wash); } .fold:hover:not(.over) { --edge: var(--pencil); } .primary:hover { filter: brightness(1.1); } }
+@media (hover: hover) { .ib:hover, .plain:hover, .mi:hover, .nav:hover, .drow:hover, .twist:hover, .row:hover, .hit:hover, .named:hover { background: var(--wash); } .fold:hover:not(.over) { --edge: var(--pencil); } .primary:hover { filter: brightness(1.1); } }
 
 /* The highlighter swipe: slightly uneven, like a real one */
 .nav.on::before, .tools .on::before, .places .on::before, .stabs .on::before, .tabbar .on span::before {
@@ -127,7 +127,14 @@ body.drop::after { content: "Drop PDFs or folders to add them"; position: fixed;
 .fopen b { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; font-weight: 500; line-height: 1.3; overflow-wrap: anywhere; }
 .fopen small { display: block; }
 .fold .tm { width: 38px; color: var(--pencil); }
+.fold.dyed { --edge: color-mix(in srgb, var(--tint) 78%, var(--ink)); background: color-mix(in srgb, var(--tint) 20%, var(--paper)); }
+.fold.dyed::before { background: var(--tint); }
+.nav.dyed > .ic, .drow.dyed > .ic { fill: var(--tint); stroke: color-mix(in srgb, var(--tint) 62%, var(--ink)); }
 .fold.chosen { --edge: var(--act); }
+.paints { display: grid; grid-template-columns: repeat(auto-fill, minmax(46px, 1fr)); gap: 8px; padding: 6px 0 4px; }
+.paint { display: grid; place-items: center; height: 40px; border-radius: 0 7px 7px 7px; background: var(--tint, var(--paper)); color: #17233b; box-shadow: inset 0 0 0 1px var(--shade); }
+.paint:first-child { color: var(--ink); background: linear-gradient(to top left, transparent calc(50% - 1px), var(--margin) calc(50% - 1px) calc(50% + 1px), transparent calc(50% + 1px)); }
+.paint.on { box-shadow: 0 0 0 2.5px var(--paper), 0 0 0 5px var(--act); }
 .over, .fold.over { background: var(--swipe); color: var(--onswipe); }
 .over small, .over .ic, .nav.over em { color: inherit; }
 
@@ -217,10 +224,23 @@ body.drop::after { content: "Drop PDFs or folders to add them"; position: fixed;
 .dlist.tall .drow { grid-template-columns: 24px minmax(0, 1fr); }
 .crumbline { font-weight: 500; margin: 12px 0 6px; }
 .more { margin-top: 14px; }
-.more[hidden] { display: none; }
+.more[hidden], .ib[hidden] { display: none; }
 
 .note { margin: 12px 0 6px; color: var(--pencil); max-width: 70ch; }
 .note .more { display: block; margin-top: 4px; }
+.found { max-width: 860px; margin-top: 20px; }
+.found:empty { display: none; }
+.found h2 { display: flex; align-items: baseline; gap: 9px; margin-bottom: 6px; font-size: 18px; }
+.found h2 em { font-style: normal; font-size: 14px; font-weight: 400; color: var(--pencil); font-variant-numeric: tabular-nums; }
+.found > .linky { min-height: 40px; }
+.named { display: grid; grid-template-columns: 38px minmax(0, 1fr); align-items: center; gap: 13px; width: 100%; min-height: 58px; padding: 4px 6px 4px 0; border-top: 1px solid var(--rule); }
+.named b, .named small { display: block; }
+.named b { font-weight: 500; overflow-wrap: anywhere; }
+.named .cover { width: 38px; }
+.named .cover img { max-height: 50px; box-shadow: 0 0 0 1px var(--shade); }
+.named .blank { width: 34px; padding: 0; font-size: 0; }
+.dir { display: grid; place-items: center; }
+.dir.dyed .ic { fill: var(--tint); stroke: color-mix(in srgb, var(--tint) 62%, var(--ink)); }
 .res { padding: 14px 0 12px; border-top: 1px solid var(--rule); max-width: 860px; }
 .rhead2 { display: flex; align-items: center; gap: 13px; width: 100%; min-height: 52px; }
 .rhead2 b, .rhead2 small { display: block; }
@@ -323,8 +343,9 @@ body.drop::after { content: "Drop PDFs or folders to add them"; position: fixed;
 .viewer { position: absolute; inset: 0; overflow: hidden; isolation: isolate; cursor: var(--cur, auto); -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
 .viewer.hand { cursor: grab; }
 .scroll { position: absolute; inset: 0; overflow: auto scroll; overscroll-behavior: none; overflow-anchor: none; touch-action: none; outline: 0; }
-.viewer.reading .scroll { touch-action: pan-x pan-y; }
+.viewer.reading .scroll, .viewer.glide .scroll { touch-action: pan-x pan-y; }
 .sheet { position: relative; transform-origin: 0 0; }
+.leaves { display: contents; }
 .corner { position: absolute; left: 0; top: 0; width: 1px; height: 1px; visibility: hidden; }
 .live { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
 .across .scroll { overflow: scroll; scrollbar-width: none; }
@@ -341,6 +362,26 @@ body.drop::after { content: "Drop PDFs or folders to add them"; position: fixed;
 .pop.rows .seg button { flex: auto; justify-content: center; padding: 0 11px; white-space: nowrap; }
 .poprow { display: flex; align-items: center; justify-content: center; align-self: stretch; }
 .poprow .ib { flex: 1; }
+.poprow.left { justify-content: flex-start; padding: 0 9px; }
+.pop .say { display: flex; align-items: center; justify-content: center; gap: 7px; flex: auto; min-height: 42px; padding: 0 10px; border-radius: 7px; font-size: 14px; font-weight: 500; white-space: nowrap; }
+@media (hover: hover) { .pop .say:hover { background: var(--wash); } }
+@media (max-width: 460px) { .pop .say { flex-direction: column; gap: 2px; padding: 5px 7px; font-size: 12.5px; } }
+.sel.locked:not(polygon) { border: 1.5px solid #1f49c7; border-radius: 0; background: none; pointer-events: none; }
+.sel.locked .ic { position: absolute; right: 6px; top: 6px; box-sizing: content-box; padding: 5px; border-radius: 50%; background: #1f49c7; color: #fff; }
+.crop { position: absolute; transform-origin: 0 0; touch-action: none; -webkit-user-select: none; user-select: none; }
+.crop img { position: absolute; inset: 0; width: 100%; height: 100%; -webkit-user-drag: none; pointer-events: none; }
+.cropshade { position: absolute; inset: 0; overflow: hidden; pointer-events: none; }
+.cropshade i { position: absolute; box-shadow: 0 0 0 9999px rgba(12, 18, 32, .58); }
+.cropframe { position: absolute; cursor: move; touch-action: none; outline: 1.5px solid #fff; box-shadow: 0 0 0 2.5px #1f49c7; background: linear-gradient(90deg, transparent 33.2%, rgba(255, 255, 255, .5) 33.2% 33.6%, transparent 33.6% 66.4%, rgba(255, 255, 255, .5) 66.4% 66.8%, transparent 66.8%), linear-gradient(transparent 33.2%, rgba(255, 255, 255, .5) 33.2% 33.6%, transparent 33.6% 66.4%, rgba(255, 255, 255, .5) 66.4% 66.8%, transparent 66.8%); }
+.cropframe i { position: absolute; width: 40px; height: 40px; margin: -20px 0 0 -20px; display: grid; place-content: center; touch-action: none; }
+.cropframe i::before { content: ""; width: 16px; height: 16px; border-radius: 50%; background: #fff; border: 3px solid #1f49c7; }
+.cropframe i[data-d="n"]::before, .cropframe i[data-d="s"]::before { width: 26px; height: 8px; border-radius: 6px; }
+.cropframe i[data-d="e"]::before, .cropframe i[data-d="w"]::before { width: 8px; height: 26px; border-radius: 6px; }
+.cropframe [data-d*="w"] { left: 0; } .cropframe [data-d*="e"] { left: 100%; } .cropframe [data-d="n"], .cropframe [data-d="s"] { left: 50%; }
+.cropframe [data-d*="n"] { top: 0; } .cropframe [data-d*="s"] { top: 100%; } .cropframe [data-d="e"], .cropframe [data-d="w"] { top: 50%; }
+.cropframe [data-d="nw"], .cropframe [data-d="se"] { cursor: nwse-resize; } .cropframe [data-d="ne"], .cropframe [data-d="sw"] { cursor: nesw-resize; }
+.cropframe [data-d="n"], .cropframe [data-d="s"] { cursor: ns-resize; } .cropframe [data-d="e"], .cropframe [data-d="w"] { cursor: ew-resize; }
+.zooming .cropframe i { visibility: hidden; }
 .adder { position: absolute; left: 0; top: 0; display: flex; align-items: center; gap: 9px; min-height: 42px; padding: 0 17px 0 6px; border-radius: 21px; background: var(--paper); color: var(--pencil); font-size: 14px; font-weight: 500; white-space: nowrap; box-shadow: 0 0 0 1.5px var(--rule); touch-action: none; cursor: pointer; }
 .adder[hidden] { display: none; }
 .adder .halo, .adder svg { display: block; width: 32px; height: 32px; }
@@ -355,6 +396,8 @@ body.drop::after { content: "Drop PDFs or folders to add them"; position: fixed;
 .adder.armed circle { stroke: transparent; }
 @media (hover: hover) { .adder:hover { color: var(--ink); } .adder.armed:hover { color: var(--onact); } }
 .page { position: absolute; background: #fff; isolation: isolate; box-shadow: 0 1px 4px rgba(23, 35, 59, .28); overflow: hidden; }
+/* One long sheet. The line below a page, in the colour of its paper, closes the hair between two pages that a screen with 1.25 or 1.5 pixels would show */
+.joined .page { box-shadow: 0 1px 0 var(--leaf, #fff); }
 /* While zooming: only the pages. What has a fixed size of its own comes back when they rest. */
 .zooming .grab, .zooming .grip { visibility: hidden; }
 .zooming ~ .pop, .zooming .adder { opacity: 0; pointer-events: none; }
@@ -364,13 +407,13 @@ body.drop::after { content: "Drop PDFs or folders to add them"; position: fixed;
 .page.broken::after { content: "This page could not be drawn"; position: absolute; inset: 0; display: grid; place-content: center; color: #5b667a; }
 .lay { display: none; position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; overflow: hidden; }
 .lay.lit { display: block; }
-.lay.hl, .lay.find { mix-blend-mode: multiply; }
+.lay.under, .lay.hl, .lay.find { mix-blend-mode: multiply; }
 .lay text { white-space: pre; }
 .lay .ghost { visibility: hidden; }
 .lay.find polygon { fill: #ffe552; fill-opacity: .75; }
 .lay.find .now { fill: #ff9d2e; fill-opacity: .85; }
 .lay.find .sel { fill: #9dbdff; fill-opacity: .75; }
-.night .page, .night .live { filter: invert(1) hue-rotate(180deg); }
+.night .page:not(.dusk), .night .live:not(.dusk) { filter: invert(1) hue-rotate(180deg); }
 .night .page { background: #fff; box-shadow: none; }
 .night .mat { background: #0b0c0e; }
 .sel:not(polygon) { position: absolute; border: 1.5px dashed #1f49c7; border-radius: 3px; cursor: move; touch-action: none; background: rgba(31, 73, 199, .04); }
@@ -444,6 +487,28 @@ body.drop::after { content: "Drop PDFs or folders to add them"; position: fixed;
 .menu.sheet-up ~ .veil, .veil:has(+ .sheet-up) { background: rgba(10, 15, 25, .36); }
 .dlg { width: min(460px, calc(100% - 24px)); max-height: calc(100% - 24px); padding: 0; border: 0; border-radius: 13px; background: var(--paper); color: var(--ink); box-shadow: 0 16px 60px rgba(0, 0, 0, .34); }
 .dlg::backdrop { background: rgba(10, 15, 25, .42); }
+.dlg.wide { width: min(780px, calc(100% - 24px)); }
+/* Choosing a page template */
+.paperdlg[open] { display: flex; height: min(720px, calc(100% - 24px)); }
+.paperdlg form { flex: 1; display: flex; flex-direction: column; }
+.paperdlg footer { padding-top: 12px; border-top: 1px solid var(--rule); }
+.paperdlg .body { flex: 1; min-height: 0; display: flex; flex-direction: column; padding-bottom: 0; }
+.sheetopts { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; padding: 10px 0 12px; }
+.field + .sheetopts { padding-top: 14px; }
+.sheetopts .seg button { padding: 0 13px; }
+.tones { display: flex; gap: 8px; }
+.tone { width: 38px; height: 38px; border-radius: 50%; background: var(--c); box-shadow: inset 0 0 0 1px rgba(90, 100, 120, .45); }
+.tone.on { box-shadow: inset 0 0 0 1px rgba(90, 100, 120, .45), 0 0 0 3px var(--paper), 0 0 0 5.5px var(--act); }
+.sheets { flex: 1; min-height: 0; overflow-y: auto; margin: 0 -20px; padding: 0 20px 20px; border-top: 1px solid var(--rule); overscroll-behavior: contain; }
+.sheets h3 { margin: 16px 0 9px; font-size: 15px; font-weight: 600; }
+.sheetgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(98px, 28%), 1fr)); gap: 14px 12px; }
+.sheetgrid.wide { grid-template-columns: repeat(auto-fill, minmax(126px, 1fr)); }
+.sheetbtn { display: block; font-size: 13px; line-height: 1.3; text-align: center; border-radius: 6px; }
+.sheetbtn i { display: block; margin-bottom: 6px; background: #fff; box-shadow: 0 0 0 1px var(--shade), 1px 2px 6px var(--shade); }
+.sheetbtn svg { display: block; width: 100%; height: 100%; }
+.sheetbtn.on i { box-shadow: 0 0 0 3px var(--act); }
+.sheetbtn.on span { font-weight: 600; }
+@media (hover: hover) { .sheetbtn:not(.on):hover i { box-shadow: 0 0 0 2px var(--pencil); } }
 .dlg header { display: flex; align-items: center; justify-content: space-between; padding: 8px 8px 2px 20px; }
 .dlg h2 { font-size: 19px; }
 .dlg .body { padding: 4px 20px 16px; }

@@ -1,6 +1,7 @@
 PDF.js 6.5.438 - Copyright Mozilla Foundation - Apache License 2.0 (see LICENSE).
 Changes made for InkShelf: pdf.worker.min.mjs has two added routines. InkShelfSave appends annotations, inserted pages,
-a table of contents and OCR text to a PDF as an incremental update. InkShelfShrink writes a copy of a PDF with smaller pictures.
+pictures and text of a page, a table of contents and OCR text to a PDF as an incremental update. InkShelfShrink writes a copy of a PDF with smaller pictures.
 Annotations expose their /NM name, text styles the name of their font, and Thai text uses the spelling given by /ActualText.
+pdf.min.mjs: the time for which a page is drawn at a stretch can be set (self.inkshelfSlice).
 cmaps.pack = pdfjs-dist/cmaps, fonts.pack = pdfjs-dist/standard_fonts (Foxit BSD, Liberation OFL) + wasm decoders
 (OpenJPEG BSD-2, PDFium JBIG2 BSD-3, qcms MIT), only packed together.

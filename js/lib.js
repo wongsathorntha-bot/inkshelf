@@ -15,7 +15,8 @@
 //        pin, pages, last, opened, added }
 // folder: { id, name, parent }  and what Drive does not know yet:
 //        up        waiting to be created there;   make  the id it will get
-//        rename    true: it has a new name here;  moved  the folder it is still in on Drive
+//        rename    true: it has a new name here;  moved  the folder it is still in on Drive;  paint  true: a new colour
+//        color     one of Drive's own folder colours, or none
 import { db, settings, under } from "./db.js";
 import { Emitter, uid, debounce, PREVIEW } from "./util.js";
 import { Model, newer } from "./model.js";

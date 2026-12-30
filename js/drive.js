@@ -8,7 +8,7 @@ const UP = "https://www.googleapis.com/upload/drive/v3";
 export const FOLDER = "application/vnd.google-apps.folder";
 export const SHORTCUT = "application/vnd.google-apps.shortcut";
 export const PDF = "application/pdf";
-const FILE = "id,name,mimeType,size,md5Checksum,modifiedTime,createdTime,viewedByMeTime,parents,trashed,thumbnailLink,appProperties,shortcutDetails(targetId,targetMimeType),capabilities(canCopy,canEdit,canDownload),ownedByMe,driveId";
+const FILE = "id,name,mimeType,size,md5Checksum,modifiedTime,createdTime,viewedByMeTime,parents,trashed,thumbnailLink,appProperties,shortcutDetails(targetId,targetMimeType),capabilities(canCopy,canEdit,canDownload),ownedByMe,driveId,folderColorRgb";
 const WHOLE = 8 << 20, PIECE = 8 << 20; // up to 8 MB in one download; uploads need multiples of 256 KB
 const EVERYWHERE = { supportsAllDrives: "true", includeItemsFromAllDrives: "true" };
 

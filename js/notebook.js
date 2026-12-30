@@ -1,22 +1,55 @@
-// A new, empty notebook: a tiny one-page PDF on the chosen paper. More pages are added while writing.
-import { PAPERS, BOXES, paper, pdfPath } from "./objects.js";
+// New, empty notebooks, and choosing the paper of a page.
+import { h, s, fill, isTouch } from "./util.js";
+import { dialog } from "./ui.js";
+import { svgD } from "./objects.js";
+import { NAMES, GROUPS, LIKE, TONES, paper, paperPdf } from "./paper.js";
 import { settings } from "./db.js";
 import { lib } from "./lib.js";
 
-// The kinds of paper, as a menu
-export const papers = (run, now) => [...Object.entries(PAPERS).map(([k, label]) => ({ icon: "note", label, on: k === now, run: () => run(k) })), "-", ...Object.entries(BOXES).map(([k, label]) => ({ icon: k, label, on: k === now, run: () => run(k) }))];
+const NEAR = { blank: 0.42, ruled: 0.42, lined: 0.42, narrow: 0.42, wide: 0.42, dots5: 0.36, dotsw: 0.36, grid5: 0.36, grid10: 0.56, iso: 0.4, mm: 0.17, legal: 0.5, music: 0.62, tab: 0.62 }; // patterns are shown from near, else they would be a grey area
+function picture(tpl, w, ht, pc) {
+  const z = NEAR[tpl] || 1, svg = s("svg", { viewBox: `0 0 ${w * z} ${ht * z}`, "aria-hidden": "true" });
+  for (const l of paper(tpl, w, ht, pc)) svg.append(s("path", { d: svgD(l.path), fill: l.fill || "none", ...(l.color && { stroke: l.color, "stroke-width": l.dash ? l.width * 1.9 : Math.min(1.1, Math.max(0.6, l.width * 1.1)), ...(l.dash ? { "stroke-linecap": "round", "stroke-dasharray": `0 ${l.dash}` } : { "vector-effect": "non-scaling-stroke" }) }) }));
+  return svg;
+}
 
-export async function newNotebook(name, tpl, parent) {
-  const doc = await lib.importFile(new File([blankPdf(tpl)], `${name}.pdf`, { type: "application/pdf" }), { parent }), model = await lib.model(doc);
-  model.put("pg:b0", "pg", { p: "b0", pp: tpl }, { undo: false }); // so that more pages get the same paper, and picture boxes work on this one
+// Shows all templates. One tap takes a template; with a name (a new notebook) it is chosen first, and then created.
+// now: { tpl, pc } to be marked. size: [width, height]. shape: may the page be turned? where: ask for the place too ("before", "after", "end").
+// Resolves with { tpl, pc, w, h, name, where }, or null.
+export function choosePaper({ title, yes = "Create", name, now = {}, size = [595, 842], shape = true, where }) {
+  return new Promise(done => {
+    let out = null, tpl = LIKE[now.tpl] || (NAMES[now.tpl] ? now.tpl : "blank"), pc = TONES[now.pc] ? now.pc : "", [w, ht] = size;
+    const input = name === undefined ? null : h("input", { type: "text", value: name, "aria-label": "Name", autocomplete: "off", spellcheck: false });
+    const list = h(".sheets"), opts = h(".sheetopts");
+    const take = k => { tpl = k; out = { tpl, pc, w, h: ht, name: input?.value.trim() || name, where }; settings.set("paper", tpl); settings.set("paperTone", pc); };
+    const seg = (label, items, on, set) => h(".seg", { role: "group", "aria-label": label }, items.map(([v, t]) => h(`button${v === on ? ".on" : ""}`, { type: "button", "aria-pressed": String(v === on), onclick: () => { set(v); draw(); } }, t)));
+    const draw = () => {
+      fill(opts,
+        h(".tones", { role: "group", "aria-label": "Paper colour" }, Object.entries(TONES).map(([k, t]) => h(`button.tone${k === pc ? ".on" : ""}`, { type: "button", title: t.name, "aria-label": `${t.name} paper`, "aria-pressed": String(k === pc), style: { "--c": t.bg || "#fff" }, onclick: () => { pc = k; draw(); } }))),
+        shape && seg("Shape", [["up", "Upright"], ["wide", "Wide"]], w > ht ? "wide" : "up", v => { if ((v === "wide") !== (w > ht)) [w, ht] = [ht, w]; }),
+        where && seg("Place", [["before", "Before this page"], ["after", "After"], ["end", "At the end"]], where, v => { where = v; }));
+      const top = list.scrollTop;
+      fill(list, GROUPS.flatMap(([group, items]) => [h("h3", group), h(`.sheetgrid${w > ht ? ".wide" : ""}`, items.map(k => h(`button.sheetbtn${k === tpl ? ".on" : ""}`, { type: "button", "aria-pressed": String(k === tpl), dataset: { tpl: k }, onclick: () => { if (input) { tpl = k; draw(); } else { take(k); d.close(""); } }, ondblclick: () => { if (input) { take(k); d.close(""); } } }, h("i", { style: { aspectRatio: `${w} / ${ht}` } }, picture(k, w, ht, pc)), h("span", NAMES[k]))))]));
+      list.scrollTop = top;
+    };
+    const d = dialog({ title, wide: true, body: [input && h("label.field", h("span", "Name"), input), opts, list], actions: input ? [{ label: "Cancel" }, { label: yes, kind: "primary", run: () => take(tpl) }] : [], onclose: () => done(out) });
+    d.classList.add("paperdlg");
+    draw();
+    const on = list.querySelector(".on");
+    if (on && on.offsetTop + on.offsetHeight > list.clientHeight) on.scrollIntoView({ block: "center" });
+    if (input && !isTouch) { input.focus(); input.select(); } else on?.focus({ preventScroll: true });
+  });
+}
+
+export async function newNotebook(name, { tpl = "blank", pc = "", w = 595, h: ht = 842 } = {}, parent) {
+  const doc = await lib.importFile(new File([blankPdf(tpl, w, ht, pc)], `${name}.pdf`, { type: "application/pdf" }), { parent }), model = await lib.model(doc);
+  model.put("pg:b0", "pg", { p: "b0", pp: tpl, ...(pc && { pc }) }, { undo: false }); // so that more pages get the same paper, and picture boxes work on this one
   await lib.flush(doc);
-  settings.set("paper", tpl);
   return doc;
 }
 
-export function blankPdf(tpl, w = 595, h = 842) {
-  const rgb = c => [1, 3, 5].map(i => (parseInt(c.slice(i, i + 2), 16) / 255).toFixed(3)).join(" ");
-  const ops = paper(tpl, w, h).map(l => `q ${rgb(l.color)} RG ${l.width} w ${l.dash ? `1 J [0 ${l.dash}] 0 d ` : ""}\n${pdfPath(l.path, (x, y) => [x, h - y])}S Q\n`).join("");
+export function blankPdf(tpl, w = 595, h = 842, pc = "") { // a tiny one-page PDF. More pages are added while writing
+  const ops = paperPdf(tpl, w, h, pc);
   const objs = ["<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [3 0 R] /Count 1 >>", `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${w} ${h}] /Resources << >> /Contents 4 0 R >>`, `<< /Length ${ops.length} >>\nstream\n${ops}\nendstream`, `<< /Producer (InkShelf) /CreationDate (D:${Date.now()}) >>`];
   let out = "%PDF-1.7\n%\xE2\xE3\xCF\xD3\n";
   const at = objs.map((o, i) => { const p = out.length; out += `${i + 1} 0 obj\n${o}\nendobj\n`; return p; });
