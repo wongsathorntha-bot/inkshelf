@@ -620,7 +620,8 @@ export class Reader {
       const n = await recognize(this.doc, this.pdf, list, { turn, signal: stop.signal, onProgress: (d, all) => { bar.style.width = `${(d / all) * 100}%`; text.textContent = d < all ? `Reading page ${d + 1} of ${all}` : "Finishing"; } });
       this.scans = (this.scans || []).filter(i => !list.includes(i));
       if (settings.ocrInPdf) await lib.save(this.doc, { edited: true });
-      toast(stop.signal.aborted ? `Stopped. ${n} pages are searchable now.` : n === 1 ? "The text on this page is searchable now." : `${n} pages are searchable now.`);
+      const t = await lib.text(this.doc), found = list.slice(0, n).filter(i => t?.p?.[i]?.trim()).length, more = found < n ? ` No text was found on ${n - found === 1 ? "1 page" : `${n - found} pages`}.` : "";
+      toast(!found && n ? (n === 1 ? "No text was found on this page." : `No text was found on these ${n} pages.`) : (stop.signal.aborted ? "Stopped. " : "") + (n === 1 && list.length === 1 ? "The text on this page is searchable now." : `${found} ${found === 1 ? "page is" : "pages are"} searchable now.${more}`));
       sync.kick();
     } catch (e) { console.warn(e); toast(`Text recognition stopped: ${e.message || e}`, { kind: "bad", ms: 8000 }); } finally { box.remove(); }
   }

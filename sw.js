@@ -1,6 +1,6 @@
 // Keeps a copy of the app on the device, so it opens without internet.
 // Raise CORE after changing files in js/, css/, icons/ or index.html. Raise the others only when vendor/ changes.
-const CORE = "inkshelf-core-1", PDF = "inkshelf-pdf-6.5.438a", OCR = "inkshelf-ocr-7.0.0";
+const CORE = "inkshelf-core-2", PDF = "inkshelf-pdf-6.5.438a", OCR = "inkshelf-ocr-7.0.0";
 const FILES = {
   [CORE]: ["./", "config.js", "manifest.webmanifest", "css/app.css", "icons/icon.svg", "icons/icon-192.png", "icons/apple-touch-icon.png",
     ...["main", "util", "db", "files", "auth", "connection", "frame", "drive", "lib", "sync", "model", "objects", "text", "pdfdoc", "view", "pen", "reader", "shelf", "setup", "search", "ocr", "notebook", "camera", "shrink", "ui"].map(f => `js/${f}.js`),

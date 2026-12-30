@@ -82,7 +82,8 @@ export class Pen extends Emitter {
     if (this.editor) { this.endText(); e.preventDefault(); return; }
     let act = null;
     const slot = e.target.closest?.(".slotbtn");
-    if (slot) { if (e.button === 0) { const page = this.view.at(e.clientX, e.clientY).page; act = this.#pan(e, null, () => this.#openBox(page, +slot.dataset.i)); } }
+    const page = slot && this.view.at(e.clientX, e.clientY).page, fill = slot && (() => this.#openBox(page, +slot.dataset.i));
+    if (slot && (this.opts.tool === "read" || this.opts.tool === "text" || (type === "touch" && !this.fingerDraws))) { if (e.button === 0) act = this.#pan(e, null, fill); }
     else if (e.target.closest?.(".adder")) { if (e.button === 0) act = this.#pan(e, null, () => this.emit("add")); } // a tap adds a page, a drag still moves the pages
     else if (e.button === 1 || (this.space && e.button === 0)) act = this.#pan(e);
     else if (e.button === 0 || e.button === 5) {
@@ -93,11 +94,19 @@ export class Pen extends Emitter {
       if (tool === "read") act = this.#read(e, had);
       else if (type === "touch" && !this.fingerDraws) act = this.#pan(e, had);
       else act = { pen: this.#ink, hl: this.#marker, erase: this.#erase, lasso: this.#lasso, shape: this.#shape, text: this.#pan }[tool].call(this, e);
+      if (slot && (tool === "pen" || tool === "hl" || tool === "shape")) this.#orTap(act, e, fill);
     }
     if (!act) return;
     Object.assign(act, { id: e.pointerId, pen: type === "pen" });
     this.act = act;
     if (!act.native) { try { this.el.setPointerCapture(e.pointerId); } catch {} e.preventDefault(); }
+  }
+  // The button in an empty picture box, touched with a drawing tool: a short tap opens the box, everything else is written
+  #orTap(act, e, tap) {
+    const { move, up } = act, t = performance.now();
+    let moved = false;
+    act.move = (all, m) => { moved ||= Math.hypot(m.clientX - e.clientX, m.clientY - e.clientY) > 5; move?.(all, m); };
+    act.up = u => { if (moved || performance.now() - t > 500) return up?.(u); act.cancel?.(); this.view.clearLive(); tap(); };
   }
   #move(e) {
     if (e.pointerType === "pen") this.#penAt = performance.now();
