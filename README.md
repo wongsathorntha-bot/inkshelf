@@ -55,6 +55,7 @@ If signing in does not work on a device: on one that is signed in, open Settings
 
 - Syncing happens while the app is open. A web app cannot sync in the background.
 - On iPhone and iPad, use it from the Home Screen. Safari may delete the data of websites that were not used for 7 days.
+- Another program (Preview, Acrobat) may change a PDF in the app folder as well, for example to sign it. InkShelf then loads the new version: your ink and text boxes stay editable, typed text pages become fixed pages. Finish typing first.
 - The app keeps its helper files in `InkShelf/_InkShelf data (do not edit)`. Leave that folder alone.
 - PDFs that are protected or signed keep their size, because a change would break the protection or the signature.
 - After "Make smaller", Google Drive keeps the larger version for 30 days (three dots of the file, File information, Manage versions).

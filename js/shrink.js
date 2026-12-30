@@ -127,6 +127,8 @@ class Shrinker extends Emitter {
       shrink: undefined, base: { id: r.id, size: r.size, key: r.key }, orig: doc.orig || before.id, small: doc.driveId ? { id: before.id, size: before.size } : undefined,
       ...(doc.driveId ? {} : { size: r.size }), ...(doc.txt === before.id && { txt: r.id, textRev: (doc.textRev || 0) + 1 }),
     });
+    const model = await lib.model(doc);
+    if (model.get("base")?.b === before.id) model.put("base", "base", { b: r.id }, { undo: false }); // it holds annotations of ours, see settle.js
     setTimeout(() => files.remove(before.key).catch(() => {}), 15000); // another window may still be reading it
     return { before: before.size, after: r.size };
   }

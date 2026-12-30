@@ -14,7 +14,8 @@
 //         bl:"m" = the paper shows through it
 //   img in a picture box: { ..., bx:box, ar:width/height, fit:"w"|"h"|"all"|"", cr }
 //   Parts of one line that runs over the edge of a page have the same g.
-//   pg    page setting: { pos, rot, del, tpl, pc, fl, wd, ht } tpl = template of a note page, pc = its colour (see paper.js),
+//   base  { b: id of an original }  another program has saved this original with annotations of ours in it, see settle.js
+//   pg    page setting: { pos, rot, del, tpl, pc, fl, wd, ht, at } at = it is this page of the original now; tpl = template of a note page, pc = its colour (see paper.js),
 //         pp = template an original page was made with (a notebook), np = another one it shows instead
 //   bm    bookmark: { t }
 //   toc   the contents made here, only one: { auto, items:[[depth, page key, x, y, title], ...] }
@@ -90,6 +91,7 @@ export class Model extends Emitter {
     }
     if (o.u > this.#clock) this.#clock = o.u;
   }
+  get clock() { return this.#clock; } // the time of the last change that is known here
   #tick() { return (this.#clock = Math.max(Date.now(), this.#clock + 1)); }
 
   get(id) { const o = this.objs.get(id); return o && !o.gone ? o : null; }
@@ -127,6 +129,7 @@ export class Model extends Emitter {
   // Settings kept as objects too (page order, bookmarks): created on first use.
   put(id, kind, props, opt) { this.apply([{ id, to: { k: kind, ...(this.get(id) || {}), ...props } }], opt); }
 
+  forgetUndo() { this.#undo.length = this.#redo.length = 0; }
   get canUndo() { return this.#undo.length > 0; }
   get canRedo() { return this.#redo.length > 0; }
   #step(from, to) {
@@ -149,6 +152,7 @@ export class Model extends Emitter {
       if (mine?.k === "flow" && raw.k === "flow" && !mine.gone && !raw.gone && !knows(raw, mine) && !knows(mine, raw)) { this.#both(mine, raw); got.push(raw.id); continue; }
       if (!mine || newer(raw, mine)) { this.#set(unpack(raw)); got.push(raw.id); }
     }
+    if (got.length) this.#follow(got);
     let give = false;
     for (const o of this.objs.values()) {
       const t = theirs.get(o.id);
@@ -158,6 +162,11 @@ export class Model extends Emitter {
     return { got, give };
   }
 
+  // A page that was put in here has become a page of the file on another device (see settle.js): what was written on it goes there too
+  #follow(got) {
+    const at = new Map(this.living("pg").filter(s => s.at).map(s => [s.p, s.at]));
+    for (const [key, to] of at) for (const o of this.onPage(key)) if (!o.fl) { this.#set({ ...o, p: to, u: this.#tick(), by: device }); got.push(o.id); }
+  }
   #both(a, b) {
     const [old, now] = newer(a, b) ? [b, a] : [a, b], vv = most(a.vv, b.vv), blocks = mergeBlocks(old.b, now.b);
     if (JSON.stringify(old.b) === JSON.stringify(now.b)) this.#set({ ...now, vv }); // the other device has joined them already
@@ -173,6 +182,7 @@ export class Model extends Emitter {
   // Deletions only need to be remembered until every device has seen them. Returns the ids that were forgotten.
   prune(days = 120) {
     const limit = Date.now() - days * 864e5, old = [];
+    if (this.get("base")) return old; // what was erased here is still in the original, and must stay hidden
     for (const [id, o] of this.objs) if (o.gone && o.u < limit) { this.objs.delete(id); old.push(id); }
     return old;
   }

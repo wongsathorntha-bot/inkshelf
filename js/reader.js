@@ -67,7 +67,8 @@ export class Reader {
       this.key = doc.base.key; // which file this is: a newer version has another one
       sync.active = { doc, pdf: this.pdf };
       sync.open.set(doc.id, this.pdf);
-      if (!doc.pubFp && !model.empty) await this.pdf.adopt(model).catch(() => {});
+      if (!doc.pubFp && !model.empty) await this.pdf.adopt(model, doc.base.id).catch(e => console.warn("the saved PDF", e));
+      else if (model.get("base")?.b === doc.base.id) this.pdf.know(model);
       this.view = new Viewer(this.stage, { pdf: this.pdf, model, flow: settings.flow, up: settings.up, picture: id => sync.picture(doc, id), text: () => lib.text(doc) });
       this.pen = new Pen(this.view, model);
       await this.pen.load();

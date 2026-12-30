@@ -10,6 +10,7 @@ import { structureChanged } from "./model.js";
 import { readAll } from "./files.js";
 import { canvasRich } from "./rich.js";
 import { headings, among } from "./flow.js";
+import { settle, pagesMark, textMark } from "./settle.js";
 import { ready } from "./type.js";
 
 const VENDOR = new URL("../vendor/pdfjs/", import.meta.url).href;
@@ -95,14 +96,30 @@ export async function openPdf(src, { password, askPassword, onlost } = {}) {
   }
 }
 
+const NAME = "InkShelf:"; // our annotations in a PDF are called like this, and their id
 export class PdfDoc {
   #pages = new Map();
-  hidden = new Map(); // page index -> ids of our own annotations that another program has burned into the file
+  #twins = new Map();
+  #ours = null;       // is the annotation with this name on this page one of ours?
+  hidden = new Map(); // page index -> ids of our own annotations that another program has made part of the file
   constructor(pdf, task) { this.pdf = pdf; this.task = task; this.count = pdf.numPages; }
   page(i) {
     let p = this.#pages.get(i);
-    if (!p) this.#pages.set(i, (p = this.pdf.getPage(i + 1)));
+    if (!p) this.#pages.set(i, (p = this.pdf.getPage(i + 1).then(async page => { await this.#hide(i); return page; })));
     return p;
+  }
+  twins(i) { // the annotations with our names on a page: [{ id, name }]
+    let t = this.#twins.get(i);
+    if (!t) this.#twins.set(i, (t = this.pdf.getPage(i + 1).then(p => p.getAnnotations()).then(all => all.filter(a => a.nm?.startsWith(NAME)).map(a => ({ id: a.id, name: a.nm.slice(NAME.length) })))));
+    return t;
+  }
+  async tags(i) { return (await (await this.pdf.getPage(i + 1)).getTextContent({ includeMarkedContent: true })).items.map(x => x.tag).filter(Boolean); } // the marked parts of a page
+  async #hide(i) {
+    if (!this.#ours) return;
+    const ids = (await this.twins(i)).filter(t => this.#ours(t.name, i)).map(t => t.id);
+    if (!ids.length) return;
+    this.hidden.set(i, ids);
+    for (const id of ids) this.pdf.annotationStorage.setValue(id, { noView: true, noPrint: true });
   }
   // Size and coordinates of a page: w,h in points before rotation
   async info(i) {
@@ -123,25 +140,19 @@ export class PdfDoc {
   render(page, canvas, viewport, transform) {
     return page.render({ canvas, viewport, transform, annotationMode: this.hidden.size ? AnnotationMode.ENABLE_STORAGE : AnnotationMode.ENABLE });
   }
-  // Annotations we wrote earlier but that now live in the original (the PDF was re-saved by another program):
-  // our own editable copy wins, so the burned-in twin is hidden and dropped on the next save.
-  // A picture that was merged with the page belongs to that page now, and so does typed text: there our own copy goes.
-  async adopt(model) {
-    const { OPS } = pdfjs;
-    for (let i = 0; i < this.count; i++) {
-      const page = await this.page(i), fixed = model.onPage(`b${i}`).filter(o => o.fx || o.fl);
-      if (fixed.length) {
-        const { fnArray, argsArray } = await page.getOperatorList(), there = new Set(fnArray.map((f, n) => (f === OPS.beginMarkedContentProps ? argsArray[n]?.[0] : ""))), now = fixed.filter(o => there.has(`InkShelf_${o.id}`));
-        for (const fl of new Set(now.map(o => o.fl).filter(Boolean))) model.apply([{ id: fl, to: null }, ...model.living("pg").filter(s => s.fl === fl).map(s => ({ id: s.id, to: { ...s, fl: undefined } }))], { undo: false });
-        if (now.length) model.apply(now.map(o => ({ id: o.id, to: null })), { undo: false });
-      }
-      const ids = (await page.getAnnotations()).filter(a => a.nm && model.objs.has(a.nm.slice(9))).map(a => a.id);
-      if (!ids.length) continue;
-      this.hidden.set(i, ids);
-      for (const id of ids) this.pdf.annotationStorage.setValue(id, { noView: true, noPrint: true });
-    }
+  // Another program has saved the PDF: what we wrote is part of the file now. Our own editable copy of ink and text boxes wins:
+  // its twin in the file is not shown, and dropped on the next save. For everything else see settle.js.
+  // Afterwards the annotations say of which file that is true (base), so that every device looks for these twins: see know()
+  async adopt(model, id) {
+    const { changes, ours } = await settle(model, this);
+    if (changes.length) { model.apply(changes, { undo: false }); model.forgetUndo(); }
+    this.know(model);
+    await this.hideAll();
+    if ((ours || this.hidden.size) && model.get("base")?.b !== id) model.apply([{ id: "base", to: { k: "base", b: id } }], { undo: false });
   }
-  close() { this.#pages.clear(); return this.task.destroy().catch(() => {}); }
+  know(model) { this.#ours = (name, i) => { const o = model.objs.get(name); return !!o && (!!o.gone || o.p === `b${i}`); }; } // what was erased here stays hidden
+  async hideAll() { for (let i = 0; i < this.count; i++) await this.#hide(i); }
+  close() { this.#pages.clear(); this.#twins.clear(); return this.task.destroy().catch(() => {}); }
 
   // The bytes to append to the original (a source) so that every PDF program shows the annotations.
   async tail({ base, id, model, list, ocr, asset, name }) {
@@ -168,6 +179,14 @@ export class PdfDoc {
       }
       if (scan?.lines?.length) { over.ops += ocrOps(scan, info, map, k); use("Font", "InkShelfOCR", { o: "ocrFont" }); }
       job.edits.push({ out, annots, drop, over: over.ops ? over : null });
+    }
+    if (job.pages) { // in which state the pages are, for the day another program saves this file
+      const note = pagesMark(model, this.count);
+      for (const out of [0, 1].slice(0, list.length)) { // on two pages: one of them may be removed there
+        let e = job.edits.find(x => x.out === out);
+        if (!e) job.edits.push((e = { out, annots: [], drop: null, over: null }));
+        e.over = { ops: note + (e.over?.ops || ""), res: e.over?.res || {} };
+      }
     }
     if (type) Object.assign(job.shared, type.shared);
     const toc = model.get("toc"), typed = headings(model, list), at = new Map(list.map((p, i) => [p.key, i]));
@@ -253,7 +272,7 @@ async function richOps(o, map, type, use) { // use(kind, name, value) puts somet
   return `q ${onto(o, map)} cm /${name} Do Q\n`;
 }
 // The text of a page made for typing: a part of that page
-async function written(o, map, type, over, use) { over.ops += `/InkShelf_${o.id} <<>> BDC\n${await richOps(o, map, type, use)}EMC\n`; }
+async function written(o, map, type, over, use) { over.ops += `/InkShelf_${o.id} <<>> BDC\n${textMark(o)}${await richOps(o, map, type, use)}EMC\n`; }
 
 async function annotation(o, map, k, asset, type) {
   const rect = around(o, map);

@@ -14,7 +14,7 @@ import { newNotebook, choosePaper } from "./notebook.js";
 import { shrinker, chooseSize, askSmaller } from "./shrink.js";
 import { hasBoxes } from "./paper.js";
 
-export const VERSION = "1.5";
+export const VERSION = "1.5.1";
 export const HOME = "InkShelf Drive"; // the library, with its folders
 const SHOWN = 200; // search results on one screen
 const urls = new Map(); // cover pictures
@@ -625,7 +625,7 @@ export class Shelf {
         indexer.failed.size > 0 && act(`${indexer.failed.size} PDFs could not be read`, "Damaged, locked, or the connection dropped", "Try again", () => { indexer.failed.clear(); indexer.run(); })),
       sec("Look", pick("theme", "Theme", [["auto", "Like the device"], ["light", "Light"], ["dark", "Dark"]]), flip("night", "Dark pages while reading", "Inverts the colours of PDF pages")),
       !isStandalone && !PREVIEW && sec("Install", h(".set", h("span", h("b", "Use it like an app"), h("small", isIOS ? "In Safari: Share, then Add to Home Screen. Then open InkShelf from the Home Screen. Safari may delete the data of websites you have not used for 7 days, but not of apps on the Home Screen." : /Mac/.test(navigator.platform) ? "In Safari: File, Add to Dock. In Chrome or Edge: the install button in the address bar." : "In Edge or Chrome: the install button in the address bar.")))),
-      h("p.fine", `InkShelf ${VERSION}. Built with PDF.js, Tesseract.js, perfect-freehand and the Bai Jamjuree and Sarabun fonts.`)));
+      h("p.fine", `InkShelf ${VERSION}. Built with PDF.js, Tesseract.js, perfect-freehand, HarfBuzz and free fonts, among them Bai Jamjuree and Sarabun.`)));
     this.main.scrollTop = top;
   }
   async #pickFolder() {

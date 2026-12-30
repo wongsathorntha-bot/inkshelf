@@ -514,7 +514,9 @@ class Sync extends Emitter {
     const base = files.open(doc.base);
     let pdf = this.open.get(doc.id);
     const own = !pdf;
-    if (own) { pdf = await openPdf(base); if (keep) keep(pdf); await pdf.adopt?.(model); }
+    const mixed = model.get("base")?.b === doc.base.id; // another program has saved this original with annotations of ours in it
+    if (own) { pdf = await openPdf(base); if (keep) keep(pdf); }
+    if (own) await pdf.adopt(model, doc.base.id); else if (mixed) await pdf.hideAll();
     const pages = ocr && Object.fromEntries(Object.entries(ocr).map(([i, o]) => [i, { ...o, t: text.p[i] }]));
     const tail = await pdf.tail({ base, id: doc.base.id, model, list: pageList(model, pdf.count), ocr: pages, name: doc.name, asset: a => this.picture(doc, a) });
     if (own && !keep) pdf.close();

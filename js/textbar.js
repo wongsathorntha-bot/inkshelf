@@ -52,7 +52,7 @@ export class TextBar {
     say(this.face.firstChild, f.name);
     this.face.firstChild.style.fontFamily = family(now.ff);
     say(this.size, String(Math.round(now.fs * 10) / 10));
-    this.ink.style.setProperty("--tip", now.c || "transparent");
+    this.ink.style.setProperty("--tip", now.c || now.auto || "transparent");
     this.back.style.setProperty("--tip", now.h || "transparent");
     if (this.shown !== now.a) { this.shown = now.a; this.side.replaceChildren(icon(SIDES.find(x => x[0] === now.a)[1])); }
     this.out.disabled = !now.lv && !now.l;
