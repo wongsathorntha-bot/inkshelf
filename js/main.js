@@ -135,6 +135,8 @@ async function worker() {
     const ready = w => { if (navigator.serviceWorker.controller) toast("A new version of InkShelf is ready.", { action: "Restart", ms: 20000, run: () => { w.postMessage("now"); } }); };
     if (reg.waiting) ready(reg.waiting);
     reg.addEventListener("updatefound", () => { const w = reg.installing; w.addEventListener("statechange", () => { if (w.state === "installed") ready(w); }); });
+    let looked = Date.now(); // an app that stays open for days looks for a new version too
+    document.addEventListener("visibilitychange", () => { if (!document.hidden && Date.now() - looked > 20 * 60000) { looked = Date.now(); reg.update().catch(() => {}); } });
     let fresh = !!navigator.serviceWorker.controller;
     navigator.serviceWorker.addEventListener("controllerchange", () => { if (fresh) location.reload(); fresh = true; });
     await idle();
