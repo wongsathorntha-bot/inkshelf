@@ -73,6 +73,7 @@ const DEFAULTS = {
   autoIndex: true,       // read the text of library PDFs in the background
   readAll: false,        // also when that means downloading a very large library once
   ocrInPdf: true,        // write recognized text into the PDF so other apps can search it
+  autoToc: false,        // make contents for every opened PDF that has none
   night: false, theme: "auto", view: "grid", sort: "opened",
   flat: false,           // a folder also shows the PDFs of its subfolders
 };

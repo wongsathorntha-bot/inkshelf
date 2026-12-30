@@ -3,7 +3,7 @@
 // The original PDF is never rewritten. Our additions are appended after its last byte, followed by a note that says
 // where the original ended - so the app can always get the untouched original back, and always edits from there.
 import * as pdfjs from "../vendor/pdfjs/pdf.min.mjs";
-import { b64encode, b64decode, deflate, inflate, hash, sleep, isWebKit } from "./util.js";
+import { b64encode, b64decode, deflate, inflate, hash, sleep, clamp, isWebKit } from "./util.js";
 import { paint, pdfPath, bounds, textHeight, boxHeight, boxPoint, paper, simplify, NOTE_FONT, LINE, BASE } from "./objects.js";
 import { structureChanged } from "./model.js";
 import { readAll } from "./files.js";
@@ -105,6 +105,13 @@ export class PdfDoc {
     const p = await this.page(i), [x0, y0, x1, y1] = p.view, u = p.userUnit || 1;
     return { w: (x1 - x0) * u, h: (y1 - y0) * u, rot: p.rotate, view: p.view, unit: u };
   }
+  // Where a link inside the PDF leads: { src: page, y: points from its top }
+  async place(dest) {
+    const d = typeof dest === "string" ? await this.pdf.getDestination(dest) : dest;
+    if (!d) return null;
+    const src = typeof d[0] === "number" ? d[0] : await this.pdf.getPageIndex(d[0]), i = await this.info(src), top = d[1]?.name === "XYZ" ? d[3] : d[1]?.name === "FitH" ? d[2] : null;
+    return { src, y: typeof top === "number" ? clamp((i.view[3] - top) * i.unit, 0, i.h) : 0 };
+  }
   async hasPictures(i) {
     const { OPS } = pdfjs, { fnArray } = await (await this.page(i)).getOperatorList(), kinds = [OPS.paintImageXObject, OPS.paintInlineImageXObject, OPS.paintImageMaskXObject, OPS.paintInlineImageXObjectGroup, OPS.paintImageMaskXObjectGroup, OPS.paintImageXObjectRepeat, OPS.paintImageMaskXObjectRepeat, OPS.paintSolidColorImageMask];
     return fnArray.some(f => kinds.includes(f));
@@ -147,7 +154,19 @@ export class PdfDoc {
       }
       job.edits.push({ out, annots, drop, text: scan?.lines?.length ? ocrOps(scan, info, map, k) : "" });
     }
-    if (!job.edits.length && !job.pages) return new Uint8Array(0);
+    const toc = model.get("toc"), at = new Map(list.map((p, i) => [p.key, i]));
+    if (toc) { // contents made here, for every program that shows contents
+      job.outline = [];
+      for (const [d, key, x, y, t] of toc.items) {
+        const out = at.get(key), p = list[out];
+        if (!p || !t) continue;
+        let spot = [null, p.h - y]; // left as it is, and this height at the top
+        if (p.src >= 0) { const { view: [vx, , , vy], unit: u, rot } = await this.info(p.src); spot = [(rot + p.turn) % 360 ? n2(vx + x / u) : null, vy - y / u]; }
+        job.outline.push({ d, out, at: [spot[0], n2(spot[1])], t: utf16(t) });
+      }
+      if (!job.outline.length) job.outline = null;
+    }
+    if (!job.edits.length && !job.pages && !job.outline) return new Uint8Array(0);
     const bytes = await this.pdf._transport.messageHandler.sendWithPromise("InkShelfSave", job);
     return seal(bytes, base.size, id, model, Object.keys(ocr || {}).length);
   }

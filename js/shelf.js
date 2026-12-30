@@ -14,7 +14,7 @@ import { newNotebook, papers } from "./notebook.js";
 import { shrinker, chooseSize, askSmaller } from "./shrink.js";
 import { BOXES } from "./objects.js";
 
-export const VERSION = "1.2";
+export const VERSION = "1.3";
 export const HOME = "InkShelf Drive"; // the library, with its folders
 const SHOWN = 200; // search results on one screen
 const urls = new Map(); // cover pictures
@@ -588,7 +588,8 @@ export class Shelf {
       sec("On this device",
         flip("offlineAll", "Keep every PDF offline", "Downloads the whole library", () => sync.kick()),
         act("Storage", `${fmtBytes(u.files) || "Nothing"} of PDFs stored${u.quota ? `, ${fmtBytes(u.quota - u.used)} available` : ""}`, "Remove downloads", async () => { const list = [...lib.docs.values()].filter(d => d.has && d.driveId && !d.edited && (d.inkRev || 0) === (d.inkPushed || 0)); if (list.length && await ask("Remove downloaded PDFs?", `${list.length} PDFs are removed from this device. They stay in Google Drive and download again when you open them.`, "Remove")) { for (const d of list) await lib.dropFile(d); toast("Removed"); this.#settings(); } })),
-      sec("Reading", pick("flow", "Scroll pages", [["y", "Up and down"], ["x", "Sideways, page by page"]], "Drag past the last page and let go to add a page")),
+      sec("Reading", pick("flow", "Scroll pages", [["y", "Up and down"], ["x", "Sideways, page by page"]], "Drag past the last page and let go to add a page"),
+        flip("autoToc", "Make contents by itself", "For every PDF you open that has no table of contents, from its headings or slide titles")),
       sec("Writing", pick("finger", "Draw with finger", [["auto", "Until I use a pencil"], ["on", "Always"], ["off", "Never"]], "With a pencil in use, fingers scroll and zoom")),
       sec("Text recognition and search",
         pick("ocrLang", "Language of scans", [["tha+eng", "Thai and English"], ["eng", "English only"]]),

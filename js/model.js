@@ -10,6 +10,7 @@
 //   img in a picture box: { ..., bx:box, ar:width/height, fit:"w"|"h"|"all"|"", cr:[x,y,w,h] of the picture inside its frame }
 //   pg    page setting: { pos, rot, del, tpl, wd, ht } tpl = paper of a note page, pp = paper an original page was made with
 //   bm    bookmark: { t }
+//   toc   the contents made here, only one: { auto, items:[[depth, page key, x, y, title], ...] }
 import { uid, hash, Emitter } from "./util.js";
 
 const device = (() => {

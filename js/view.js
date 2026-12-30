@@ -1,16 +1,18 @@
 // Shows the pages: layout, zoom, scrolling, drawing PDF pages and the annotations on top of them.
 // Pages run either in one long column ("y") or side by side, one at a time ("x"). Sideways every page has a slot at least as
 // wide as the screen, and the screen always comes to rest inside one slot.
-import { Emitter, h, s, clamp, debounce, isTouch } from "./util.js";
-import { paint, svgD, drawOn, boxHeight, paper, boxes, NOTE_FONT, LINE, BASE } from "./objects.js";
+import { Emitter, h, s, clamp, debounce, idle, isTouch, isIOS, isWebKit } from "./util.js";
+import { paint, svgD, drawOn, boxHeight, paper, boxes, notes, bounds, NOTE_FONT, LINE, BASE } from "./objects.js";
 import { icon } from "./ui.js";
 import { pageList } from "./model.js";
 import { TextGeo } from "./text.js";
 import { ocrBack, RenderingCancelledException } from "./pdfdoc.js";
 
-const GAP = 14, PAD = 12, TAIL = 62; // the tail leaves room for the button that adds a page
+const GAP = 14, PAD = 12, TAIL = 62; // GAP between pages when they fit the screen; the tail leaves room for the button that adds a page
+const LEAST = 0.18, MOST = 8; // the smallest and the largest zoom
 export const PULL = 88; // this far past the last page, letting go adds a page
 const MAXPX = isTouch ? 5.6e6 : 15e6; // picture size limit per page: iPads run out of canvas memory beyond this
+const SMALL = 2e5, SMALLS = isIOS ? 14 : 40; // the small pictures of pages already seen: how large, how many
 export const MATRIX = (rot, w, ht) => (rot === 90 ? [0, 1, -1, 0, ht, 0] : rot === 180 ? [-1, 0, 0, -1, w, ht] : rot === 270 ? [0, -1, 1, 0, 0, w] : [1, 0, 0, 1, 0, 0]);
 
 export class Viewer extends Emitter {
@@ -28,12 +30,14 @@ export class Viewer extends Emitter {
   #frame = 0;       // the animation after letting go
   #jobs = 0;
   #geo = new Map();
+  #small = new Map(); // page key -> a small picture of a page seen before, shown until the page is drawn again
 
   constructor(host, { pdf, model, picture, text, flow = "y" }) {
     super();
     Object.assign(this, { host, pdf, model, picture, text, flow });
     this.sheet = h(".sheet");
-    this.scroll = h(".scroll", { tabIndex: 0 }, this.sheet);
+    this.corner = h("i.corner"); // holds the scroll range open while the sheet is stretched: else the browser would move the pages
+    this.scroll = h(".scroll", { tabIndex: 0 }, this.sheet, this.corner);
     this.live = h("canvas.live");
     host.replaceChildren(this.scroll, this.live);
     this.ctx = this.live.getContext("2d");
@@ -64,11 +68,11 @@ export class Viewer extends Emitter {
   // Another PDF comes to the front: the pages leave the screen, and their pictures give the memory back. wake() puts everything where it was.
   get spot() { return this.nap || { at: this.rest || this.#anchor(), S: this.S, fitted: this.fitted, flow: this.flow }; }
   sleep() {
-    this.halt();
+    this.finish();
     this.settle.cancel();
-    if (this.pinching) this.pinchEnd();
     this.nap = this.spot;
     for (const p of this.pages) this.#unmount(p);
+    this.#forget(4); // the last ones are there at once when it comes back
     this.live.width = this.live.height = 0;
   }
   wake(flow = this.flow) {
@@ -92,14 +96,18 @@ export class Viewer extends Emitter {
   close() {
     this.closed = true;
     this.halt();
+    cancelAnimationFrame(this.#flight);
+    this.pinching = null;
     this.off();
     this.ro.disconnect();
     for (const p of this.pages) this.#unmount(p);
+    this.#forget(0);
     this.live.width = this.live.height = 0;
   }
 
   // ---------- layout ----------
   relist() {
+    this.land();
     const old = new Map(this.pages.map(p => [p.key, p])), keep = this.#anchor();
     this.pages = pageList(this.model, this.pdf.count).map(p => {
       const i = p.src >= 0 ? this.infos[p.src] : { w: p.w, h: p.h, rot: 0 }, rot = (i.rot + p.turn) % 360, side = rot % 180 !== 0;
@@ -108,7 +116,7 @@ export class Viewer extends Emitter {
       if (o && o.rot === rot && o.w === n.w && o.h === n.h && o.tpl === n.tpl && o.pp === n.pp) { old.delete(p.key); return Object.assign(o, n); }
       return n;
     });
-    for (const p of old.values()) this.#unmount(p);
+    for (const p of old.values()) { this.#unmount(p); this.#forget(0, p.key); }
     this.widest = Math.max(...this.pages.map(p => p.dw));
     this.tallest = Math.max(...this.pages.map(p => p.dh));
     this.layout();
@@ -130,21 +138,28 @@ export class Viewer extends Emitter {
       }
       this.wide = x;
     } else {
-      let y = PAD;
-      this.wide = Math.max(this.vw, Math.ceil(this.widest * this.S) + PAD * 2);
+      // The gaps grow and shrink with the pages. So zooming is one plain stretch, and nothing shifts when it is over.
+      const u = 1 / Math.max(0.05, this.#fitScale());
+      let y = PAD * u; // in points, like the pages
+      this.wide = this.#width(this.S);
       for (const p of this.pages) {
-        p.slot = p.top = y;
-        p.span = Math.round(p.dh * this.S) + GAP;
+        p.y0 = y;
+        y += p.dh + GAP * u;
+        p.slot = p.top = Math.round(p.y0 * this.S);
+        p.span = Math.round(y * this.S) - p.top;
         p.left = Math.round((this.wide - p.dw * this.S) / 2);
-        y += p.span;
         if (p.el) this.#place(p);
       }
-      this.tall = y - GAP + TAIL;
+      this.gap = GAP * u * this.S;
+      this.end = y - GAP * u;
+      this.tall = Math.round(this.end * this.S) + TAIL;
     }
     this.sheet.style.width = `${this.wide}px`;
     this.sheet.style.height = `${this.tall}px`;
+    this.corner.style.transform = `translate(${this.wide - 1}px,${this.tall - 1}px)`;
     this.emit("layout");
   }
+  #width(S) { return Math.max(this.vw, Math.ceil(this.widest * S) + PAD * 2); }
   #place(p) { Object.assign(p.el.style, { top: `${p.top}px`, left: `${p.left}px`, width: `${Math.round(p.dw * this.S)}px`, height: `${Math.round(p.dh * this.S)}px` }); }
   #measure() {
     const r = this.host.getBoundingClientRect();
@@ -157,6 +172,7 @@ export class Viewer extends Emitter {
   }
   #resized() {
     if (!this.pages.length || this.closed || this.nap) return;
+    this.land();
     const keep = this.rest || this.#anchor(), fitted = Math.abs(this.S - this.#fitScale()) < 0.002; // where it was before: the browser may already have moved the pages
     this.halt();
     this.#measure();
@@ -168,6 +184,7 @@ export class Viewer extends Emitter {
   #fitScale() { return this.flow === "x" ? Math.min((this.vw - PAD * 2) / (this.widest || 600), (this.vh - PAD * 2) / (this.tallest || 800), 3) : Math.min((this.vw - PAD * 2) / (this.widest || 600), 1.45); }
   setFlow(flow) {
     if (flow === this.flow) return;
+    this.land();
     const i = this.current;
     this.halt();
     this.flow = flow;
@@ -179,7 +196,7 @@ export class Viewer extends Emitter {
     this.goTo(i);
     this.emit("zoom");
   }
-  fit() { const k = this.#anchor(); this.S = this.#fitScale(); this.layout(); if (k) this.#restore(k); this.#visible(); this.emit("zoom"); }
+  fit() { this.land(); const k = this.#anchor(); this.S = this.#fitScale(); this.layout(); if (k) this.#restore(k); this.#visible(); this.emit("zoom"); }
   get fitted() { return Math.abs(this.S - this.#fitScale()) < 0.002; }
   // What stays in place when the layout changes: the top of the screen in a column, its middle when pages are side by side
   #anchor() {
@@ -202,7 +219,7 @@ export class Viewer extends Emitter {
     return a;
   }
   get current() { // the page that fills most of the screen
-    const a = this.along, b = a + this.room, gap = this.flow === "x" ? 0 : GAP;
+    const a = this.along, b = a + this.room, gap = this.flow === "x" ? 0 : this.gap;
     if (gap && this.#far > 4 && a >= this.#far - 3) return this.pages.length - 1; // several small pages fit on the screen, and this is the end
     let best = 0, most = -1;
     for (let i = this.indexAt(a); i < this.pages.length && this.pages[i].slot < b; i++) { const p = this.pages[i], v = Math.min(b, p.slot + p.span - gap) - Math.max(a, p.slot); if (v > most) { most = v; best = i; } }
@@ -212,6 +229,7 @@ export class Viewer extends Emitter {
     i = clamp(i, 0, this.pages.length - 1);
     const p = this.pages[i];
     if (!p) return;
+    this.land();
     this.halt();
     if (this.#carry) { this.flow === "x" ? (this.scroll.scrollLeft += this.#carry) : (this.scroll.scrollTop += this.#carry); this.#carry = 0; } // on from where the finger let go
     if (this.flow === "x") {
@@ -232,9 +250,10 @@ export class Viewer extends Emitter {
   #bound = null; // the page an animation is heading for
   get #far() { return this.flow === "x" ? this.wide - this.vw : this.tall - this.vh; } // the last scroll position
   get atEnd() { return this.along >= Math.max(0, this.#far) - 3; }
-  finish() { const i = this.#bound; this.halt(); if (i !== null) this.goTo(i); } // somebody starts to write while the page still slides in
+  finish() { this.land(); const i = this.#bound; this.halt(); if (i !== null) this.goTo(i); } // somebody starts to write while the page still slides in
   halt() { cancelAnimationFrame(this.#frame); this.#frame = 0; this.#bound = null; if (this.over && !this.#hold) this.#stretch(0); }
   grab() {
+    this.land();
     this.halt();
     this.#hold = { x: this.scroll.scrollLeft, y: this.scroll.scrollTop, page: this.pages[this.current] };
   }
@@ -284,7 +303,7 @@ export class Viewer extends Emitter {
     const px = Math.sign(over) * 130 * (1 - Math.exp(-Math.abs(over) / 170)), was = this.over;
     this.over = over;
     if (!this.pinching) this.sheet.style.transform = over ? `translate${this.flow === "x" ? "X" : "Y"}(${-px}px)` : "";
-    this.slack = this.pinching ? over : px; // how far the pages are off their place
+    this.slack = px; // how far the pages are off their place
     if (over !== was) this.emit("pull", Math.max(0, over));
   }
   #relax() { // back from a pull
@@ -312,39 +331,108 @@ export class Viewer extends Emitter {
   }
 
   // ---------- zoom ----------
-  zoomTo(S, cx = this.vw / 2, cy = this.vh / 2) { this.pinchStart(cx, cy); this.pinchMove(cx, cy, S / this.S); this.pinchEnd(); }
-  pinchStart(cx, cy) {
-    this.halt();
+  // While fingers, a trackpad or an animation zoom, the graphics chip only stretches the sheet, and always to where the pages will
+  // lie afterwards: inside their edges, in the middle when they are narrower than the screen. So nothing jumps at the end. Then the
+  // pages are laid out in their new size once, at the same place, and drawn again.
+  #flight = 0; // the animation of a zoom
+  #goal = 0;   // the size it is heading for
+  #look = 0;
+  get least() { const fit = this.#fitScale(); return this.flow === "x" ? fit : Math.max(LEAST, fit / 4); } // sideways there is nothing beside the page to look at
+  zoomTo(S, cx = this.vw / 2, cy = this.vh / 2) { this.land(); this.pinchStart(cx, cy); this.#stretchTo(cx, cy, this.#near(S)); this.#commit(); }
+  // One step larger or smaller, seen moving. Several quick ones add up.
+  zoomBy(f, cx = this.vw / 2, cy = this.vh / 2) { this.zoomSoft((this.#goal || this.S * (this.pinching?.k || 1)) * f, cx, cy); }
+  zoomSoft(S, cx = this.vw / 2, cy = this.vh / 2) {
+    if (!this.pages.length || !this.vh || this.nap) return;
+    this.pinchStart(cx, cy);
+    this.#fly(this.#near(S), cx, cy);
+  }
+  fitSoft() { this.zoomSoft(this.#fitScale()); }
+  #near(S) { const fit = this.#fitScale(), to = clamp(S, this.least, MOST); return Math.abs(to / fit - 1) < 0.03 ? fit : to; } // almost the usual size is the usual size
+  #soft(S) { // beyond the smallest and the largest size it follows less and less
+    const a = this.least, give = r => Math.exp(0.16 * (1 - Math.exp(-r / 0.32)));
+    return S > MOST ? MOST * give(Math.log(S / MOST)) : S < a ? a / give(Math.log(a / S)) : S;
+  }
+  pinchStart(cx, cy) { // also in the middle of an animation: it goes on from there
+    cancelAnimationFrame(this.#flight);
+    this.#flight = this.#goal = 0;
     this.#hold = null;
-    const x = this.scroll.scrollLeft + cx, y = this.scroll.scrollTop + cy, i = this.indexAt(this.flow === "x" ? x : y), p = this.pages[i];
-    this.pinching = { x, y, p, px: (x - p.left) / this.S, py: (y - p.top) / this.S, cx, cy, k: 1 };
+    if (!this.pinching) {
+      this.halt();
+      const { scrollLeft: sl, scrollTop: st } = this.scroll, p = this.pages[this.indexAt(this.flow === "x" ? sl + cx : st + cy)];
+      this.scroll.scrollTo({ left: sl, top: st, behavior: "instant" }); // ends scrolling by itself
+      this.pinching = { p, k: 1, l0: p.left, t0: p.top, x: p.left - sl, y: p.top - st }; // the page, how much larger, where it lies in the sheet and on the screen
+      this.sheet.style.willChange = "transform";
+      this.host.classList.add("zooming");
+      p.el?.classList.add("held");
+      if (isWebKit) for (const n of this.pages) { n.task?.cancel(); n.dtask?.cancel(); } // there one and the same thread draws the pages and moves them
+    }
+    const q = this.pinching, S = this.S * q.k;
+    Object.assign(q, { cx, cy, px: (cx - q.x) / S, py: (cy - q.y) / S, from: q.k }); // the place on the page under the fingers
   }
-  pinchMove(cx, cy, k) {
+  pinchMove(cx, cy, k) { if (this.pinching && !this.#flight) this.#stretchTo(cx, cy, this.#soft(this.S * this.pinching.from * k)); } // k: against the size at pinchStart
+  pinchEnd() { // the fingers have left
     const q = this.pinching;
-    q.k = clamp(this.S * k, 0.18, 8) / this.S;
-    q.cx = cx; q.cy = cy;
-    this.sheet.style.transform = `translate(${this.scroll.scrollLeft + cx - q.x * q.k}px,${this.scroll.scrollTop + cy - q.y * q.k}px) scale(${q.k})`;
-    const past = (this.flow === "x" ? q.x - cx : q.y - cy) - Math.max(0, this.#far); // two fingers can pull past the last page too
-    this.#stretch(Math.abs(q.k - 1) < 0.12 && past > 24 ? past : 0);
+    if (!q || this.#flight) return;
+    const S = this.S * q.k, to = q.k === 1 ? S : this.#near(S);
+    if (Math.abs(to / S - 1) > 0.001) this.#fly(to, q.cx, q.cy); else this.#commit();
   }
-  pinchEnd() {
+  land() { // whatever comes next needs the pages at rest
     const q = this.pinching;
-    this.pinching = null;
-    this.sheet.style.transform = "";
     if (!q) return;
-    const pulled = this.over >= PULL;
-    if (this.over) this.#stretch(0);
-    this.S *= q.k;
-    if (Math.abs(this.S / this.#fitScale() - 1) < 0.03) this.S = this.#fitScale();
-    this.#dropDetail();
-    this.layout();
-    const x = q.p.left + q.px * this.S - q.cx, y = q.p.top + q.py * this.S - q.cy;
-    this.scroll.scrollLeft = x;
-    this.scroll.scrollTop = y;
+    const S = this.S * q.k, to = this.#goal || (q.k === 1 ? S : this.#near(S));
+    if (to !== S) this.#stretchTo(q.cx, q.cy, to);
+    this.#commit();
+  }
+  #stretchTo(cx, cy, S) {
+    const q = this.pinching, p = q.p, w = p.dw * S, ht = p.dh * S, { scrollLeft, scrollTop } = this.scroll;
+    if (this.flow === "x") {
+      const span = Math.max(this.vw, w + PAD * 2), tall = Math.max(this.vh, Math.ceil(this.tallest * S) + PAD * 2), left = (span - w) / 2, top = (tall - ht) / 2;
+      q.x = left - clamp(left + q.px * S - cx, 0, span - this.vw);
+      q.y = top - clamp(top + q.py * S - cy, 0, tall - this.vh);
+    } else {
+      const wide = this.#width(S), left = (wide - w) / 2, top = p.y0 * S;
+      q.x = left - clamp(left + q.px * S - cx, 0, wide - this.vw);
+      q.y = top - clamp(top + q.py * S - cy, 0, Math.max(0, this.end * S + TAIL - this.vh));
+    }
+    Object.assign(q, { cx, cy, px: (cx - q.x) / S, py: (cy - q.y) / S, k: S / this.S }); // at an edge the page stays, and the fingers slide over it
+    this.sheet.style.transform = `translate(${q.x + scrollLeft - q.l0 * q.k}px,${q.y + scrollTop - q.t0 * q.k}px) scale(${q.k})`;
+    this.#lookSoon();
+  }
+  #lookSoon() { this.#look ||= requestAnimationFrame(() => { this.#look = 0; if (this.pinching && !this.closed) this.#reach(); }); }
+  #fly(to, cx, cy) { // the rest of the way by itself
+    const q = this.pinching, from = Math.log(this.S * q.k), way = Math.log(to) - from, t0 = performance.now(), ms = clamp(Math.abs(way) * 420, 120, 240);
+    this.#goal = to;
+    if (matchMedia("(prefers-reduced-motion: reduce)").matches) return this.land();
+    const step = now => {
+      const t = clamp((now - t0) / ms, 0, 1);
+      this.#stretchTo(cx, cy, t < 1 ? Math.exp(from + way * (1 - (1 - t) ** 3)) : to);
+      if (t < 1) this.#flight = requestAnimationFrame(step); else this.#commit();
+    };
+    this.#flight = requestAnimationFrame(step);
+  }
+  #commit() {
+    const q = this.pinching, same = q.k === 1;
+    cancelAnimationFrame(this.#flight);
+    this.#flight = this.#goal = 0;
+    this.pinching = null;
+    this.sheet.style.transform = this.sheet.style.willChange = "";
+    this.host.classList.remove("zooming");
+    q.p.el?.classList.remove("held");
+    if (!same) { this.S *= q.k; if (Math.abs(this.S / this.#fitScale() - 1) < 1e-6) this.S = this.#fitScale(); this.layout(); }
+    this.scroll.scrollLeft = q.p.left - q.x;
+    this.scroll.scrollTop = q.p.top - q.y;
     this.#visible();
+    this.#sharpen();
     this.emit("zoom");
-    if (pulled) this.emit("pulled");
-    else if (this.flow === "x") { this.#hold = { x: clamp(x, 0, Math.max(0, this.#far)), y, page: q.p }; this.drop(); }
+  }
+  #reach() { // zooming out brings more pages into sight
+    const q = this.pinching;
+    if (this.flow === "x" || q.k > 1) return;
+    const a = q.t0 - q.y / q.k, b = a + this.vh / q.k;
+    let n = 0;
+    for (let i = this.indexAt(a); i < this.pages.length && this.pages[i].slot < b && n < 3; i++) if (!this.pages[i].el) { this.#mount(this.pages[i]); n++; }
+    if (n) this.#queue();
+    if (n === 3) this.#lookSoon(); // a few in every frame
   }
 
   // ---------- coordinates ----------
@@ -370,7 +458,7 @@ export class Viewer extends Emitter {
     requestAnimationFrame(() => { this.#ticking = false; if (!this.closed && !this.pinching) this.#visible(); this.emit("scroll"); });
   }
   #visible() {
-    if (!this.pages.length || !this.vh || this.nap) return;
+    if (!this.pages.length || !this.vh || this.nap || this.pinching) return;
     const a = this.along, room = this.room, b = a + room, margin = room * 0.6;
     const from = this.indexAt(a - margin), want = new Set();
     for (let i = from; i < this.pages.length && this.pages[i].slot < b + margin; i++) want.add(this.pages[i]);
@@ -384,14 +472,18 @@ export class Viewer extends Emitter {
   }
   #mount(p) {
     const layer = c => { const g = s("g", { transform: `matrix(${p.M.join(" ")})` }), el = s("svg", { class: `lay ${c}`, viewBox: `0 0 ${p.dw} ${p.dh}`, preserveAspectRatio: "none" }); el.append(g); return { el, g }; };
-    p.L = { img: layer("img"), hl: layer("hl"), ink: layer("ink"), find: layer("find") };
+    p.L = { img: layer("img"), hl: layer("hl"), ink: layer("ink"), find: layer("find") }; // shown when there is something in them, see lit()
     p.nodes = new Map();
     p.el = h(".page", { dataset: { key: p.key } }, p.L.img.el, p.L.hl.el, p.L.ink.el, p.L.find.el);
     if (p.tpl) for (const l of paper(p.tpl, p.w, p.h)) p.L.img.g.append(s("path", { d: svgD(l.path), stroke: l.color, "stroke-width": l.width, fill: "none", ...(l.dash && { "stroke-linecap": "round", "stroke-dasharray": `0 ${l.dash}` }) }));
+    if (this.pinching?.p === p) p.el.classList.add("held");
+    p.stand = this.#small.get(p.key) || null;
+    if (p.stand) p.el.prepend(p.stand);
     this.#place(p);
     this.sheet.append(p.el);
     for (const o of this.model.onPage(p.key)) this.#draw(p, o);
     this.#drawHits(p);
+    lit(p);
     this.#slots(p);
     this.emit("mount", p);
   }
@@ -404,16 +496,29 @@ export class Viewer extends Emitter {
     return list.map((rect, i) => ({ i, rect, o: has.get(i) || null }));
   }
   boxAt(p, x, y) { return this.boxes(p).find(({ rect: [a, b, c, d] }) => x >= a && x <= c && y >= b && y <= d); }
-  #slots(p) { // a button in every empty box
+  // The places for text beside the pictures: the same, o is what was typed there
+  notes(p) {
+    const list = notes(p.tpl || p.pp, p.w, p.h);
+    if (!list.length) return [];
+    const has = new Map(this.model.onPage(p.key).filter(o => o.tx !== undefined).map(o => [o.tx, o]));
+    return list.map((rect, i) => ({ i, rect, o: has.get(i) || null }));
+  }
+  noteAt(p, x, y) { return this.notes(p).find(({ rect: [a, b, c, d] }) => x >= a && x <= c && y >= b && y <= d); }
+  typed(p, i) { // somebody types beside picture i (none: no longer): no "Add text" behind the letters
+    this.typing = i === undefined ? null : { key: p.key, i };
+    if (p.el && this.pages.includes(p)) this.#slots(p);
+  }
+  #slots(p) { // a button in every place where nothing is yet
     p.slots?.remove();
     p.slots = null;
-    const free = this.boxes(p).filter(b => !b.o);
-    if (!free.length) return;
+    const all = [...this.boxes(p), ...this.notes(p).map(n => ({ ...n, note: true }))];
+    if (!all.some(b => !b.o)) return;
+    const drawn = this.model.onPage(p.key).filter(o => o.bx === undefined).map(bounds), used = ([a, b, c, d]) => drawn.some(r => { const x = (r[0] + r[2]) / 2, y = (r[1] + r[3]) / 2; return x > a && x < c && y > b && y < d; }); // somebody wrote there by hand
     const pc = (v, all) => `${v / all * 100}%`;
-    p.slots = h(".slots", free.map(({ i, rect: [a, b, c, d] }) => {
+    p.slots = h(".slots", all.filter(b => !b.o && !(b.note && (used(b.rect) || (this.typing?.key === p.key && this.typing.i === b.i)))).map(({ i, note, rect: [a, b, c, d] }) => {
       const [ax, ay] = this.toDisplay(p, a, b), [bx, by] = this.toDisplay(p, c, d), x = Math.min(ax, bx), y = Math.min(ay, by);
       return h(".slot", { style: { left: pc(x, p.dw), top: pc(y, p.dh), width: pc(Math.abs(bx - ax), p.dw), height: pc(Math.abs(by - ay), p.dh) } },
-        h("button.slotbtn", { type: "button", dataset: { i }, "aria-label": `Add a picture to box ${i + 1}`, onclick: e => { if (!e.detail) this.emit("slot", { page: p, i }); } }, icon("camera", 26), h("span", "Add a picture")));
+        h("button.slotbtn", { type: "button", dataset: note ? { note: i } : { i }, "aria-label": note ? `Add text beside picture ${i + 1}` : `Add a picture to box ${i + 1}`, onclick: e => { if (!e.detail) this.emit(note ? "note" : "slot", { page: p, i }); } }, icon(note ? "text" : "camera", 26), h("span", note ? "Add text" : "Add a picture")));
     }));
     p.el.append(p.slots);
   }
@@ -425,24 +530,42 @@ export class Viewer extends Emitter {
     p.dtask?.cancel();
     for (const c of [p.canvas, p.detail]) if (c) c.width = c.height = 0;
     p.el?.remove();
-    p.el = p.canvas = p.detail = p.task = p.dtask = p.nodes = p.L = p.slots = null;
-    p.drawn = 0;
+    p.el = p.canvas = p.detail = p.stand = p.task = p.dtask = p.nodes = p.L = p.slots = null;
+    p.drawn = p.limit = 0;
+    p.failed = false;
+  }
+  // A small copy of the page as it was drawn, for the next time it comes into sight
+  async #remember(p) {
+    await idle();
+    if (!p.canvas || this.closed || this.nap || p.src < 0) return;
+    const { width, height } = p.canvas, k = Math.min(1, Math.sqrt(SMALL / (width * height))), c = this.#small.get(p.key) || h("canvas.pdf");
+    c.width = Math.round(width * k);
+    c.height = Math.round(height * k);
+    c.getContext("2d", { alpha: false }).drawImage(p.canvas, 0, 0, c.width, c.height);
+    this.#small.delete(p.key);
+    this.#small.set(p.key, c);
+    this.#forget(SMALLS);
+  }
+  #forget(keep, key) { // all but the last ones, or the one of this page
+    for (const k of key ? [key] : [...this.#small.keys()].slice(0, Math.max(0, this.#small.size - keep))) { const c = this.#small.get(k); if (c && !c.isConnected) { c.width = c.height = 0; this.#small.delete(k); } }
   }
 
   // ---------- drawing the PDF itself ----------
-  #scaleFor(p) { return Math.min(this.S * this.dpr, Math.sqrt(MAXPX / (p.dw * p.dh))); }
+  #scaleFor(p) { return Math.min(this.S * (this.pinching?.k || 1) * this.dpr, Math.sqrt(MAXPX / (p.dw * p.dh)), p.limit || 1e9); }
   #queue() {
     if (this.closed || this.#bound !== null) return; // while a page slides in, nothing else needs the processor
-    const mid = this.along + this.room / 2, off = p => Math.abs(p.slot + p.span / 2 - mid);
-    const jobs = this.pages.filter(p => p.el && p.src >= 0 && !p.task && Math.abs(this.#scaleFor(p) / (p.drawn || 1e-6) - 1) > 0.02 && !p.failed).sort((a, b) => off(a) - off(b));
-    for (const p of this.pages) if (p.task && !p.el) p.task.cancel();
+    const zoom = this.pinching;
+    if (zoom && isWebKit) return;
+    const mid = zoom ? zoom.t0 + (this.vh / 2 - zoom.y) / zoom.k : this.along + this.room / 2, off = p => Math.abs(p.slot + p.span / 2 - mid), other = (p, scale) => Math.abs(this.#scaleFor(p) / (scale || 1e-6) - 1) > 0.02;
+    for (const p of this.pages) if (p.task && (!p.el || (!zoom && (p.drawn || p.stand) && p.task.scale && other(p, p.task.scale)))) p.task.cancel(); // gone, or zoomed meanwhile
+    const jobs = this.pages.filter(p => p.el && p.src >= 0 && !p.task && !p.failed && (zoom ? !p.drawn && !p.stand : other(p, p.drawn))).sort((a, b) => off(a) - off(b));
     while (this.#jobs < 2 && jobs.length) this.#render(jobs.shift());
   }
   async #render(p) {
     this.#jobs++;
     const scale = this.#scaleFor(p), canvas = h("canvas.pdf");
     let cancelled = false;
-    p.task = { cancel: () => { cancelled = true; } };
+    p.task = { scale, cancel: () => { cancelled = true; } };
     try {
       const page = await this.pdf.page(p.src);
       if (cancelled || !p.el) return;
@@ -450,16 +573,24 @@ export class Viewer extends Emitter {
       canvas.width = Math.round(p.dw * scale);
       canvas.height = Math.round(p.dh * scale);
       const task = this.pdf.render(page, canvas, viewport);
-      p.task = { cancel: () => { cancelled = true; task.cancel(); } };
+      p.task = { scale, cancel: () => { cancelled = true; task.cancel(); } };
       await task.promise;
       if (cancelled || !p.el) return;
-      if (p.canvas) { p.canvas.replaceWith(canvas); p.canvas.width = p.canvas.height = 0; } else p.el.prepend(canvas);
+      const old = [p.stand, p.canvas].filter(Boolean);
+      old.length ? old.at(-1).after(canvas) : p.el.prepend(canvas);
       p.canvas = canvas;
+      p.stand = null;
       p.drawn = scale;
+      this.#drop(old);
+      if (p.detail && this.S * this.dpr <= scale * 1.08) this.#dropDetail(p);
       p.el.classList.add("ready");
       this.emit("drawn", p);
+      this.#remember(p).catch(() => {});
     } catch (e) {
-      if (!(e instanceof RenderingCancelledException) && !cancelled) { console.warn(`page ${p.src + 1}`, e); p.failed = true; p.el?.classList.add("broken"); }
+      if (e instanceof RenderingCancelledException || cancelled) return;
+      console.warn(`page ${p.src + 1}`, e);
+      if (scale > 0.6 && (p.limit || 9e9) > 0.6) p.limit = scale / 2; // out of memory perhaps: once more, with less detail
+      else { p.failed = true; p.el?.classList.add("broken"); }
     } finally {
       if (canvas !== p.canvas) canvas.width = canvas.height = 0;
       p.task = null;
@@ -467,32 +598,39 @@ export class Viewer extends Emitter {
       this.#queue();
     }
   }
+  // Pictures that were replaced: they stay below the new one until that is surely on the screen. Else the page would blink.
+  #drop(old) {
+    const small = new Set(this.#small.values());
+    requestAnimationFrame(() => requestAnimationFrame(() => { for (const c of old) if (!this.pages.some(p => p.stand === c)) { c.remove(); if (!small.has(c)) c.width = c.height = 0; } }));
+  }
   // Zoomed in further than a whole-page picture allows: draw just the visible part at full sharpness.
   async #sharpen() {
-    if (this.closed || this.pinching) return;
+    if (this.closed || this.pinching || this.nap) return;
     const a = this.scroll.scrollTop, l = this.scroll.scrollLeft, full = this.S * this.dpr;
     for (const p of this.pages) {
       if (!p.el || p.src < 0 || p.failed) continue;
       const x0 = Math.max(0, l - p.left) / this.S, y0 = Math.max(0, a - p.top) / this.S, x1 = Math.min(p.dw, (l + this.vw - p.left) / this.S), y1 = Math.min(p.dh, (a + this.vh - p.top) / this.S);
-      if (full <= this.#scaleFor(p) * 1.08 || x1 <= x0 || y1 <= y0) { if (p.detail) this.#dropDetail(p); continue; }
-      const box = [x0, y0, x1, y1].map(v => Math.round(v * 4) / 4).join();
-      if (p.detail?.box === box + full) continue;
+      if (full <= this.#scaleFor(p) * 1.08 || x1 <= x0 || y1 <= y0) { p.dtask?.cancel(); if (p.detail && !p.task) this.#dropDetail(p); continue; }
+      const box = [x0, y0, x1, y1].map(v => Math.round(v * 4) / 4).join() + full;
+      if (p.detail?.box === box || p.dtask?.box === box) continue;
       p.dtask?.cancel();
       const canvas = h("canvas.detail", { style: { left: `${x0 / p.dw * 100}%`, top: `${y0 / p.dh * 100}%`, width: `${(x1 - x0) / p.dw * 100}%`, height: `${(y1 - y0) / p.dh * 100}%` } });
-      canvas.box = box + full;
+      canvas.box = box;
       canvas.width = Math.round((x1 - x0) * full);
       canvas.height = Math.round((y1 - y0) * full);
+      let mine = null;
       try {
         const page = await this.pdf.page(p.src);
         if (!p.el) return;
-        const task = (p.dtask = this.pdf.render(page, canvas, page.getViewport({ scale: full, rotation: p.rot }), [1, 0, 0, 1, -x0 * full, -y0 * full]));
+        const task = this.pdf.render(page, canvas, page.getViewport({ scale: full, rotation: p.rot }), [1, 0, 0, 1, -x0 * full, -y0 * full]);
+        mine = p.dtask = { box, cancel: () => task.cancel() };
         await task.promise;
-        if (!p.el || p.dtask !== task || this.S * this.dpr !== full) { canvas.width = 0; continue; }
-        const old = p.detail;
-        p.canvas ? p.canvas.after(canvas) : p.el.prepend(canvas);
+        if (!p.el || p.dtask !== mine || this.S * this.dpr !== full) { canvas.width = 0; continue; }
+        const old = p.detail; // the one before stays until now, stretched with its page
+        old ? old.after(canvas) : p.canvas ? p.canvas.after(canvas) : p.stand ? p.stand.after(canvas) : p.el.prepend(canvas);
         p.detail = canvas;
-        if (old) { old.remove(); old.width = old.height = 0; }
-      } catch (e) { canvas.width = 0; if (!(e instanceof RenderingCancelledException)) console.warn(e); }
+        if (old) this.#drop([old]);
+      } catch (e) { canvas.width = 0; if (!(e instanceof RenderingCancelledException)) console.warn(e); } finally { if (p.dtask === mine) p.dtask = null; }
     }
   }
   #dropDetail(only) { for (const p of only ? [only] : this.pages) { p.dtask?.cancel(); p.dtask = null; if (p.detail) { p.detail.remove(); p.detail.width = p.detail.height = 0; p.detail = null; } } }
@@ -506,14 +644,14 @@ export class Viewer extends Emitter {
       const o = this.model.objs.get(id);
       if (!o) continue;
       if (id.startsWith("pg:")) { structure = true; continue; }
-      if (o.p && (o.gone || o.k === "img")) boxed.add(o.p);
+      if (o.p) boxed.add(o.p);
       for (const p of this.pages) if (p.nodes?.has(id)) { p.nodes.get(id).remove(); p.nodes.delete(id); }
       if (o.gone || !o.p) continue;
       const p = this.pages.find(q => q.key === o.p);
       if (p?.el) this.#draw(p, o);
     }
     if (structure) { this.relist(); this.#visible(); }
-    for (const p of this.pages) if (p.el && (p.tpl || p.pp) && boxed.has(p.key)) this.#slots(p);
+    for (const p of this.pages) if (p.el) { lit(p); if ((p.tpl || p.pp) && boxed.has(p.key)) this.#slots(p); }
     this.emit("ink", ids);
   }
   #draw(p, o) {
@@ -606,7 +744,9 @@ export class Viewer extends Emitter {
     const f = this.hits.get(p.key), out = [];
     f?.quads.forEach((qs, i) => { for (const q of qs) out.push(s("polygon", { points: quadPoints(q), class: i === f.now ? "now" : "" })); });
     p.L.find.g.replaceChildren(...out, ...(this.picked?.page === p ? this.picked.quads.map(q => s("polygon", { points: quadPoints(q), class: "sel" })) : []));
+    lit(p);
   }
   pick(page, quads) { const old = this.picked?.page; this.picked = quads?.length ? { page, quads } : null; for (const p of new Set([old, page])) if (p?.el) this.#drawHits(p); }
 }
+const lit = p => { for (const { el, g } of Object.values(p.L)) el.classList.toggle("lit", !!g.firstChild); }; // an empty layer as large as the page only costs memory
 const quadPoints = q => `${q[0]},${q[1]} ${q[2]},${q[3]} ${q[4]},${q[5]} ${q[6]},${q[7]}`;

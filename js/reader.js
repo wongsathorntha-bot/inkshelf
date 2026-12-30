@@ -13,12 +13,14 @@ import { Pen, PENS, MARKERS } from "./pen.js";
 import { posAfter } from "./model.js";
 import { papers } from "./notebook.js";
 import { shrinker } from "./shrink.js";
-import { BOXES, paper, frameOf, fitIn, svgD, drawOn, boxHeight, boxPoint, NOTE_FONT, LINE, BASE } from "./objects.js";
+import { PAPERS, BOXES, paper, frameOf, fitIn, svgD, drawOn, bounds, boxHeight, boxPoint, NOTE_FONT, LINE, BASE } from "./objects.js";
 import { parseQuery, matches } from "./text.js";
 import { readText, makeCover, needsOcr } from "./search.js";
+import { Contents } from "./contents.js";
 import { uid } from "./util.js";
 
-const TOOLS = [["read", "read", "Read and select text (V)"], ["pen", "pen", "Pen (P)"], ["hl", "marker", "Highlighter (H)"], ["erase", "eraser", "Eraser (E)"], ["lasso", "lasso", "Select drawings (L)"], ["shape", "shape", "Shapes (S)"], ["text", "text", "Text box (T)"]];
+const latin = ({ key: k, code = "" }) => (k.length > 1 || k <= "~" ? k : { Equal: "=", Minus: "-" }[code] || code.replace(/^(Key|Digit)/, "")).toLowerCase(); // with a Thai keyboard the key F says ด
+const TOOLS = [["read", "read", "Read and select text (V)"], ["pen", "pen", "Pen (P)"], ["hl", "marker", "Highlight text (H)"], ["free", "freehl", "Highlight freely, anywhere on the page (F)"], ["erase", "eraser", "Eraser (E)"], ["lasso", "lasso", "Select drawings (L)"], ["shape", "shape", "Shapes (S)"], ["text", "text", "Text box (T)"]];
 
 export class Reader {
   ready = false;   // the PDF is open and shown
@@ -30,6 +32,7 @@ export class Reader {
     Object.assign(this, { tabs, doc });
     this.stop = new AbortController();
     lib.held.add(doc.id);
+    this.contents = new Contents(this);
     this.host = host.appendChild(h(".rhost.on"));
     this.#frame();
   }
@@ -51,7 +54,7 @@ export class Reader {
       if (this.closed) return;
       this.wait.querySelector("p").textContent = "Opening";
       const model = await lib.model(doc), lost = () => lib.save(doc, { has: false });
-      this.pdf = await openPdf(files.open(doc.base), { onlost: () => { lost(); this.#say("The copy of this PDF on this device was removed by the system.", { action: "Download again", ms: 60000, run: () => this.#reload() }); }, askPassword: wrong => askText("This PDF is locked", { type: "password", label: wrong ? "That password was not right. Try again." : "Password", yes: "Open" }) }).catch(e => { if (e.name === "MissingFile" && doc.driveId) lost(); throw e; });
+      this.pdf = await openPdf(files.open(doc.base), { onlost: () => { lost(); this.say("The copy of this PDF on this device was removed by the system.", { action: "Download again", ms: 60000, run: () => this.#reload() }); }, askPassword: wrong => askText("This PDF is locked", { type: "password", label: wrong ? "That password was not right. Try again." : "Password", yes: "Open" }) }).catch(e => { if (e.name === "MissingFile" && doc.driveId) lost(); throw e; });
       if (this.closed) return this.pdf.close();
       this.model = model;
       this.key = doc.base.key; // which file this is: a newer version has another one
@@ -91,7 +94,7 @@ export class Reader {
     wait.append(later);
     const r = await shrinker.one(doc, { signal: stop.signal, onProgress: x => { bar.style.width = `${x * 100}%`; } }).catch(e => { console.warn("smaller", e); return null; });
     later.remove();
-    if (r?.after && !this.closed) { this.#say(`Smaller now: ${fmtBytes(r.before)} before, ${fmtBytes(r.after)} now.`, { ms: 7000 }); sync.kick(); }
+    if (r?.after && !this.closed) { this.say(`Smaller now: ${fmtBytes(r.before)} before, ${fmtBytes(r.after)} now.`, { ms: 7000 }); sync.kick(); }
   }
   // After the first page is on screen: read the text, make a cover, offer OCR for scans
   async #prepare() {
@@ -108,8 +111,9 @@ export class Reader {
     this.scans = scans;
     if (t.scan !== false && scans.length > pdf.count * 0.5 && !doc.ocrAsked) {
       doc.ocrAsked = true;
-      this.scanNote = this.#say("This PDF is a scan, so its text cannot be searched yet.", { action: "Recognize text", run: () => this.ocr(), ms: 9000 });
+      this.scanNote = this.say("This PDF is a scan, so its text cannot be searched yet.", { action: "Recognize text", run: () => this.ocr(), ms: 9000 });
     }
+    await this.contents.auto();
   }
 
   // ---------- resting, waking up, ending ----------
@@ -229,13 +233,13 @@ export class Reader {
     this.offs = [
       pen.on("opts", () => this.#bars()), pen.on("select", () => this.#popup()), pen.on("text", () => this.#popup()), pen.on("moved", () => this.#placePop()),
       pen.on("object", x => this.#objectMenu(x)), pen.on("link", l => this.#follow(l)), pen.on("tap", () => { if (isTouch && innerWidth < 1100) this.root.classList.toggle("bare"); }),
-      pen.on("box", b => this.#boxMenu(b)), view.on("slot", b => this.#boxMenu(b)),
+      pen.on("box", b => this.#boxMenu(b)), view.on("slot", b => this.#boxMenu(b)), view.on("note", n => pen.editNote(n.page, n.i)),
       pen.on("add", () => this.#addLast()), view.on("pulled", () => this.#addLast()), ...["pull", "scroll", "layout", "zoom"].map(k => view.on(k, () => this.#placeAdder())),
-      view.on("page", () => { this.#pageNo(); this.savePos(); }), view.on("pages", () => { this.#pageNo(); this.#panelSoon(); }), view.on("scroll", () => this.#placePop()), view.on("zoom", () => this.#placePop()), view.on("ink", () => { this.#undoState(); this.#panelSoon(); if (pen.boxed && pen.boxed.fit !== this.popFit) this.#popup(); }),
+      view.on("page", () => { this.#pageNo(); this.savePos(); }), view.on("scroll", () => { if (this.tab === "outline" && !this.side.hidden) this.contents.here(); }), view.on("pages", () => { this.#pageNo(); this.#panelSoon(); }), view.on("scroll", () => this.#placePop()), view.on("zoom", () => this.#placePop()), view.on("ink", ids => { this.#undoState(); if (this.tab !== "outline") this.#panelSoon(); else if (ids.includes("toc") && !this.side.hidden) this.contents.refresh(); if (pen.boxed && pen.boxed.fit !== this.popFit) this.#popup(); }),
       model.on("change", ({ local }) => { if (local) doc.touched = Date.now(); this.#undoState(); }),
       sync.on("status", () => this.#status()), sync.on("progress", id => id === doc.id && this.#status()), lib.on("change", id => { if (id !== doc.id) return; this.#status(); const name = cleanName(doc.name); if (this.title.textContent !== name) this.title.textContent = name; }),
       lib.on("picture", id => view.pictureArrived(id)), lib.on("text", id => { if (id === doc.id) { this.text = null; view.textChanged(); for (const p of view.pages) if (p.el) view.geo(p).then(g => { p.g = g; }, () => {}); } }),
-      sync.on("replaced", d => { if (d === doc) this.#say("This PDF was changed in Google Drive by another program.", { action: "Load it", ms: 60000, run: () => this.#reload() }); }),
+      sync.on("replaced", d => { if (d === doc) this.say("This PDF was changed in Google Drive by another program.", { action: "Load it", ms: 60000, run: () => this.#reload() }); }),
     ];
     this.keys = e => this.#key(e);
     this.keyup = e => { if (e.key === " ") { pen.space = false; view.host.classList.remove("hand"); } };
@@ -274,11 +278,11 @@ export class Reader {
     this.added = Date.now();
     const n = this.view.pages.length;
     const last = this.view.pages[n - 1];
-    const key = this.addPage(last.tpl || last.pp || settings.paper, n - 1, false);
+    const used = settings.paper, key = this.addPage(last.tpl || last.pp || (PAPERS[used] || BOXES[used] ? used : "blank"), n - 1, false);
     this.addedNote?.close();
-    this.addedNote = this.#say(`Page ${n + 1} added`, { action: "Undo", run: () => this.model.remove(`pg:${key}`) });
+    this.addedNote = this.say(`Page ${n + 1} added`, { action: "Undo", run: () => this.model.remove(`pg:${key}`) });
   }
-  #say(text, opt) { const t = toast(text, opt); this.#notes.add(t); return t; }
+  say(text, opt) { const t = toast(text, opt); this.#notes.add(t); return t; }
   savePos = debounce(() => { if (!this.closed && this.view) lib.save(this.doc, { last: this.view.current }); }, 1500);
   #reload() { this.tabs.reload(this.doc.id); }
 
@@ -324,20 +328,17 @@ export class Reader {
         btn("image", "Insert a picture", () => this.#picture()), h("i.sep"), (this.undoBtn = btn("undo", "Undo (Ctrl+Z)", () => this.#undo(false))), (this.redoBtn = btn("redo", "Redo (Ctrl+Y)", () => this.#undo(true))));
     }
     for (const b of this.toolRow.querySelectorAll("[data-tool]")) { const on = b.dataset.tool === tool; b.classList.toggle("on", on); b.setAttribute("aria-pressed", on); }
-    const ink = this.toolRow.querySelector('[data-tool="pen"]'), mk = this.toolRow.querySelector('[data-tool="hl"]');
-    ink.style.setProperty("--tip", o.pen.c);
-    mk.style.setProperty("--tip", o.hl.mode === "ul" || o.hl.mode === "st" ? o.hl.line : o.hl.c);
+    for (const [t, c] of [["pen", o.pen.c], ["hl", o.hl.mode === "text" ? o.hl.c : o.hl.line], ["free", o.free.c]]) this.toolRow.querySelector(`[data-tool="${t}"]`).style.setProperty("--tip", c);
     this.#undoState();
 
     const seg = (list, now, pick) => h(".seg", { role: "group" }, list.map(([v, ic, label]) => h(`button${v === now ? ".on" : ""}`, { type: "button", title: label, "aria-label": label, "aria-pressed": v === now, onpointerdown: e => e.preventDefault(), onclick: () => pick(v) }, icon(ic, 20), h("span", label))));
     const dots = (list, now, pick, c) => h(".dots", list.map(([w, label]) => h(`button${Math.abs(w - now) < 0.05 ? ".on" : ""}`, { type: "button", title: label, "aria-label": label, onclick: () => pick(w) }, h("i", { style: { width: `${clamp(w * 3.2, 4, 20)}px`, height: `${clamp(w * 3.2, 4, 20)}px`, background: c } }))));
+    const bars = (list, now, pick, c) => h(".dots.bars", list.map(([w, label]) => h(`button${w === now ? ".on" : ""}`, { type: "button", title: label, "aria-label": label, onclick: () => pick(w) }, h("i", { style: { height: `${clamp(w * 0.62, 5, 20)}px`, background: c } }))));
     const colours = (base, now, pick) => h(".swatches", [...new Set([...base, ...o.colors])].map(c => h(`button${c === now ? ".on" : ""}`, { type: "button", title: c, "aria-label": `Colour ${c}`, style: { "--c": c }, onpointerdown: e => e.preventDefault(), onclick: () => pick(c), oncontextmenu: e => { e.preventDefault(); if (o.colors.includes(c)) pen.set("colors", o.colors.filter(x => x !== c)); } })), this.#mixer(c => { if (!o.colors.includes(c) && !base.includes(c)) pen.set("colors", [...o.colors, c].slice(-4)); pick(c); }));
     let row = [];
     if (tool === "pen") row = [seg([["ball", "ball", "Ballpoint"], ["fountain", "fountain", "Fountain"]], o.pen.s, s => pen.set("pen", { s })), dots([[0.8, "Fine"], [1.4, "Medium"], [2.4, "Bold"], [4, "Extra bold"]], o.pen.w, w => pen.set("pen", { w }), o.pen.c), colours(PENS, o.pen.c, c => pen.set("pen", { c }))];
-    if (tool === "hl") {
-      const line = o.hl.mode === "ul" || o.hl.mode === "st";
-      row = [seg([["text", "marker", "On text"], ["free", "free", "Freehand"], ["ul", "underline", "Underline"], ["st", "strike", "Strike"]], o.hl.mode, mode => pen.set("hl", { mode })), !line && dots([[8, "Narrow"], [12, "Medium"], [20, "Wide"]].map(([w, l]) => [w, l]), o.hl.w, w => pen.set("hl", { w }), o.hl.c), line ? colours(PENS, o.hl.line, c => pen.set("hl", { line: c })) : colours(MARKERS, o.hl.c, c => pen.set("hl", { c }))];
-    }
+    if (tool === "hl") row = [seg([["text", "marker", "Highlight"], ["ul", "underline", "Underline"], ["st", "strike", "Strike"]], o.hl.mode, mode => pen.set("hl", { mode })), o.hl.mode === "text" ? colours(MARKERS, o.hl.c, c => pen.set("hl", { c })) : colours(PENS, o.hl.line, c => pen.set("hl", { line: c }))];
+    if (tool === "free") row = [seg([["hand", "free", "Freehand"], ["line", "line", "Straight"], ["box", "rect", "Box"]], o.free.s, s => pen.set("free", { s })), o.free.s !== "box" && bars([[8, "Narrow"], [12, "Medium"], [20, "Wide"], [32, "Extra wide"]], o.free.w, w => pen.set("free", { w }), o.free.c), colours(MARKERS, o.free.c, c => pen.set("free", { c }))];
     if (tool === "erase") row = [seg([["whole", "eraser", "Whole stroke"], ["part", "free", "Only where I rub"]], o.erase.part ? "part" : "whole", v => pen.set("erase", { part: v === "part" })), dots([[5, "Small"], [9, "Medium"], [18, "Large"]], o.erase.r, r => pen.set("erase", { r }), "currentColor"), this.#check("Highlighter only", o.erase.only, v => pen.set("erase", { only: v }))];
     if (tool === "shape") row = [seg([["rect", "rect", "Box"], ["oval", "oval", "Circle"], ["line", "line", "Line"], ["arrow", "arrow", "Arrow"]], o.shape.s, s => pen.set("shape", { s })), dots([[0.8, "Fine"], [1.6, "Medium"], [3, "Bold"]], o.shape.w, w => pen.set("shape", { w }), o.shape.c), colours(PENS, o.shape.c, c => pen.set("shape", { c })), (o.shape.s === "rect" || o.shape.s === "oval") && this.#check("Fill", o.shape.f, f => pen.set("shape", { f }))];
     if (tool === "text") row = [h(".step", btn("minus", "Smaller", () => pen.styleText({ fs: clamp(Math.round(o.text.fs) - 1, 6, 72) }), { onpointerdown: e => e.preventDefault() }), h("b", `${Math.round(o.text.fs)}`), btn("plus", "Larger", () => pen.styleText({ fs: clamp(Math.round(o.text.fs) + 1, 6, 72) }), { onpointerdown: e => e.preventDefault() })), colours(PENS, o.text.c, c => pen.styleText({ c })), this.#check("Sticky note", !!o.text.bg, v => pen.styleText({ bg: v ? "#FFF6B8" : "" })), pen.editor ? h("button.plain.small", { type: "button", onclick: () => pen.endText() }, "Done") : h("span.hint", "Tap the page to type")];
@@ -442,9 +443,8 @@ export class Reader {
   #objectMenu({ page, o }) {
     const { pen, pop } = this, act = (name, label, run) => btn(name, label, () => { this.#hidePop(); run(); });
     if (o.k === "text") { pen.setTool("lasso"); pen.select({ page, ids: [o.id] }); return; }
-    fill(pop, ...(o.m === "hl" ? MARKERS : PENS).map(c => h("button.dot", { type: "button", "aria-label": `Colour ${c}`, style: { "--c": c }, onclick: () => { this.#hidePop(); this.model.update(o.id, { c }); } })), h("i.sep"), o.t && act("copy", "Copy text", () => this.#copy(o.t)), act("trash", "Remove", () => this.model.remove(o.id)));
-    const q = o.q[0], z = o.q.at(-1);
-    this.popAt = () => this.view.boxOnSheet(page, [Math.min(q[0], z[0]), Math.min(q[1], z[1]), Math.max(q[4], z[4]), Math.max(q[5], z[5])]);
+    fill(pop, ...(o.m === "hl" || (o.k === "hl" && o.w > 3) ? MARKERS : PENS).map(c => h("button.dot", { type: "button", "aria-label": `Colour ${c}`, style: { "--c": c }, onclick: () => { this.#hidePop(); this.model.update(o.id, { c }); } })), h("i.sep"), o.t && act("copy", "Copy text", () => this.#copy(o.t)), act("trash", "Remove", () => this.model.remove(o.id)));
+    this.popAt = () => this.view.boxOnSheet(page, bounds(o));
     pop.hidden = false;
     this.#placePop();
     const away = e => { if (pop.contains(e.target)) return; this.#hidePop(); };
@@ -455,18 +455,14 @@ export class Reader {
 
   async #follow(l) {
     if (l.url) { if (/^(https?|mailto):/i.test(l.url)) window.open(l.url, "_blank", "noopener"); return; }
-    if (l.dest) return this.#dest(l.dest);
+    if (l.dest) return this.dest(l.dest);
     const i = this.view.current;
     if (l.action === "NextPage") this.view.goTo(i + 1); else if (l.action === "PrevPage") this.view.goTo(i - 1); else if (l.action === "FirstPage") this.view.goTo(0); else if (l.action === "LastPage") this.view.goTo(1e9);
   }
-  async #dest(d) {
+  async dest(d) {
     try {
-      const dest = typeof d === "string" ? await this.pdf.pdf.getDestination(d) : d;
-      if (!dest) return;
-      const src = typeof dest[0] === "number" ? dest[0] : await this.pdf.pdf.getPageIndex(dest[0]), i = this.view.pages.findIndex(p => p.src === src);
-      if (i < 0) return;
-      const info = this.view.infos[src], top = dest[1]?.name === "XYZ" ? dest[3] : dest[1]?.name === "FitH" ? dest[2] : null;
-      this.view.goTo(i, { y: top !== null && top !== undefined ? clamp((info.view[3] - top) * info.unit, 0, info.h) : 0, smooth: true });
+      const at = await this.pdf.place(d), i = at ? this.view.pages.findIndex(p => p.src === at.src) : -1;
+      if (i >= 0) this.view.goTo(i, { y: at.y, smooth: true });
     } catch (e) { console.warn("link", e); }
   }
 
@@ -488,11 +484,11 @@ export class Reader {
     if (write && this.pen.opts.tool === "read") this.pen.setTool("pen");
     return key;
   }
-  #repaper(at, tpl) { // pictures move to the new boxes; without a box they stay where they are
-    const p = this.view.pages[at], id = `pg:${p.key}`, now = this.view.boxes({ ...p, tpl });
+  #repaper(at, tpl) { // pictures move to the new boxes; without a box they stay where they are, and so does text that was beside a picture
+    const p = this.view.pages[at], id = `pg:${p.key}`, now = this.view.boxes({ ...p, tpl }), beside = this.view.notes({ ...p, tpl });
     this.pen.select(null);
-    this.model.apply([{ id, to: { ...this.model.get(id), tpl } }, ...this.model.onPage(p.key).filter(o => o.bx !== undefined).map(o => {
-      const { bx, ...free } = o, b = now[bx];
+    this.model.apply([{ id, to: { ...this.model.get(id), tpl } }, ...this.model.onPage(p.key).filter(o => o.bx !== undefined || (o.tx !== undefined && !beside[o.tx])).map(o => {
+      const { bx, tx, ...free } = o, b = now[bx];
       if (!b) return { id: o.id, to: free };
       const f = frameOf(b.rect, o.r), fit = o.fit || "all";
       return { id: o.id, to: { ...o, ...f, fit, cr: fitIn(f.wd, f.ht, o.ar, fit) } };
@@ -510,7 +506,7 @@ export class Reader {
     if (pages.length < 2) return toast("A PDF needs at least one page.");
     const id = `pg:${p.key}`, before = this.model.get(id);
     if (p.src < 0) this.model.remove(id); else this.model.put(id, "pg", { p: p.key, del: 1 });
-    this.#say(`Page ${at + 1} removed`, { action: "Undo", run: () => this.model.apply([{ id, to: before }]) });
+    this.say(`Page ${at + 1} removed`, { action: "Undo", run: () => this.model.apply([{ id, to: before }]) });
   }
   mark(at = this.view.current) {
     const p = this.view.pages[at], id = `bm:${p.key}`;
@@ -531,13 +527,14 @@ export class Reader {
     const d = this.doc;
     menu(a, [
       ...this.#pageItems(this.view.current), "-",
+      { icon: "list", label: "Contents", hint: "Made from the headings when the PDF has none", run: () => this.panel("outline") },
       { icon: "ocr", label: "Recognize text (OCR)", hint: "Makes scans searchable, Thai and English", run: () => this.ocr() },
       { icon: "share", label: "Share or save a copy", run: () => this.export() },
       d.local ? { icon: "cloudup", label: "Upload to Google Drive", off: !auth.connected, run: () => sync.toDrive(d) } : { icon: "cloudup", label: "Update the PDF in Drive now", off: d.readOnly || !auth.connected, run: () => this.#publish() },
       { icon: "moon", label: "Dark pages", on: settings.night, run: async () => { await settings.set("night", !settings.night); this.root.classList.toggle("night", settings.night); } },
       isTouch && { icon: "finger", label: "Draw with finger", on: this.pen.fingerDraws, run: async () => { await settings.set("finger", this.pen.fingerDraws ? "off" : "on"); toast(settings.finger === "on" ? "Fingers draw. Use two fingers to scroll." : "Fingers scroll. The pencil draws."); } },
       { icon: settings.flow === "x" ? "sideways" : "updown", label: "Scroll", hint: settings.flow === "x" ? "Sideways, page by page" : "Up and down", items: [["y", "updown", "Up and down, without breaks"], ["x", "sideways", "Sideways, page by page"]].map(([v, ic, label]) => ({ icon: ic, label, on: settings.flow === v, run: () => { settings.set("flow", v); this.view.setFlow(v); } })) },
-      { icon: "fit", label: settings.flow === "x" ? "Fit the whole page" : "Fit page width", run: () => this.view.fit() },
+      { icon: "fit", label: settings.flow === "x" ? "Fit the whole page" : "Fit page width", run: () => this.view.fitSoft() },
     ]);
   }
 
@@ -545,6 +542,7 @@ export class Reader {
   #panelSoon = debounce(() => { if (!this.side.hidden && this.tab !== "pages") this.panel(this.tab); else if (!this.side.hidden) this.#thumbs(); }, 500);
   panel(tab) {
     if (!tab && !this.side.hidden) { this.side.hidden = true; this.panelBtn.classList.remove("on"); return; }
+    const keep = !this.side.hidden && tab === this.tab ? this.list?.scrollTop : 0; // the same list, drawn again
     this.tab = tab ||= this.tab || "pages";
     this.side.hidden = false;
     this.panelBtn.classList.add("on");
@@ -553,7 +551,7 @@ export class Reader {
     fill(this.side, h("nav.stabs", { role: "tablist" }, tabs.map(([k, l]) => h(`button${k === tab ? ".on" : ""}`, { type: "button", role: "tab", "aria-selected": k === tab, onclick: () => this.panel(k) }, l)), btn("close", "Close", () => this.panel())), this.list);
     const go = i => { this.view.goTo(i); if (innerWidth < 760) this.panel(); };
     if (tab === "pages") this.#thumbs();
-    if (tab === "outline") this.#outline(go);
+    if (tab === "outline") this.contents.show(this.list, keep);
     if (tab === "marks") {
       const items = this.view.pages.map((p, i) => [p, i]).filter(([p]) => this.model.get(`bm:${p.key}`));
       fill(this.list, ...items.map(([, i]) => h("button.row", { type: "button", onclick: () => go(i) }, icon("bookmark", 18), h("span", `Page ${i + 1}`))), !items.length && h("p.empty", "No bookmarks yet. Bookmark a page from the More menu to find it here."));
@@ -568,13 +566,6 @@ export class Reader {
     let out = `${cleanName(this.doc.name)}\n`, page = -1;
     for (const [o, i] of rows) { if (i !== page) { out += `\nPage ${i + 1}\n`; page = i; } out += `- ${o.t.replace(/\s*\n\s*/g, " ")}\n`; }
     return out;
-  }
-  async #outline(go) {
-    const { list } = this, items = await this.pdf.pdf.getOutline().catch(() => null);
-    if (!items?.length) return fill(list, h("p.empty", "This PDF has no table of contents."));
-    const add = (arr, depth) => arr.map(it => [h("button.row", { type: "button", style: { paddingInlineStart: `${14 + depth * 16}px`, fontWeight: depth ? 400 : 500 }, onclick: async () => { if (it.dest) await this.#dest(it.dest); else if (it.url && /^https?:/i.test(it.url)) window.open(it.url, "_blank", "noopener"); if (innerWidth < 760) this.panel(); } }, h("span", it.title)), depth < 4 && it.items?.length ? add(it.items, depth + 1) : null]);
-    fill(list, ...add(items, 0).flat(9).filter(Boolean));
-    void go;
   }
   #thumbs() {
     const { list, view } = this;
@@ -653,12 +644,12 @@ export class Reader {
   }
 
   // ---------- OCR ----------
-  async ocr() {
+  async ocr({ then } = {}) { // then: what this is needed for
     const t = await lib.text(this.doc), { pages } = this.view, here = pages[this.view.current].src, n = this.pdf.count;
     const scans = Array.from({ length: n }, (_, i) => i).filter(i => needsOcr(t?.p?.[i]) && !t?.o?.[i]);
     const choice = { which: scans.length ? "scans" : "page" };
     const radio = (name, list, now, set) => h("fieldset", h("legend", name), list.map(([v, label, hint, off]) => h("label.pick", h("input", { type: "radio", name, checked: v === now, disabled: off, onchange: () => set(v) }), h("span", label, hint && h("small", hint)))));
-    const go = async () => { const list = choice.which === "scans" ? scans : choice.which === "page" ? [here] : Array.from({ length: n }, (_, i) => i); if (list.length && list[0] >= 0) this.#recognize(list); };
+    const go = async () => { const list = choice.which === "scans" ? scans : choice.which === "page" ? [here] : Array.from({ length: n }, (_, i) => i); if (list.length && list[0] >= 0) this.#recognize(list, then); };
     dialog({
       title: "Recognize text",
       body: [
@@ -669,7 +660,7 @@ export class Reader {
       actions: [{ label: "Cancel" }, { label: "Recognize", kind: "primary", run: go }],
     });
   }
-  async #recognize(list) {
+  async #recognize(list, then) {
     this.scanNote?.close();
     const { recognize } = await import("./ocr.js"), stop = new AbortController(), bar = h("i"), text = h("span", `Reading page 1 of ${list.length}`);
     const box = h(".job", h("div", text, h(".bar", bar)), h("button.plain.small", { type: "button", onclick: () => stop.abort() }, "Stop"));
@@ -685,6 +676,7 @@ export class Reader {
       const t = await lib.text(this.doc), found = list.slice(0, n).filter(i => t?.p?.[i]?.trim()).length, more = found < n ? ` No text was found on ${n - found === 1 ? "1 page" : `${n - found} pages`}.` : "";
       say(!found && n ? (n === 1 ? "No text was found on this page." : `No text was found on these ${n} pages.`) : (stop.signal.aborted ? "Stopped. " : "") + (n === 1 && list.length === 1 ? "The text on this page is searchable now." : `${found} ${found === 1 ? "page is" : "pages are"} searchable now.${more}`));
       sync.kick();
+      if (found && !this.closed) setTimeout(() => then?.());
     } catch (e) { console.warn(e); if (!this.closed) say(`Text recognition stopped: ${e.message || e}`, { kind: "bad", ms: 8000 }); } finally { box.remove(); this.busy = false; }
   }
 
@@ -702,17 +694,17 @@ export class Reader {
   // ---------- keyboard ----------
   #key(e) {
     if (e.target.closest?.("input,textarea,select,dialog,.menu") || document.querySelector("dialog[open]")) return;
-    const mod = e.ctrlKey || e.metaKey, k = e.key.toLowerCase(), { pen, view } = this, sc = view.scroll;
+    const mod = e.ctrlKey || e.metaKey, k = latin(e), { pen, view } = this, sc = view.scroll;
     const did = () => { e.preventDefault(); e.stopPropagation(); };
     if (mod) {
       if (k === "z") { did(); this.#undo(e.shiftKey); } else if (k === "y") { did(); this.#undo(true); }
       else if (k === "f") { did(); this.find(); } else if (k === "s") { did(); this.doc.local ? this.export() : this.#publish(); }
-      else if (k === "=" || k === "+") { did(); view.zoomTo(view.S * 1.2); } else if (k === "-") { did(); view.zoomTo(view.S / 1.2); } else if (k === "0") { did(); view.fit(); }
+      else if (k === "=" || k === "+") { did(); view.zoomBy(1.2); } else if (k === "-") { did(); view.zoomBy(1 / 1.2); } else if (k === "0") { did(); view.fitSoft(); }
       else if (k === "c" && (pen.textSel || pen.sel)) { did(); if (pen.textSel) this.#copy(pen.textSel.geo.slice(pen.textSel.a, pen.textSel.b)); else { pen.copySel(); toast("Copied"); } }
       else if (k === "d" && pen.sel) { did(); pen.duplicate(); }
       return;
     }
-    const tool = { v: "read", p: "pen", h: "hl", e: "erase", l: "lasso", s: "shape", t: "text" }[k];
+    const tool = { v: "read", p: "pen", h: "hl", f: "free", e: "erase", l: "lasso", s: "shape", t: "text" }[k];
     if (tool && !e.altKey) { did(); pen.setTool(tool); }
     else if (e.key === "Escape") { did(); if (!this.finder.hidden) this.#endFind(); else if (pen.sel || pen.textSel) { pen.select(null); pen.clearText(); } else if (pen.opts.tool !== "read") pen.setTool("read"); }
     else if ((e.key === "Delete" || e.key === "Backspace") && pen.sel) { did(); pen.deleteSel(); }

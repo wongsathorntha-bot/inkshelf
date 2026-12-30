@@ -18,9 +18,10 @@
   color-scheme: light;
   --paper: #fff; --ink: #17233b; --pencil: #5b667a; --rule: #c9d3e6; --wash: #f1f4fa; --desk: #dadcd9;
   --margin: #d8454b; --swipe: #ffe552; --onswipe: #17233b; --act: #1f49c7; --onact: #fff; --bad: #b3262d; --shade: rgba(23, 35, 59, .16);
+  --tab: #b5dcf9; --tablow: #e3f1fc; --ontab: #17233b;
 }
-@media (prefers-color-scheme: dark) { :root:not([data-theme=light]) { color-scheme: dark; --paper: #1b1e24; --ink: #e9edf3; --pencil: #9da7b6; --rule: #343d4f; --wash: #262a32; --desk: #111317; --margin: #a8434a; --swipe: #f0d64a; --act: #8fabff; --onact: #10172a; --bad: #ff9096; --shade: rgba(0, 0, 0, .5); } }
-:root[data-theme=dark] { color-scheme: dark; --paper: #1b1e24; --ink: #e9edf3; --pencil: #9da7b6; --rule: #343d4f; --wash: #262a32; --desk: #111317; --margin: #a8434a; --swipe: #f0d64a; --act: #8fabff; --onact: #10172a; --bad: #ff9096; --shade: rgba(0, 0, 0, .5); }
+@media (prefers-color-scheme: dark) { :root:not([data-theme=light]) { color-scheme: dark; --paper: #1b1e24; --ink: #e9edf3; --pencil: #9da7b6; --rule: #343d4f; --wash: #262a32; --desk: #111317; --margin: #a8434a; --swipe: #f0d64a; --act: #8fabff; --onact: #10172a; --bad: #ff9096; --tab: #9accf2; --tablow: #22384c; --ontab: #10202f; --shade: rgba(0, 0, 0, .5); } }
+:root[data-theme=dark] { color-scheme: dark; --paper: #1b1e24; --ink: #e9edf3; --pencil: #9da7b6; --rule: #343d4f; --wash: #262a32; --desk: #111317; --margin: #a8434a; --swipe: #f0d64a; --act: #8fabff; --onact: #10172a; --bad: #ff9096; --tab: #9accf2; --tablow: #22384c; --ontab: #10202f; --shade: rgba(0, 0, 0, .5); }
 
 *, *::before, *::after { box-sizing: border-box; min-width: 0; }
 html, body { height: 100%; margin: 0; overflow: hidden; overscroll-behavior: none; }
@@ -48,7 +49,7 @@ hr { border: 0; border-top: 1px solid var(--rule); margin: 5px 0; }
 @media (hover: hover) { .ib:hover, .plain:hover, .mi:hover, .nav:hover, .drow:hover, .twist:hover, .row:hover, .hit:hover { background: var(--wash); } .fold:hover:not(.over) { --edge: var(--pencil); } .primary:hover { filter: brightness(1.1); } }
 
 /* The highlighter swipe: slightly uneven, like a real one */
-.nav.on::before, .tools .on::before, .places .on::before, .stabs .on::before, .tabbar .on span::before, .tab.on::before {
+.nav.on::before, .tools .on::before, .places .on::before, .stabs .on::before, .tabbar .on span::before {
   content: ""; position: absolute; z-index: -1; inset: 5px 5px; background: var(--swipe); border-radius: 3px 9px 4px 8px / 9px 4px 8px 3px; transform: skewX(-5deg) rotate(-.5deg);
 }
 mark { background: var(--swipe); color: var(--onswipe); border-radius: 2px 5px 2px 4px; padding: 0 2px; margin: 0 -2px; }
@@ -61,21 +62,20 @@ body.reading #reader { display: block; }
 .rhost.on { visibility: visible; }
 body.drop::after { content: "Drop PDFs or folders to add them"; position: fixed; inset: 14px; z-index: 60; display: grid; place-content: center; font-size: 24px; font-weight: 600; background: color-mix(in srgb, var(--paper) 88%, transparent); border: 3px dashed var(--act); border-radius: 12px; }
 
-/* ---------- the open PDFs: one row of names, separated by thin lines, the highlighter on the one in front ---------- */
+/* ---------- the open PDFs: one row of names on light blue, the one in front stronger ---------- */
 .strip { display: flex; align-items: center; height: 50px; }
 .tabslot { min-width: 0; }
 .tabs { position: relative; display: flex; overflow-x: auto; scrollbar-width: none; overscroll-behavior-x: contain; }
 .tabs::-webkit-scrollbar { display: none; }
 .tab { position: relative; z-index: 0; flex: 0 1 auto; min-width: 128px; max-width: 290px; height: 50px; display: flex; align-items: center; }
 .tab:only-child { max-width: 440px; }
-.tab + .tab::after { content: ""; position: absolute; left: 0; top: 16px; bottom: 16px; width: 1px; background: var(--rule); }
-.tab.on::after, .tab.on + .tab::after { display: none; }
-.tab.on::before { inset: 7px 3px; }
+.tab::before { content: ""; position: absolute; z-index: -1; inset: 7px 3px; background: var(--tablow); border-radius: 3px 9px 4px 8px / 9px 4px 8px 3px; transform: skewX(-5deg) rotate(-.5deg); }
+.tab.on::before { background: var(--tab); }
 .tname { flex: 1; align-self: stretch; padding-inline: 14px 2px; font-size: 14px; font-weight: 500; line-height: 50px; color: var(--pencil); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.tab.on .tname { color: var(--onswipe); }
+.tab.on .tname { color: var(--ontab); }
 .tab .ib { width: 32px; height: 36px; margin-inline-end: 4px; color: var(--pencil); border-radius: 6px; }
 .tab .ib .ic { width: 17px; height: 17px; }
-.tab.on .ib { color: var(--onswipe); }
+.tab.on .ib { color: var(--ontab); }
 .tab :focus-visible { outline-offset: -4px; }
 @media (hover: hover) { .tab:not(.on):hover .tname { color: var(--ink); } .tab .ib:hover { background: color-mix(in srgb, currentColor 14%, transparent); } }
 .strip .every { display: none; }
@@ -289,7 +289,7 @@ body.drop::after { content: "Drop PDFs or folders to add them"; position: fixed;
 .tools, .opts { display: flex; align-items: center; flex: none; }
 .tools .ib { z-index: 0; width: 46px; height: 48px; }
 .tools .on { color: var(--onswipe); }
-.tools [data-tool=pen]::after, .tools [data-tool=hl]::after { content: ""; position: absolute; bottom: 5px; left: 50%; width: 18px; height: 3.5px; margin-left: -9px; border-radius: 2px; background: var(--tip); box-shadow: 0 0 0 .5px var(--shade); }
+.tools [data-tool=pen]::after, .tools [data-tool=hl]::after, .tools [data-tool=free]::after { content: ""; position: absolute; bottom: 5px; left: 50%; width: 18px; height: 3.5px; margin-left: -9px; border-radius: 2px; background: var(--tip); box-shadow: 0 0 0 .5px var(--shade); }
 .opts { gap: 12px; margin-inline-start: 10px; padding-inline: 14px 6px; border-inline-start: 1.5px solid var(--margin); min-height: 38px; }
 .dock.shut .opts, .dock.quiet .opts { display: none; }
 .seg { display: flex; border: 1.5px solid var(--rule); border-radius: 7px; overflow: hidden; }
@@ -299,6 +299,7 @@ body.drop::after { content: "Drop PDFs or folders to add them"; position: fixed;
 .dots { display: flex; }
 .dots button { width: 34px; height: 38px; display: grid; place-content: center; border-radius: 6px; }
 .dots i { display: block; border-radius: 50%; box-shadow: 0 0 0 .5px var(--shade); }
+.bars i { width: 21px; border-radius: 2px; }
 .dots .on { background: var(--wash); box-shadow: inset 0 0 0 1.5px var(--pencil); }
 .swatches { display: flex; align-items: center; gap: 2px; }
 .swatches button, .dot { width: 34px; height: 38px; display: grid; place-content: center; }
@@ -321,9 +322,10 @@ body.drop::after { content: "Drop PDFs or folders to add them"; position: fixed;
 .mat { position: relative; grid-column: 2; background: var(--desk); overflow: hidden; }
 .viewer { position: absolute; inset: 0; overflow: hidden; isolation: isolate; cursor: var(--cur, auto); -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
 .viewer.hand { cursor: grab; }
-.scroll { position: absolute; inset: 0; overflow: auto scroll; overscroll-behavior: none; touch-action: none; outline: 0; }
+.scroll { position: absolute; inset: 0; overflow: auto scroll; overscroll-behavior: none; overflow-anchor: none; touch-action: none; outline: 0; }
 .viewer.reading .scroll { touch-action: pan-x pan-y; }
 .sheet { position: relative; transform-origin: 0 0; }
+.corner { position: absolute; left: 0; top: 0; width: 1px; height: 1px; visibility: hidden; }
 .live { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
 .across .scroll { overflow: scroll; scrollbar-width: none; }
 .across .scroll::-webkit-scrollbar { display: none; }
@@ -353,10 +355,15 @@ body.drop::after { content: "Drop PDFs or folders to add them"; position: fixed;
 .adder.armed circle { stroke: transparent; }
 @media (hover: hover) { .adder:hover { color: var(--ink); } .adder.armed:hover { color: var(--onact); } }
 .page { position: absolute; background: #fff; isolation: isolate; box-shadow: 0 1px 4px rgba(23, 35, 59, .28); overflow: hidden; }
+/* While zooming: only the pages. What has a fixed size of its own comes back when they rest. */
+.zooming .grab, .zooming .grip { visibility: hidden; }
+.zooming ~ .pop, .zooming .adder { opacity: 0; pointer-events: none; }
+.across.zooming .page:not(.held) { visibility: hidden; }
 .page .pdf { position: absolute; inset: 0; width: 100%; height: 100%; }
 .page .detail { position: absolute; }
 .page.broken::after { content: "This page could not be drawn"; position: absolute; inset: 0; display: grid; place-content: center; color: #5b667a; }
-.lay { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; overflow: hidden; }
+.lay { display: none; position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; overflow: hidden; }
+.lay.lit { display: block; }
 .lay.hl, .lay.find { mix-blend-mode: multiply; }
 .lay text { white-space: pre; }
 .lay .ghost { visibility: hidden; }
@@ -404,6 +411,20 @@ body.drop::after { content: "Drop PDFs or folders to add them"; position: fixed;
 .quote { display: grid; gap: 3px; border-radius: 0; border-inline-start: 5px solid var(--c); margin-bottom: 8px; }
 .quote span { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 6; overflow: hidden; white-space: pre-line; }
 .copyall { margin: 2px 2px 12px; }
+.tochead { display: flex; align-items: center; justify-content: space-between; margin: -4px 0 2px; padding-inline-start: 10px; }
+.tochead .ib, .tocrow .ib { width: 34px; height: 38px; color: var(--pencil); }
+.tocrow { position: relative; display: flex; align-items: flex-start; border-radius: 6px; }
+.tocrow .row { flex: 1; align-items: baseline; padding: 8px 6px 8px calc(10px + var(--d) * 15px); }
+.tocrow .row span { flex: 1; }
+.tocrow .row small { flex: none; font-variant-numeric: tabular-nums; }
+.tocrow[data-d="0"] .row { font-weight: 500; }
+.tocrow[data-d="0"] .row small { font-weight: 400; }
+.tocrow.on .row { color: var(--act); }
+.tocrow.on::before { content: ""; position: absolute; left: 0; top: 9px; bottom: 9px; width: 3px; border-radius: 2px; background: var(--act); }
+@media (hover: hover) { .tocrow .ib { opacity: 0; } .tocrow:hover .ib, .tocrow .ib:focus-visible { opacity: 1; } }
+.tocnone { display: grid; justify-items: start; gap: 12px; padding: 14px 8px; font-size: 14px; }
+.tocnone .bar { width: 100%; }
+.tocnone .check { align-items: flex-start; white-space: normal; line-height: 1.4; }
 
 /* ---------- menus, dialogs, messages ---------- */
 .veil { position: fixed; inset: 0; z-index: 39; }
@@ -454,7 +475,7 @@ legend { padding: 0; margin-bottom: 2px; font-weight: 600; font-size: 14px; }
   .several .rbar .tabslot { margin-top: -3px; }
   .several .rbar .strip, .several .rbar .tab { height: 44px; }
   .several .rbar .tname { line-height: 44px; }
-  .several .rbar .tab.on::before { inset: 4px 3px; }
+  .several .rbar .tab::before { inset: 4px 3px; }
   .several .rtitle { display: block; max-width: 60vw; }
 }
 
@@ -467,7 +488,7 @@ legend { padding: 0; margin-bottom: 2px; font-weight: 600; font-size: 14px; }
   .strip, .tab { height: 42px; }
   .tname { line-height: 42px; }
   .tab { min-width: 112px; max-width: 210px; }
-  .tab.on::before { inset: 5px 3px; }
+  .tab::before { inset: 5px 3px; }
   .many .rbar { display: block; height: auto; }
   .many .rtop { display: flex; align-items: center; gap: 2px; height: 48px; }
   .many .rbar .tabslot { margin-top: -3px; }
@@ -515,7 +536,7 @@ legend { padding: 0; margin-bottom: 2px; font-weight: 600; font-size: 14px; }
   .desk { grid-row: 3; }
   .dock { grid-row: 4; flex-direction: column-reverse; align-items: stretch; overflow: visible; padding: 0 0 env(safe-area-inset-bottom); border-bottom: 0; }
   .tools { justify-content: space-between; padding: 0 4px; overflow-x: auto; scrollbar-width: none; }
-  .tools .ib { width: 38px; flex: 1 0 34px; }
+  .tools .ib { width: 38px; flex: 1 0 32px; }
   .tools .sep { display: none; }
   .opts { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; margin: 0; padding: 4px 12px; min-height: 48px; border: 0; border-bottom: 1px solid var(--rule); }
   .opts > * { flex: none; }

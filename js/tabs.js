@@ -29,6 +29,9 @@ export class Tabs {
     this.row.addEventListener("wheel", e => { if (!e.deltaX && e.deltaY && !e.ctrlKey) { e.preventDefault(); this.row.scrollLeft += e.deltaY; } }, { passive: false });
     this.row.addEventListener("scroll", () => this.#fits(), { passive: true });
     new ResizeObserver(() => { this.#fits(); this.#sight(); }).observe(this.row);
+    // Zooming beside the page, on the toolbar for example, would make the browser enlarge the whole app
+    for (const t of ["gesturestart", "gesturechange"]) host.addEventListener(t, e => e.preventDefault(), { passive: false });
+    host.addEventListener("wheel", e => { if (e.ctrlKey) e.preventDefault(); }, { passive: false });
     sync.waits = id => !!this.front && id !== this.front && this.list.includes(id); // while the library is shown nobody writes on them
     lib.on("change", id => this.#changed(id));
     addEventListener("keydown", e => { // in a browser window these keys belong to the browser, in the installed app they arrive here

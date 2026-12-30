@@ -2,14 +2,15 @@
 import { Emitter, h, uid, clamp, isTouch } from "./util.js";
 import { db, settings } from "./db.js";
 import { packed } from "./files.js";
-import { bounds, union, hit, inLasso, moved, eraseAt, simplify, recognize, straight, textHeight, frameOf, fitIn, fillMode, NOTE_FONT, LINE } from "./objects.js";
+import { bounds, union, hit, inLasso, moved, eraseAt, simplify, recognize, straight, textHeight, frameOf, boxPoint, fitIn, fillMode, NOTE_FONT, LINE } from "./objects.js";
 
 export const PENS = ["#17233B", "#1F49C7", "#D8343B", "#17803D", "#7A3FC4"];
 export const MARKERS = ["#FFE552", "#A8F0A0", "#A5DCFF", "#FFB8D9", "#FFCF8F"];
 const DEFAULT = {
   tool: "read",
   pen: { s: "ball", c: PENS[0], w: 1.4 },
-  hl: { mode: "text", c: MARKERS[0], w: 12, line: PENS[2] }, // mode: text | free | ul | st
+  hl: { mode: "text", c: MARKERS[0], line: PENS[2] }, // along the text. mode: text | ul | st
+  free: { s: "hand", c: MARKERS[0], w: 12 }, // anywhere. s: hand | line | box
   erase: { part: false, r: 9, only: false },
   shape: { s: "rect", c: PENS[2], w: 1.6, f: false },
   text: { c: PENS[0], fs: 13, bg: "" },
@@ -43,6 +44,7 @@ export class Pen extends Emitter {
   }
   async load() {
     const saved = await db.get("kv", "pen");
+    if (saved?.hl?.mode === "free") { saved.free ??= { c: saved.hl.c, w: saved.hl.w }; saved.hl.mode = "text"; } // it was a mode of the other highlighter once
     if (saved) { for (const k in DEFAULT) if (saved[k] !== undefined) this.opts[k] = typeof DEFAULT[k] === "object" && !Array.isArray(DEFAULT[k]) ? { ...DEFAULT[k], ...saved[k] } : saved[k]; this.penSeen = !!saved.penSeen; }
     this.opts.tool = "read";
     this.#mode();
@@ -75,14 +77,15 @@ export class Pen extends Emitter {
     if (type === "pen") {
       this.#penAt = now;
       if (!this.penSeen) { this.penSeen = true; this.save(); this.emit("opts"); }
-      if (this.view.pinching) this.view.pinchEnd(); // the palm landed first and looked like two fingers
+      this.#endTwo(false); // the palm landed first and looked like two fingers
+      this.view.land();
     }
     if (type === "touch" && (this.#pinched || (this.penSeen && (this.act?.pen || now - this.#penAt < 450)))) { this.#palm.add(e.pointerId); return; } // the hand resting while writing
     if (this.act) { if (!(type === "pen" && !this.act.pen)) return; this.#abort(); } // the pencil always wins over a finger
     if (this.editor) { this.endText(); e.preventDefault(); return; }
     let act = null;
     const slot = e.target.closest?.(".slotbtn");
-    const page = slot && this.view.at(e.clientX, e.clientY).page, fill = slot && (() => this.#openBox(page, +slot.dataset.i));
+    const page = slot && this.view.at(e.clientX, e.clientY).page, fill = slot && (() => (slot.dataset.note ? this.editNote(page, +slot.dataset.note) : this.#openBox(page, +slot.dataset.i)));
     if (slot && (this.opts.tool === "read" || this.opts.tool === "text" || (type === "touch" && !this.fingerDraws))) { if (e.button === 0) act = this.#pan(e, null, fill); }
     else if (e.target.closest?.(".adder")) { if (e.button === 0) act = this.#pan(e, null, () => this.emit("add")); } // a tap adds a page, a drag still moves the pages
     else if (e.button === 1 || (this.space && e.button === 0)) act = this.#pan(e);
@@ -93,11 +96,11 @@ export class Pen extends Emitter {
       if (had && tool !== "lasso") { this.select(null); this.clearText(); }
       if (tool === "read") act = this.#read(e, had);
       else if (type === "touch" && !this.fingerDraws) act = this.#pan(e, had);
-      else act = { pen: this.#ink, hl: this.#marker, erase: this.#erase, lasso: this.#lasso, shape: this.#shape, text: this.#pan }[tool].call(this, e);
-      if (slot && (tool === "pen" || tool === "hl" || tool === "shape")) this.#orTap(act, e, fill);
+      else act = { pen: this.#ink, hl: this.#marker, free: this.#freely, erase: this.#erase, lasso: this.#lasso, shape: this.#shape, text: this.#pan }[tool].call(this, e);
+      if (slot && ["pen", "hl", "free", "shape"].includes(tool)) this.#orTap(act, e, fill);
     }
     if (!act) return;
-    Object.assign(act, { id: e.pointerId, pen: type === "pen" });
+    Object.assign(act, { id: e.pointerId, pen: type === "pen", finger: type === "touch" });
     this.act = act;
     if (!act.native) { try { this.el.setPointerCapture(e.pointerId); } catch {} e.preventDefault(); }
   }
@@ -130,8 +133,17 @@ export class Pen extends Emitter {
   }
   #abort() { const a = this.act; this.act = null; a?.cancel?.(); this.view.clearLive(); }
 
+  // A picture under the fingers may be exchanged for a sharper one, and its page may leave. The browser goes on telling that old
+  // picture alone what the fingers do, so it passes this on. Otherwise zooming would stop halfway and stay stuck.
+  #follow(q) { for (const t of LATER) q.addEventListener(t, this.#lost, { passive: false }); }
+  #lost = e => {
+    const q = e.currentTarget, trackpad = e.type.startsWith("gesture");
+    if (!q.isConnected) trackpad ? this.#gesture(e) : this.#touch(e);
+    if (trackpad ? e.type === "gestureend" : e.type !== "touchmove" && !e.targetTouches?.length) for (const t of LATER) q.removeEventListener(t, this.#lost);
+  };
   // Two fingers: zoom and move, in every tool
   #touch(e) {
+    if (e.type === "touchstart") this.#follow(e.target);
     if (e.type === "touchstart") this.hush = false;
     else if (e.type === "touchend" && this.hush && e.cancelable) e.preventDefault(); // the tap opened a menu: no click may follow, it would close it again
     const t = [...e.touches].filter(x => x.touchType !== "stylus");
@@ -142,17 +154,38 @@ export class Pen extends Emitter {
     const palm = this.penSeen && performance.now() - this.#penAt < 450; // a resting hand can look like two fingers
     if (t.length === 1 && !this.act) this.#nativePull(e, t[0]);
     else if (this.pulling) this.#nativePull(e, null);
-    if (t.length >= 2 && !this.act?.pen && (this.view.pinching || !palm)) {
+    if (t.length >= 2 && !this.act?.pen && (this.two?.how || !palm)) {
       if (e.cancelable) e.preventDefault();
-      const r = this.view.scroll.getBoundingClientRect(), [a, b] = t, x = (a.clientX + b.clientX) / 2 - r.left, y = (a.clientY + b.clientY) / 2 - r.top, d = Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
-      if (!this.two) { this.#abort(); this.#pinched = true; this.two = { x, y, d }; }
-      if (this.view.pinching) this.view.pinchMove(x, y, d / this.d0);
-      else if (Math.abs(d - this.two.d) > 9 || Math.hypot(x - this.two.x, y - this.two.y) > 6) { this.d0 = d; this.view.pinchStart(x, y); } // a still hand changes nothing
-    } else {
-      this.two = null;
-      if (this.view.pinching && this.#pinched && e.type !== "touchmove") this.view.pinchEnd();
+      this.#twoFingers(t[0], t[1]);
+    } else this.#endTwo(e.type === "touchend");
+    if (t.length) return;
+    this.#pinched = false;
+    const a = this.act;
+    if (a?.finger) setTimeout(() => { if (this.act === a) this.#abort(); }, 300); // all fingers are up, but nobody said so: do not wait for ever
+  }
+  // First they only move the page. It is zoomed as soon as they clearly spread or close: scrolling with two fingers never changes the size.
+  #twoFingers(a, b) {
+    const v = this.view, r = v.scroll.getBoundingClientRect(), X = (a.clientX + b.clientX) / 2, Y = (a.clientY + b.clientY) / 2, d = Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY), id = `${a.identifier} ${b.identifier}`;
+    if (this.two && this.two.id !== id) this.#endTwo(false); // a third finger, or another one stayed
+    if (!this.two) { this.#abort(); this.#pinched = true; this.two = { id, X, Y, d, how: "" }; return; }
+    const two = this.two, spread = Math.abs(d - two.d);
+    if (two.how !== "zoom" && (two.how === "move" ? spread > 20 && Math.abs(Math.log(d / two.d)) > 0.09 : spread > 9)) {
+      two.pan = null;
+      Object.assign(two, { how: "zoom", d });
+      v.pinchStart(X - r.left, Y - r.top);
+    } else if (two.how === "zoom") v.pinchMove(X - r.left, Y - r.top, d / two.d);
+    else if (two.how === "move") two.pan.move(null, { clientX: X, clientY: Y });
+    else if (Math.hypot(X - two.X, Y - two.Y) > 6) { // a still hand changes nothing
+      two.how = "move";
+      two.pan = this.#pan({ clientX: two.X, clientY: two.Y, pointerType: "touch" }, null, () => {});
+      two.pan.move(null, { clientX: X, clientY: Y });
     }
-    if (!t.length) this.#pinched = false;
+  }
+  #endTwo(meant) {
+    const two = this.two;
+    this.two = null;
+    if (two?.how === "zoom") this.view.pinchEnd();
+    if (two?.pan) meant ? two.pan.up() : two.pan.cancel();
   }
   // The browser is scrolling, reaches the end, and the finger goes on: that is a pull too
   #nativePull(e, t) {
@@ -190,20 +223,21 @@ export class Pen extends Emitter {
       this.wt = setTimeout(() => this.#keepFrame(), 250);
       return;
     }
-    if (!e.ctrlKey && !e.metaKey) { if (this.view.flow === "x") this.#turnByWheel(e); return; }
+    const v = this.view, r = v.scroll.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top, d = e.deltaY * (e.deltaMode ? 20 : 1);
+    if (!e.ctrlKey && !e.metaKey) { if (v.pinching) e.preventDefault(); else if (v.flow === "x") this.#turnByWheel(e); return; }
     e.preventDefault();
-    const r = this.view.scroll.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
-    if (!this.view.pinching) { this.wk = 1; this.view.pinchStart(x, y); }
-    this.wk *= Math.exp(-clamp(e.deltaY * (e.deltaMode ? 20 : 1), -60, 60) * 0.0085);
-    this.view.pinchMove(x, y, this.wk);
     clearTimeout(this.wt);
-    this.wt = setTimeout(() => this.view.pinchEnd(), 130);
+    if (Math.abs(d) >= 50) { this.wk = 0; v.zoomBy(1.2 ** clamp(-d / 100, -2, 2), x, y); return; } // the notches of a mouse wheel: one step each
+    if (!this.wk || !v.pinching) { this.wk = 1; v.pinchStart(x, y); }
+    this.wk *= Math.exp(-clamp(d, -60, 60) * 0.0085);
+    v.pinchMove(x, y, this.wk);
+    this.wt = setTimeout(() => { this.wk = 0; v.pinchEnd(); }, 140);
   }
   #gesture(e) { // trackpad pinch in Safari on the Mac
     e.preventDefault();
     if (isTouch) return;
     const r = this.view.scroll.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
-    if (e.type === "gesturestart") this.view.pinchStart(x, y);
+    if (e.type === "gesturestart") { this.#follow(e.target); this.view.pinchStart(x, y); }
     else if (this.view.pinching) e.type === "gesturechange" ? this.view.pinchMove(x, y, e.scale) : this.view.pinchEnd();
   }
 
@@ -221,7 +255,7 @@ export class Pen extends Emitter {
         vx += (dx / dt - vx) * k; vy += (dy / dt - vy) * k;
       },
       up: m => {
-        const still = !go || performance.now() - t > 70 || (e.pointerType === "mouse" && v.flow !== "x");
+        const still = !go || performance.now() - t > 70 || (e.pointerType === "mouse" && v.flow !== "x"); // after a stop, or with the mouse, nothing rolls on
         still ? v.drop() : v.drop(vx, vy);
         if (!go) tap ? tap() : this.#tap(m, had);
       },
@@ -301,15 +335,17 @@ export class Pen extends Emitter {
     const v = this.view, at = v.at(e.clientX, e.clientY), tool = this.opts.tool;
     if (had) return;
     const objs = at.inside ? this.model.onPage(at.page.key).reverse() : [], r = (e.pointerType === "mouse" ? 4 : 9) / v.S;
-    if (tool === "text") { const o = objs.find(x => x.k === "text" && hit(x, at.x, at.y, r)); if (at.inside) this.editText(at.page, o, at.x, at.y); return; }
-    const box = at.inside ? v.boxAt(at.page, at.x, at.y) : null, empty = box && !box.o;
-    if (tool === "lasso") { const o = objs.find(x => hit(x, at.x, at.y, r)); if (!o && empty) return this.#openBox(at.page, box.i); this.select(o ? { page: at.page, ids: [o.id] } : null); return; }
+    const box = at.inside ? v.boxAt(at.page, at.x, at.y) : null, empty = box && !box.o, note = at.inside ? v.noteAt(at.page, at.x, at.y) : null, type = () => this.editNote(at.page, note.i);
+    if (tool === "text") { const o = objs.find(x => x.k === "text" && hit(x, at.x, at.y, r)); if (note && (!o || o.tx !== undefined)) return type(); if (at.inside) this.editText(at.page, o, at.x, at.y); return; }
+    if (tool === "lasso") { const o = objs.find(x => hit(x, at.x, at.y, r)); if (note && (!o || o.tx !== undefined)) return type(); if (!o && empty) return this.#openBox(at.page, box.i); this.select(o ? { page: at.page, ids: [o.id] } : null); return; }
     if (tool !== "read") { // the finger does not draw: its taps still reach the picture boxes
-      if (e.pointerType === "touch" && !this.fingerDraws && box) empty ? this.#openBox(at.page, box.i) : this.select({ page: at.page, ids: [box.o.id] });
+      if (e.pointerType !== "touch" || this.fingerDraws) return;
+      if (note) type(); else if (box) empty ? this.#openBox(at.page, box.i) : this.select({ page: at.page, ids: [box.o.id] });
       return;
     }
-    const o = objs.find(x => (x.k === "text" || x.k === "mark" || x.bx !== undefined) && hit(x, at.x, at.y, 1));
+    const o = objs.find(x => (x.k === "text" || x.k === "mark" || x.k === "hl" || x.bx !== undefined) && hit(x, at.x, at.y, 1));
     if (o?.k === "img") return this.select({ page: at.page, ids: [o.id] });
+    if (note && (!o || o.tx !== undefined)) return type();
     if (o) return this.emit("object", { page: at.page, o });
     if (empty) return this.#openBox(at.page, box.i);
     if (at.inside && at.page.src >= 0) {
@@ -355,11 +391,11 @@ export class Pen extends Emitter {
     };
   }
 
-  // ---------- highlighter: along the text, or freehand where there is no text ----------
+  // ---------- highlighters: along the text, and freely ----------
   #marker(e) {
     const v = this.view, at = v.at(e.clientX, e.clientY), page = at.page, o = this.opts.hl;
     if (!at.inside) return this.#pan(e);
-    const g = page.g, a = o.mode !== "free" && g ? g.at(at.x, at.y, 9) : -1;
+    const g = page.g, a = g ? g.at(at.x, at.y, 9) : -1;
     let frame = 0;
     if (a >= 0) {
       const m = o.mode === "text" ? "hl" : o.mode, c = m === "hl" ? o.c : o.line;
@@ -381,24 +417,49 @@ export class Pen extends Emitter {
         cancel: () => cancelAnimationFrame(frame),
       };
     }
-    const pts = [at.x, at.y], dark = v.dark(page, [[at.x, at.y], [at.x + 9, at.y], [at.x - 9, at.y], [at.x, at.y + 9]]);
-    const obj = { k: "hl", p: page.key, c: o.mode === "ul" || o.mode === "st" ? o.line : o.c, w: o.mode === "ul" || o.mode === "st" ? 1.4 : o.w, pts, ...(dark && { b: "n" }) };
-    const draw = () => { frame = 0; v.sketch(page, (ctx, on) => on(ctx, obj), dark ? "" : "multiply"); };
+    const thin = o.mode === "ul" || o.mode === "st"; // no text here
+    return this.#brush(at, e, { s: "hand", c: thin ? o.line : o.c, w: thin ? 1.4 : this.opts.free.w });
+  }
+  // The free highlighter: on pictures, scans, margins, anywhere. s: "hand", "line" or "box"
+  #freely(e) {
+    const at = this.view.at(e.clientX, e.clientY);
+    return at.inside ? this.#brush(at, e, this.opts.free) : this.#pan(e);
+  }
+  #brush(at, e, { s, c, w }) {
+    const v = this.view, { page } = at, dark = v.dark(page, [[at.x, at.y], [at.x + 9, at.y], [at.x - 9, at.y], [at.x, at.y + 9]]), night = dark && { b: "n" };
+    const pts = [at.x, at.y], obj = { k: "hl", p: page.key, c, w, pts, ...night };
+    let frame = 0, hold = 0, held = false, line = s === "line", hx = e.clientX, hy = e.clientY, last = at;
+    const now = () => {
+      if (s === "box") {
+        const [x0, x1] = [at.dx, last.dx].map(x => clamp(x, 0, page.dw)).sort((a, b) => a - b), [y0, y1] = [at.dy, last.dy].map(y => clamp(y, 0, page.dh)).sort((a, b) => a - b);
+        return { k: "mark", p: page.key, m: "hl", c, q: [[[x0, y0], [x1, y0], [x1, y1], [x0, y1]].flatMap(q => v.fromDisplay(page, ...q))], ...night };
+      }
+      return line ? { ...obj, pts: straight(at.x, at.y, last.x, last.y) } : obj;
+    };
+    const draw = () => { frame = 0; v.sketch(page, (ctx, on) => on(ctx, now()), dark ? "" : "multiply"); };
+    const wait = () => { clearTimeout(hold); if (s === "hand" && !held) hold = setTimeout(() => { if (pts.length > 6) { held = line = true; draw(); navigator.vibrate?.(8); } }, 560); }; // held still at the end: a straight line, as with the pen
     return {
       keep: true,
-      move: all => { for (const ev of all) { const q = v.at(ev.clientX, ev.clientY, page), n = pts.length; if (Math.hypot(q.x - pts[n - 2], q.y - pts[n - 1]) * v.S > 1) pts.push(q.x, q.y); } frame ||= requestAnimationFrame(draw); },
+      move: (all, m) => {
+        for (const ev of all) { const q = v.at(ev.clientX, ev.clientY, page), n = pts.length; last = q; if (Math.hypot(q.x - pts[n - 2], q.y - pts[n - 1]) * v.S > 1) pts.push(q.x, q.y); }
+        line = s === "line" || held || (s === "hand" && m.shiftKey);
+        if (Math.hypot(m.clientX - hx, m.clientY - hy) > 3) { hx = m.clientX; hy = m.clientY; wait(); }
+        frame ||= requestAnimationFrame(draw);
+      },
       up: () => {
-        cancelAnimationFrame(frame);
-        const n = pts.length;
-        if (n >= 4) {
+        clearTimeout(hold); cancelAnimationFrame(frame);
+        const o = now(), n = pts.length, far = Math.hypot(last.x - at.x, last.y - at.y) * v.S;
+        if (s === "box") { if (Math.min(Math.abs(last.dx - at.dx), Math.abs(last.dy - at.dy)) * v.S > 4) this.model.add(o); }
+        else if (line) { if (far > 4) this.model.add(o); }
+        else if (n >= 4) {
           let off = 0;
           for (let i = 0; i < n; i += 2) off = Math.max(off, Math.abs(pts[i + 1] - (pts[1] + (pts[n - 1] - pts[1]) * (pts[i] - pts[0]) / ((pts[n - 2] - pts[0]) || 1e-6))));
-          const wide = Math.abs(pts[n - 2] - pts[0]);
-          this.model.add({ ...obj, pts: wide > 24 && off < Math.max(4, wide * 0.035) ? straight(pts[0], pts[1], pts[n - 2], pts[n - 1]) : simplify(pts, 2, 0.3 / v.S) });
+          const wide = Math.abs(pts[n - 2] - pts[0]); // almost straight is meant to be straight
+          this.model.add({ ...obj, pts: wide > 24 && off < Math.max(5, wide * 0.045) ? straight(pts[0], pts[1], pts[n - 2], pts[n - 1]) : simplify(pts, 2, 0.3 / v.S) });
         }
         v.clearLive();
       },
-      cancel: () => cancelAnimationFrame(frame),
+      cancel: () => { clearTimeout(hold); cancelAnimationFrame(frame); },
     };
   }
 
@@ -471,7 +532,7 @@ export class Pen extends Emitter {
         cancelAnimationFrame(frame);
         v.clearLive();
         if (far < 8) return this.#tap(ev, had);
-        const ids = this.model.onPage(page.key).filter(o => o.bx === undefined && inLasso(o, pts)).map(o => o.id); // pictures stay in their boxes
+        const ids = this.model.onPage(page.key).filter(o => o.bx === undefined && o.tx === undefined && inLasso(o, pts)).map(o => o.id); // pictures and text stay in their boxes
         this.select(ids.length ? { page, ids } : null);
       },
       cancel: () => cancelAnimationFrame(frame),
@@ -548,6 +609,7 @@ export class Pen extends Emitter {
     for (const [i, o] of clipboard.entries()) {
       const n = { ...moved(o, dx, dy), id: uid(), p: at.page.key, z: now + i / 100 };
       delete n.bx; // a copy is a picture of its own, cut out as it was
+      delete n.tx;
       if (n.k === "img") { const a = await db.get("assets", n.a); if (!a) continue; n.a = uid(12); await db.put("assets", n.a, { ...a, id: n.a, up: false }); }
       objs.push(n);
     }
@@ -662,6 +724,15 @@ export class Pen extends Emitter {
   }
 
   // ---------- text boxes ----------
+  // Typing in the place beside a picture: as wide as this place, and as small as it has to be to fit
+  editNote(page, i) {
+    const n = this.view.notes(page)[i], t = this.opts.text;
+    if (!n) return;
+    if (n.o) return this.editText(page, n.o);
+    const f = frameOf(n.rect, (360 - page.rot) % 360), [x, y] = boxPoint(f, EDGE, EDGE);
+    this.editText(page, { k: "text", p: page.key, x, y, r: f.r, wd: f.wd - 2 * EDGE, fs: t.fs, c: t.c, bg: "", t: "", tx: i });
+  }
+  #room(page, o) { const n = o.tx === undefined ? null : this.view.notes(page)[o.tx]; return n ? frameOf(n.rect, (360 - page.rot) % 360).ht - 2 * EDGE : 0; } // how high the text may be there
   editText(page, o, x, y) {
     const v = this.view, t = this.opts.text, turn = (360 - page.rot) % 360;
     this.select(null);
@@ -670,8 +741,9 @@ export class Pen extends Emitter {
       o = { k: "text", p: page.key, x: px, y: py, r: turn, wd: Math.min(300, page.dw - left - 8), fs: t.fs, c: t.c, bg: t.bg, t: "" };
     } else Object.assign(t, { fs: o.fs, c: o.c, bg: o.bg || "" });
     const area = h("textarea.editor", { value: o.t, spellcheck: false, autocapitalize: "sentences", oninput: () => this.#placeEditor(), onkeydown: e => { e.stopPropagation(); if (e.key === "Escape") this.endText(); }, onblur: () => setTimeout(() => { if (this.editor?.area === area && document.activeElement !== area && !this.keepEditor) this.endText(); }, 150) });
-    this.editor = { page, o: { ...o }, area };
+    this.editor = { page, o: { ...o }, area, want: o.fw || o.fs, room: this.#room(page, o) };
     if (o.id) v.ghost([o.id], true);
+    if (o.tx !== undefined) v.typed(page, o.tx);
     v.sheet.append(area);
     this.#placeEditor();
     area.focus({ preventScroll: true });
@@ -681,30 +753,35 @@ export class Pen extends Emitter {
   }
   styleText(props) { // while typing: applies to this box; always: becomes the default
     Object.assign(this.opts.text, props);
-    if (this.editor) { Object.assign(this.editor.o, props); this.#placeEditor(); this.editor.area.focus({ preventScroll: true }); }
+    if (this.editor) { Object.assign(this.editor.o, props); if (props.fs) this.editor.want = props.fs; this.#placeEditor(); this.editor.area.focus({ preventScroll: true }); }
     else if (this.sel) this.model.apply(this.sel.ids.map(i => this.model.get(i)).filter(o => o.k === "text").map(o => { const n = { ...o, ...props }; n.ln = wrap(n.t, n.wd, n.fs); return { id: o.id, to: n }; }));
     this.save();
     this.emit("opts");
   }
   #placeEditor() {
     if (!this.editor) return;
-    const { page, o, area } = this.editor, S = this.view.S, [x, y] = this.view.toSheet(page, o.x, o.y);
+    const { page, o, area, want, room } = this.editor, S = this.view.S, [x, y] = this.view.toSheet(page, o.x, o.y);
     Object.assign(area.style, { left: `${x}px`, top: `${y}px`, width: `${o.wd * S}px`, fontSize: `${o.fs * S}px`, lineHeight: String(LINE), color: o.c, background: o.bg || "", fontFamily: NOTE_FONT, transform: (o.r + page.rot) % 360 ? `rotate(${(o.r + page.rot) % 360}deg)` : "" });
     area.style.height = "0px";
-    area.style.height = `${Math.max(area.scrollHeight, o.fs * S * LINE)}px`;
+    if (room) for (o.fs = want; ; o.fs = Math.max(SMALLEST, o.fs - 0.5)) { area.style.fontSize = `${o.fs * S}px`; if (area.scrollHeight <= room * S + 1 || o.fs <= SMALLEST) break; }
+    area.style.height = `${room ? room * S : Math.max(area.scrollHeight, o.fs * S * LINE)}px`;
   }
   endText() {
     const ed = this.editor;
     if (!ed) return;
     this.editor = null;
-    const { o, area } = ed, t = area.value.replace(/\s+$/, "");
+    const { o, area, want, room } = ed, t = area.value.replace(/\s+$/, "");
     area.remove();
+    if (room) { while (o.fs > SMALLEST && wrap(t, o.wd, o.fs).length * o.fs * LINE > room) o.fs -= 0.5; o.fw = want > o.fs ? want : undefined; } // fw: the size it would have with more room
     if (o.id) this.view.ghost([o.id], false);
+    if (o.tx !== undefined) this.view.typed(ed.page);
     if (!t) { if (o.id) this.model.remove(o.id); }
     else { const n = { ...o, t, ln: wrap(t, o.wd, o.fs) }; if (o.id) { const old = this.model.get(o.id); if (!old || ["t", "fs", "c", "bg", "wd"].some(k => (old[k] || "") !== (n[k] || ""))) this.model.apply([{ id: o.id, to: n }]); } else this.model.add(n); }
     this.emit("opts");
   }
 }
+const LATER = ["touchmove", "touchend", "touchcancel", "gesturechange", "gestureend"];
+const EDGE = 8, SMALLEST = 5; // text beside a picture: its distance from the frame, and the smallest letters
 const flat = p => { const o = []; for (let i = 0; i < p.length; i += 3) o.push(p[i], p[i + 1]); return o; };
 
 // Where the browser breaks the lines (it knows Thai word boundaries). Stored with the text, so every device shows the same.

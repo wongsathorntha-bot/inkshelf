@@ -275,13 +275,16 @@ export function straight(x0, y0, x1, y1) { // snap nearly horizontal / vertical 
 }
 
 // ---------- pages with picture boxes ----------
-export const BOXES = { box22: "4 picture boxes, 2 × 2", box13: "3 picture boxes, 1 × 3", box14: "4 picture boxes, 1 × 4" };
-export function boxes(tpl, w, ht) { // [left, top, right, bottom] of each; 1 x 3 and 1 x 4 run along the longer side of the page
-  if (!BOXES[tpl]) return [];
-  const n = +tpl[4], [cols, rows] = tpl === "box22" ? [2, 2] : ht >= w ? [1, n] : [n, 1], m = Math.min(28, Math.min(w, ht) * 0.05), g = m * 0.72;
+export const BOXES = { box12: "2 picture boxes, 1 × 2", box12t: "2 picture boxes with text, 1 × 2", box22: "4 picture boxes, 2 × 2", box23: "6 picture boxes, 2 × 3" }; // offered for new pages
+const GRID = { box12: [1, 2], box12t: [1, 2], box22: [2, 2], box23: [2, 3], box13: [1, 3], box14: [1, 4] }; // columns and rows of an upright page. The last two are not offered any more, pages made with them stay as they are
+const TEXT = 0.3; // beside a picture: this much of the width is for text
+function cells(tpl, w, ht) { // [left, top, right, bottom] of each. On a wide page there are as many columns as there were rows, except with text
+  const grid = GRID[tpl], [cols, rows] = !grid || ht >= w || tpl === "box12t" ? grid || [0, 0] : [grid[1], grid[0]], m = Math.min(28, Math.min(w, ht) * 0.05), g = m * 0.72;
   const bw = (w - 2 * m - g * (cols - 1)) / cols, bh = (ht - 2 * m - g * (rows - 1)) / rows;
-  return Array.from({ length: cols * rows }, (_, i) => { const x = m + (i % cols) * (bw + g), y = m + Math.floor(i / cols) * (bh + g); return [x, y, x + bw, y + bh].map(r2); });
+  return Array.from({ length: cols * rows }, (_, i) => { const x = m + (i % cols) * (bw + g), y = m + Math.floor(i / cols) * (bh + g); return [x, y, x + bw, y + bh, g]; });
 }
+export const boxes = (tpl, w, ht) => cells(tpl, w, ht).map(([a, b, c, d, g]) => [a, b, tpl === "box12t" ? a + (c - a) * (1 - TEXT) - g / 2 : c, d].map(r2)); // for the pictures
+export const notes = (tpl, w, ht) => (tpl === "box12t" ? cells(tpl, w, ht).map(([a, b, c, d, g]) => [a + (c - a) * (1 - TEXT) + g / 2, b, c, d].map(r2)) : []); // for the text beside them
 // The same rectangle as a picture's own frame, for a picture turned by r
 export function frameOf([x0, y0, x1, y1], r) {
   const side = r % 180 !== 0;
@@ -300,7 +303,7 @@ export const fillMode = (wd, ht, ar) => (wd / ar >= ht ? "w" : "h"); // the one 
 export const PAPERS = { blank: "Blank", lined: "Lined", grid: "Grid", dots: "Dotted" };
 export function paper(tpl, w, ht) { // list of { path, color, width, dash }
   const out = [];
-  if (BOXES[tpl]) out.push({ path: boxes(tpl, w, ht).flatMap(([a, b, c, d]) => [0, a, b, 1, c, b, 1, c, d, 1, a, d, 4]), color: "#B9C6DC", width: 0.8 });
+  if (GRID[tpl]) out.push({ path: [...boxes(tpl, w, ht), ...notes(tpl, w, ht)].flatMap(([a, b, c, d]) => [0, a, b, 1, c, b, 1, c, d, 1, a, d, 4]), color: "#B9C6DC", width: 0.8 });
   else if (tpl === "lined") {
     const rows = [];
     for (let y = 72; y < ht - 30; y += 22.7) rows.push(0, 0, y, 1, w, y);
