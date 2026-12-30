@@ -14,7 +14,7 @@ import { lib } from "./lib.js";
 import { Model, pageList } from "./model.js";
 import { openPdf, split, readMarker, baseId } from "./pdfdoc.js";
 import { files, fromBytes, join, packed, unpacked } from "./files.js";
-import { Emitter, gzJSON, ungzJSON, debounce, dataBlob, cleanName } from "./util.js";
+import { Emitter, gzJSON, ungzJSON, debounce, dataBlob, cleanName, uid, pool } from "./util.js";
 const GZ = "application/gzip";
 
 export const APP_FOLDER = "InkShelf";
@@ -59,7 +59,8 @@ class Sync extends Emitter {
   }
   pending() {
     let n = 0;
-    for (const d of lib.docs.values()) if (d.up || d.trash || d.rename || (d.driveId && (this.#inkDue(d) || this.#pdfDue(d)))) n++;
+    for (const d of lib.docs.values()) if (d.up || d.trash || d.rename || (d.driveId && (d.moved || this.#inkDue(d) || this.#pdfDue(d)))) n++;
+    for (const f of lib.folders.values()) if (f.up || f.rename || f.moved) n++;
     return n;
   }
   #inkDue(d) { return (d.inkRev || 0) !== (d.inkPushed || 0); }
@@ -96,10 +97,12 @@ class Sync extends Emitter {
     if (this.pending()) this.#set("busy", "Syncing");
     await this.folders();
     await this.pull();
+    await this.#pushFolders();
     const docs = [...lib.docs.values()];
-    for (const d of docs) if (d.trash) await this.#each(d, () => this.#trash(d));
+    await pool(docs.filter(d => d.trash), 4, d => this.#each(d, () => this.#trash(d)));
     for (const d of docs) if (d.up && !d.trash && (!d.shrink || this.active)) await this.#each(d, () => this.#firstUpload(d)); // one that is just being made smaller comes a little later
     for (const d of docs) if (d.rename && d.driveId) await this.#each(d, async () => { const name = d.rename; await drive.patch(d.driveId, { name }); if (d.rename === name) await lib.save(d, { rename: undefined }); });
+    await pool(docs.filter(d => d.moved && d.driveId && !d.trash), 4, d => this.#each(d, () => this.#pushMove(d)));
     for (const d of docs) if (d.driveId && this.#inkDue(d)) await this.#each(d, () => this.#pushInk(d));
     for (const d of docs) if (d.driveId && (d.textRev || 0) !== (d.textPushed || 0)) await this.#each(d, () => this.#pushText(d));
     for (const d of docs) if (d.driveId && d.has && !d.stale && d.md5 && d.fileMd5 && d.md5 !== d.fileMd5) await this.#each(d, () => this.#checkContent(d));
@@ -165,9 +168,10 @@ class Sync extends Emitter {
   }
   async useFolder(root) {
     const [data] = await drive.findNamed(DATA_FOLDER, root);
-    lib.root = root;
     lib.data = (data || (await drive.createFolder(DATA_FOLDER, root))).id;
-    lib.folders = new Map([[root, { id: root, name: (await drive.get(root)).name, parent: "" }]]);
+    const top = { id: root, name: (await drive.get(root)).name, parent: "" };
+    lib.root = root;
+    lib.folders = new Map([[root, top], ...[...lib.folders.values()].filter(f => f.up).map(f => [f.id, f])]); // folders made before signing in come along
     this.sides = {};
     await db.del("kv", "changes");
     await lib.saveFolders();
@@ -201,8 +205,10 @@ class Sync extends Emitter {
     // First time on this device, or the bookmark expired: read the whole library once.
     this.#set("busy", "Reading your library");
     token = await drive.startToken();
-    lib.folders = new Map([[lib.root, lib.folders.get(lib.root) || { id: lib.root, name: APP_FOLDER, parent: "" }]]);
-    const seen = new Set(await this.#tree([lib.root]));
+    if (!lib.folders.has(lib.root)) lib.folders.set(lib.root, { id: lib.root, name: APP_FOLDER, parent: "" });
+    const dirs = new Set([lib.root]), seen = new Set(await this.#tree([lib.root], dirs));
+    for (const f of [...lib.folders.values()]) if (!dirs.has(f.id) && !f.up) lib.folders.delete(f.id);
+    await lib.saveFolders();
     for (const d of [...lib.docs.values()]) if (d.driveId && !seen.has(d.driveId)) await this.#lost(d);
     const sides = {};
     for (const f of await drive.inData(lib.data)) await this.#side(f, sides);
@@ -210,13 +216,13 @@ class Sync extends Emitter {
     await db.put("kv", "changes", token);
     await this.#readInk();
   }
-  async #tree(ids) {
+  async #tree(ids, dirs) {
     const seen = [];
     while (ids.length) {
       const batch = ids.splice(0, 40), next = [], found = [], known = new Map([...lib.docs.values()].map(d => [d.driveId, d]));
       for (const f of await drive.inFolders(batch)) {
         if (f.id === lib.data) continue;
-        if (f.mimeType === FOLDER) { lib.folders.set(f.id, { id: f.id, name: f.name, parent: f.parents[0] }); next.push(f.id); }
+        if (f.mimeType === FOLDER) { this.#folder(f); dirs?.add(f.id); next.push(f.id); }
         else { seen.push(f.id); const d = this.#read(f, known.get(f.id)); if (d) found.push(d); }
       }
       if (found.length) await lib.saveMany(found);
@@ -238,10 +244,24 @@ class Sync extends Emitter {
     for (const f of files) await this.#apply(f);
     for (const f of dirs) await this.#apply(f); // folders that went away
   }
+  // Takes over what Drive says about a folder. A name or place that was changed here and not sent yet stays.
+  #folder(f) {
+    const old = lib.folders.get(f.id), at = f.parents[0], away = old?.moved && old.parent !== at && lib.folders.has(old.parent);
+    lib.folders.set(f.id, { id: f.id, name: old?.rename ? old.name : f.name, parent: away ? old.parent : at, ...(old?.rename && { rename: true }), ...(away && { moved: at }) });
+  }
+  // A folder is gone from Drive, and everything in it. What was only put there on this device goes back or to the top.
   async #dropFolder(id) {
     lib.folders.delete(id);
-    for (const f of [...lib.folders.values()]) if (f.parent === id) await this.#dropFolder(f.id);
-    for (const d of [...lib.docs.values()]) if (d.parent === id) await this.#lost(d);
+    for (const f of [...lib.folders.values()]) if (f.parent === id) {
+      if (f.up) f.parent = lib.root;
+      else if (f.moved) { f.parent = f.moved; delete f.moved; }
+      else await this.#dropFolder(f.id);
+    }
+    for (const d of [...lib.docs.values()]) if (d.parent === id) {
+      if (!d.driveId) await lib.save(d, { parent: lib.root });
+      else if (d.moved) await lib.save(d, { parent: d.moved, moved: undefined });
+      else await this.#lost(d);
+    }
   }
   async #apply(f) {
     if (f.id === lib.data) return;
@@ -255,7 +275,7 @@ class Sync extends Emitter {
     if (f.trashed) for (const n in this.sides) if (this.sides[n].id === f.id) delete this.sides[n];
     if (f.mimeType === FOLDER || lib.folders.has(f.id)) {
       const known = lib.folders.get(f.id);
-      if (inside) { lib.folders.set(f.id, { id: f.id, name: f.name, parent }); await lib.saveFolders(); if (!known) await this.#tree([f.id]); }
+      if (inside) { this.#folder(f); await lib.saveFolders(); if (!known) await this.#tree([f.id]); }
       else if (known) { await this.#dropFolder(f.id); await lib.saveFolders(); }
       return;
     }
@@ -269,13 +289,15 @@ class Sync extends Emitter {
   // Takes over what Drive says about a PDF. Returns its record, or null when nothing changed.
   #read(f, known) {
     const doc = known || { id: "D" + f.id, driveId: f.id, added: Date.parse(f.createdTime) || Date.now(), inkRev: 0, inkPushed: 0 };
-    const now = { name: doc.rename || f.name, parent: f.parents?.[0], size: +f.size, md5: f.md5Checksum, mtime: Date.parse(f.modifiedTime), thumb: f.thumbnailLink, src: f.appProperties?.src, readOnly: f.capabilities?.canEdit === false || undefined };
+    const at = f.parents?.[0], away = doc.moved && doc.parent !== at && lib.folders.has(doc.parent); // put into another folder here, and Drive does not know yet
+    const now = { name: doc.rename || f.name, parent: away ? doc.parent : at, moved: away ? at : undefined, size: +f.size, md5: f.md5Checksum, mtime: Date.parse(f.modifiedTime), thumb: f.thumbnailLink, src: f.appProperties?.src, readOnly: f.capabilities?.canEdit === false || undefined };
     const same = known && Object.keys(now).every(k => k === "thumb" || doc[k] === now[k]);
     Object.assign(doc, now);
     return same ? null : doc;
   }
   // Gone from the Drive folder. If this device still has work that was never uploaded, keep it here.
   async #lost(doc) {
+    if (doc.trash) return; // deleted here: #trash finishes that
     if (this.active?.doc === doc || (doc.has && (doc.edited || this.#inkDue(doc)))) {
       await lib.save(doc, { driveId: undefined, local: true, up: false, md5: undefined, fileMd5: undefined, err: undefined, note: "Deleted in Google Drive. Kept on this device because it has annotations." });
       this.emit("notice", `"${cleanName(doc.name)}" was deleted in Google Drive. It is kept on this device.`);
@@ -488,14 +510,16 @@ class Sync extends Emitter {
     try {
       const model = await lib.flush(doc), fp = model.fingerprint();
       const body = model.empty ? files.open(doc.base) : await this.build(doc, { keep: p => (own = p) });
-      const f = await drive.upload({ meta: { name: doc.name, parents: [lib.folders.has(doc.parent) ? doc.parent : lib.root] }, body, onProgress: t.step });
+      const f = await drive.upload({ meta: { name: doc.name, parents: [lib.folders.get(doc.parent)?.up ? lib.root : lib.place(doc.parent) || lib.root] }, body, onProgress: t.step });
       await lib.save(doc, { driveId: f.id, up: false, local: false, note: undefined, parent: f.parents?.[0] || lib.root, md5: f.md5Checksum, fileMd5: f.md5Checksum, size: +f.size, mtime: Date.parse(f.modifiedTime), pubFp: fp, edited: false, inkRev: (doc.inkRev || 0) + (model.empty ? 0 : 1), textRev: (doc.textRev || 0) + ((await lib.text(doc))?.p ? 1 : 0) });
     } finally { t.end(); own?.close(); }
   }
   async #trash(doc) {
     if (doc.driveId) {
-      await drive.trash(doc.driveId).catch(e => { if (e.status !== 404) throw e; });
-      for (const n of Object.keys(this.sides)) if (n.startsWith(doc.driveId + ".")) { drive.trash(this.sides[n].id).catch(() => {}); delete this.sides[n]; }
+      if (doc.trash !== "folder") await drive.trash(doc.driveId).catch(e => { if (e.status !== 404) throw e; }); // else it went with its folder
+      const own = Object.keys(this.sides).filter(n => n.startsWith(doc.driveId + ".")), ids = own.map(n => this.sides[n].id);
+      for (const n of own) delete this.sides[n];
+      await Promise.all(ids.map(id => drive.trash(id).catch(() => {})));
       await this.#saveSides();
     }
     await lib.forget(doc);
@@ -510,7 +534,7 @@ class Sync extends Emitter {
     if (mine) return { doc: mine, copied: false };
     if (lib.folders.has(file.parents?.[0])) return { doc: await this.#file(file), copied: false };
     for (const d of lib.docs.values()) if (d.src === file.id && !d.trash) return { doc: d, copied: false };
-    const meta = { name: file.name, parents: [lib.folders.has(folder) ? folder : lib.root], appProperties: { src: file.id } };
+    const meta = { name: file.name, parents: [await this.#real(folder)], appProperties: { src: file.id } };
     let copy;
     try { copy = await drive.copy(file.id, meta); }
     catch (e) {
@@ -527,16 +551,169 @@ class Sync extends Emitter {
     await lib.save(doc, { name, rename: doc.driveId ? name : undefined });
     this.kick();
   }
-  async move(doc, folder) {
-    if (doc.driveId) await drive.patch(doc.driveId, {}, { addParents: folder, removeParents: doc.parent });
-    await lib.save(doc, { parent: folder });
+  // Folders and moves show at once and reach Drive with the next round, also after working offline. A place is a folder id, or "" for the top.
+  async move(docs, place) {
+    const to = lib.place(place) || lib.root, list = docs.filter(d => (lib.place(d.parent) || lib.root) !== to);
+    for (const d of list) {
+      if (d.driveId) { const from = d.moved || d.parent; d.moved = from === to ? undefined : from; }
+      d.parent = to;
+    }
+    if (list.length) await lib.saveMany(list);
+    this.kick();
   }
-  async newFolder(name, parent) {
-    await this.folders();
-    const f = await drive.createFolder(name, parent || lib.root);
-    lib.folders.set(f.id, { id: f.id, name: f.name, parent: parent || lib.root });
+  async newFolder(name, place = "") {
+    const f = { id: "L" + uid(12), name, parent: lib.place(place) || lib.root, up: true };
+    lib.folders.set(f.id, f);
     await lib.saveFolders();
+    this.kick();
     return f.id;
+  }
+  async renameFolder(id, name) {
+    const f = lib.folders.get(id);
+    if (!f || f.name === name) return;
+    f.name = name;
+    if (!f.up) f.rename = true;
+    await lib.saveFolders();
+    this.kick();
+  }
+  async moveFolder(id, place) {
+    const f = lib.folders.get(id), to = lib.place(place) || lib.root;
+    if (!f || (lib.place(f.parent) || lib.root) === to || lib.inside(id).has(to)) return false; // not into itself
+    if (!f.up) { const from = f.moved || f.parent; if (from === to) delete f.moved; else f.moved = from; }
+    f.parent = to;
+    await lib.saveFolders();
+    this.kick();
+    return true;
+  }
+  // The folder and everything in it. In Drive one move to the trash is enough, except for folders and PDFs that are still elsewhere there.
+  async removeFolder(id) {
+    const all = lib.inside(id), docs = [...lib.docs.values()].filter(d => all.has(d.parent) && !d.trash);
+    for (const i of all) { const f = lib.folders.get(i); if (f && !f.up && (i === id || f.moved)) await drive.trash(i).catch(e => { if (e.status !== 404) throw e; }); }
+    for (const d of docs) if (d.driveId) d.trash = d.moved ? true : "folder"; else await lib.forget(d);
+    await lib.saveMany(docs.filter(d => d.driveId));
+    for (const i of all) lib.folders.delete(i);
+    await lib.saveFolders();
+    this.kick();
+  }
+  #became = new Map(); // id on this device -> id in Drive, for whatever still holds the old one
+  now(id) { return this.#became.get(id) || id; }
+  #dirs = Promise.resolve();
+  #pushFolders() { return (this.#dirs = this.#dirs.catch(() => {}).then(() => this.#sendFolders())); } // one after the other
+  async #sendFolders() {
+    const tried = new Set(), next = () => [...lib.folders.values()].find(f => (f.up || f.rename || f.moved) && !tried.has(f.id) && !lib.folders.get(f.parent)?.up); // parents before children
+    for (let f; (f = next()); ) {
+      tried.add(f.id);
+      try { await (f.up ? this.#makeFolder(f) : this.#changeFolder(f)); } catch (e) {
+        if (!(e instanceof DriveError) || e.status === 401 || e.status === 429 || e.status >= 500) throw e;
+        console.warn(f.name, e);
+        if (f.up) { // tried again with every round, reported once
+          if (f.err !== e.message) this.emit("notice", `The folder "${f.name}" could not be created in Google Drive: ${e.message}`);
+          f.err = e.message;
+        } else { // Drive does not allow it: back to how it is there
+          delete f.rename;
+          delete f.moved;
+          await db.del("kv", "changes");
+          this.#again = true;
+          this.emit("notice", `The folder "${f.name}" could not be changed in Google Drive: ${e.message}`);
+        }
+        await lib.saveFolders();
+      }
+    }
+  }
+  async #makeFolder(f) {
+    f.make ||= await drive.newId();
+    await lib.saveFolders();
+    const { id: old, name, make: id } = f, to = lib.place(f.parent) || lib.root;
+    await drive.createFolder(name, to, null, id).catch(e => { if (e.status !== 409) throw e; }); // 409: it was created before, only the answer got lost
+    this.#became.set(old, id);
+    const now = lib.folders.get(old), docs = [...lib.docs.values()].filter(d => d.parent === old);
+    if (!now) { drive.trash(id).catch(() => {}); return; } // deleted here in the meantime
+    for (const d of docs) d.parent = id;
+    if (docs.length) await lib.saveMany(docs);
+    for (const k of lib.folders.values()) if (k.parent === old) k.parent = id;
+    lib.folders.delete(old);
+    lib.folders.set(id, { id, name: now.name, parent: lib.place(now.parent) || lib.root });
+    if (now.name !== name) lib.folders.get(id).rename = true;
+    if ((lib.place(now.parent) || lib.root) !== to) lib.folders.get(id).moved = to;
+    this.emit("folder", { old, id });
+    await lib.saveFolders();
+  }
+  async #changeFolder(f) {
+    const { id, name, parent, moved } = f, to = lib.place(parent) || lib.root;
+    await drive.patch(id, f.rename ? { name } : {}, moved && moved !== to ? { addParents: to, removeParents: moved } : {});
+    const now = lib.folders.get(id);
+    if (!now) return;
+    if (now.name === name) delete now.rename;
+    if (now.parent === parent) delete now.moved; else if (moved) now.moved = to;
+    await lib.saveFolders();
+  }
+  async #pushMove(d) {
+    const to = lib.place(d.parent) || lib.root, from = d.moved;
+    if (lib.folders.get(to)?.up) return; // its folder is not in Drive yet
+    try { if (to !== from) await drive.patch(d.driveId, {}, { addParents: to, removeParents: from }); } catch (e) {
+      if (![400, 403, 404].includes(e.status) || (e.status === 404 && !e.message.includes(to))) throw e;
+      await lib.save(d, { parent: from, moved: undefined });
+      if (e.status === 404) { await db.del("kv", "changes"); this.#again = true; } // that folder is gone
+      return this.emit("notice", `"${cleanName(d.name)}" could not be moved in Google Drive: ${e.message}`);
+    }
+    await lib.save(d, { moved: (lib.place(d.parent) || lib.root) === to ? undefined : to });
+  }
+  // ----- a whole folder from somewhere else in Drive -----
+  // Looks through it: { dirs: [{ id, name, up: index of the folder around it, n: PDFs in and below it }], files: [{ file, dir }], bytes, more }
+  async survey(id, name, { signal, onProgress, max = 3000 } = {}) {
+    const dirs = [{ id, name, up: -1, n: 0 }], files = [], seen = new Set([id]);
+    let bytes = 0, more = false, links = [];
+    const take = (f, target, type, dir) => {
+      if (seen.has(target) || lib.folders.has(target)) return;
+      seen.add(target);
+      if (type === FOLDER) dirs.push({ id: target, name: f.name, up: dir, n: 0 });
+      else { files.push({ file: f, id: target, dir }); bytes += +f.size || 0; }
+    };
+    for (let i = 0; i < dirs.length && !more; ) { // one level after the other, so that every folder comes after the one around it
+      const level = dirs.slice(i), at = i, found = [];
+      i = dirs.length;
+      await pool(level.keys(), 5, async k => { if (signal?.aborted) return; found[k] = await drive.allIn(level[k].id); onProgress?.(files.length + dirs.length + found.reduce((n, l) => n + (l?.length || 0), 0)); });
+      if (signal?.aborted) return null;
+      found.forEach((list, k) => { for (const f of list) if (f.mimeType === SHORTCUT) links.push([f, at + k]); else take(f, f.id, f.mimeType, at + k); });
+      if (dirs.length === i) { // shortcuts last: what is really in here keeps its own place
+        for (const [f, dir] of links) if ([FOLDER, PDF].includes(f.shortcutDetails?.targetMimeType)) take(f, f.shortcutDetails.targetId, f.shortcutDetails.targetMimeType, dir);
+        links = [];
+      }
+      more = files.length > max || dirs.length > max;
+    }
+    for (const f of files) for (let d = f.dir; d >= 0; d = dirs[d].up) dirs[d].n++;
+    return { dirs, files, bytes, more };
+  }
+  // Copies what survey() found, with its folders. Folders of the same name are filled up, PDFs that were copied before are left alone.
+  async copyFolder({ dirs, files }, place, { signal, onProgress } = {}) {
+    await this.folders();
+    const ids = [], top = await this.#real(place), bad = [];
+    let done = 0, copied = 0, ended = null;
+    for (const [i, d] of dirs.entries()) {
+      if (!d.n || signal?.aborted) continue; // nothing to read in there
+      const parent = i ? ids[d.up] : top, twin = [...lib.folders.values()].find(f => !f.up && f.name === d.name && (lib.place(f.parent) || lib.root) === parent && f.id !== lib.root);
+      if (twin) { ids[i] = twin.id; continue; }
+      const f = await drive.createFolder(d.name, parent);
+      lib.folders.set(f.id, { id: f.id, name: f.name, parent });
+      await lib.saveFolders();
+      ids[i] = f.id;
+    }
+    onProgress?.(0);
+    await pool(files, 3, async ({ file, dir }) => {
+      if (signal?.aborted) return;
+      try { if ((await this.adopt(file, ids[dir])).copied) copied++; } catch (e) {
+        if (!(e instanceof DriveError) && (e instanceof AuthNeeded || e instanceof Offline)) throw e;
+        bad.push({ name: cleanName(file.name), why: e.message });
+      }
+      onProgress?.(++done);
+    }).catch(e => { ended = e; });
+    return { folder: lib.place(ids[0]), copied, bad, ended };
+  }
+
+  // The same folder as Drive knows it. One that exists only here is created there first.
+  async #real(place) {
+    if (lib.folders.get(place)?.up) await this.#pushFolders();
+    return lib.place(this.now(place)) || lib.root;
   }
   async remove(doc) {
     if (doc.driveId) { await lib.save(doc, { trash: true }); this.kick(); } else await lib.forget(doc);

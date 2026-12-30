@@ -71,6 +71,7 @@ const DEFAULTS = {
   readAll: false,        // also when that means downloading a very large library once
   ocrInPdf: true,        // write recognized text into the PDF so other apps can search it
   night: false, theme: "auto", view: "grid", sort: "opened",
+  flat: false,           // a folder also shows the PDFs of its subfolders
 };
 export const settings = {
   ...DEFAULTS,

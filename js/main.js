@@ -48,7 +48,19 @@ async function openDoc(doc, at = {}) {
   else if (at.page !== undefined) { const { pageList } = await import("./model.js"); const i = pageList(await lib.model(doc), doc.pages || at.page + 1).findIndex(p => p.src === at.page); if (i >= 0) at.page = i; } // the page may have moved
   await r.open(doc, at);
 }
-addEventListener("popstate", () => { if (reader && !history.state?.reader) reader.close(); });
+addEventListener("popstate", () => { // the browser's Back, or a swipe: out of the PDF, or to the folder before
+  if (history.state?.reader) return;
+  if (reader) reader.close(); else shelf?.back(history.state?.view || "all");
+});
+addEventListener("pageshow", e => { if (e.persisted) location.reload(); }); // Back to a page the browser had frozen, from before the sign-in for example: what it shows is outdated
+// What was dropped, with folders unfolded: every file knows the path it had
+async function unfold(entries, path = "", out = []) {
+  for (const x of entries) {
+    if (x.isFile) { const f = await new Promise(ok => x.file(ok, () => ok(null))); if (f) { f.path = path + f.name; out.push(f); } }
+    else if (x.isDirectory) for (const r = x.createReader(); ; ) { const part = await new Promise(ok => r.readEntries(ok, () => ok([]))); if (!part.length) break; await unfold(part, `${path}${x.name}/`, out); }
+  }
+  return out;
+}
 
 // Just signed in: whose Drive is it, and does this device stay signed in?
 async function welcomeBack(quiet) {
@@ -74,7 +86,7 @@ async function boot() {
   const back = await auth.finish(); // did Google just send us back here?
   if (!back.ok && !back.stray && isWebKit && (await auth.trip())) return; // Safari: the hour is over, renew it before showing anything
   shelf = new Shelf(shelfHost, openDoc);
-  shelf.show("all");
+  shelf.show(!back.ok && history.state?.view?.startsWith("f:") ? history.state.view : "all", undefined, true); // after reloading the page: the same folder
   document.getElementById("splash")?.remove();
   if (back.stray) { shelf.main.replaceChildren(await strayView(back.stray)); return; }
   if (back.error) toast(back.error, { kind: "bad", ms: 12000 });
@@ -96,8 +108,16 @@ async function boot() {
   let over = 0;
   addEventListener("dragenter", e => { if (!reader && [...(e.dataTransfer?.types || [])].includes("Files")) { over++; document.body.classList.add("drop"); } });
   addEventListener("dragleave", () => { if (--over <= 0) { over = 0; document.body.classList.remove("drop"); } });
-  addEventListener("dragover", e => e.preventDefault());
-  addEventListener("drop", e => { e.preventDefault(); over = 0; document.body.classList.remove("drop"); const list = [...(e.dataTransfer?.files || [])]; if (list.length) reader ? reader.dropped(list, e.clientX, e.clientY) : shelf.importFiles(list); });
+  addEventListener("dragover", e => { if (!shelf.dragging) e.preventDefault(); }); // PDFs of the library can only be put into folders
+  addEventListener("drop", async e => {
+    e.preventDefault();
+    over = 0;
+    document.body.classList.remove("drop");
+    const list = [...(e.dataTransfer?.files || [])], entries = [...(e.dataTransfer?.items || [])].map(i => i.webkitGetAsEntry?.()).filter(Boolean);
+    if (shelf.dragging || !list.length) return;
+    if (reader) return reader.dropped(list, e.clientX, e.clientY);
+    shelf.importFiles(entries.some(x => x.isDirectory) ? await unfold(entries) : list);
+  });
   document.addEventListener("visibilitychange", () => { if (document.hidden && reader?.model) lib.flush(reader.doc); }); // the phone may stop the app at any moment
 
   setTimeout(() => files.tidy(new Set([...lib.docs.values()].map(d => d.base?.key))).catch(() => {}), 20000);

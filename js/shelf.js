@@ -3,7 +3,7 @@ import { h, fill, fmtBytes, fmtAgo, cleanName, debounce, isIOS, isWebKit, isStan
 import { btn, icon, toast, menu, dialog, ask, askText, chooseFiles } from "./ui.js";
 import { db, settings } from "./db.js";
 import { unpacked } from "./files.js";
-import { lib } from "./lib.js";
+import { lib, byName } from "./lib.js";
 import { sync, APP_FOLDER, FULL } from "./sync.js";
 import { auth } from "./auth.js";
 import { drive, FOLDER, SHORTCUT } from "./drive.js";
@@ -14,13 +14,18 @@ import { newNotebook, papers } from "./notebook.js";
 import { shrinker, chooseSize, askSmaller } from "./shrink.js";
 import { BOXES } from "./objects.js";
 
-export const VERSION = "1.0";
+export const VERSION = "1.1";
+export const HOME = "InkShelf Drive"; // the library, with its folders
 const SHOWN = 200; // search results on one screen
 const urls = new Map(); // cover pictures
 const near = new IntersectionObserver(es => { for (const e of es) if (e.isIntersecting) { near.unobserve(e.target); e.target.load?.(); e.target.load = null; } }, { rootMargin: "500px" });
 
 export class Shelf {
-  view = "all"; // all | device | f:<folder id> | drive | search | settings | setup
+  view = "all"; // all (InkShelf Drive) | f:<folder id> | device | drive | search | settings | setup
+  here = ""; // the folder looked at last ("" is the top): PDFs that are added go there
+  open = new Set([""]); // folders unfolded in the sidebar
+  picked = null; // while selecting: PDF ids and "f:" + folder ids
+  dragging = null; // the same, while they are dragged
   constructor(host, open) {
     this.host = host;
     this.openDoc = open;
@@ -29,28 +34,45 @@ export class Shelf {
     this.tabs = h("nav.tabbar", { "aria-label": "Sections" });
     fill(host, h(".shelf", this.rail, this.main, this.tabs));
     let timer = 0, pause = 120; // redraw soon after a change, but never spend more than a fraction of the time on it
-    const soon = () => { timer ||= setTimeout(() => { const t = performance.now(); timer = 0; this.#refresh(); pause = Math.max(120, (performance.now() - t) * 8); }, pause); };
+    const soon = () => { if (this.dragging) return; timer ||= setTimeout(() => { const t = performance.now(); timer = 0; this.#refresh(); pause = Math.max(120, (performance.now() - t) * 8); }, pause); };
     lib.on("change", soon); lib.on("text", soon);
     sync.on("status", () => { this.#rail(); this.#chip(); });
     sync.on("progress", id => this.#tileStatus(id));
     sync.on("notice", t => toast(t, { ms: 9000 }));
+    sync.on("folder", ({ old, id }) => { // it is in Drive now and got its lasting id
+      if (this.view === `f:${old}`) this.view = `f:${id}`;
+      if (this.here === old) this.here = id;
+      if (this.open.delete(old)) this.open.add(id);
+      if (this.picked?.delete(`f:${old}`)) this.picked.add(`f:${id}`);
+    });
     let told = 0;
     lib.on("trouble", e => { if (Date.now() - told < 20000) return; told = Date.now(); toast(e.name === "QuotaExceededError" ? "This device is out of space, so your latest writing is not stored yet. Free some space: it is tried again every few seconds." : "Your latest writing could not be stored on this device. Trying again.", { kind: "bad", ms: 12000 }); });
     indexer.on("change", () => this.#rail());
+    let held = 0; // while something is dragged, the browser reports it all the time. When it stops and the mouse moves freely, the end got lost.
+    addEventListener("dragstart", () => { held = performance.now(); }, true);
+    addEventListener("dragover", () => { held = performance.now(); }, true);
+    addEventListener("pointermove", e => { if (this.dragging && !e.buttons && performance.now() - held > 1200) this.#dropped(); });
+    document.addEventListener("keydown", e => { if (e.key === "Escape" && this.picked && !document.querySelector("dialog, .menu")) { this.picked = null; this.#library(true); } });
     let on = auth.connected;
     auth.on("change", () => { if (on !== auth.connected) { on = auth.connected; this.show(this.view === "setup" ? "all" : this.view); } }); // not when the sign-in is only renewed
   }
-  show(view = this.view, extra) {
+  show(view = this.view, extra, back) {
+    if (view.startsWith("f:")) view = `f:${sync.now(view.slice(2))}`;
+    if (view.startsWith("f:") && !lib.place(view.slice(2))) view = "all";
+    const same = view === this.view;
+    if (!same) { this.picked = null; if (!back) history.pushState({ view }, ""); } // so that going back leads to the folder before
     this.view = view;
+    if (view === "all" || view.startsWith("f:")) { this.here = view === "all" ? "" : view.slice(2); for (const f of lib.path(this.here)) this.open.add(f.id); }
     this.#rail();
     if (PREVIEW && (view === "drive" || view === "setup")) this.#noDrive();
     else if (view === "drive") this.#drive(extra);
     else if (view === "search") this.#search(extra);
     else if (view === "settings") this.#settings();
     else if (view === "setup") this.#setup();
-    else this.#library();
+    else return this.#library(same);
     this.main.scrollTop = 0;
   }
+  back(view) { if (view !== this.view) this.show(view, undefined, true); }
   async #setup() {
     fill(this.main, this.#top("One-time setup"), setupView(() => this.show(auth.connected ? "all" : "setup")));
     if (!auth.configured && (await auth.look()) && this.view === "setup") { this.show("all"); toast("This copy is registered now. Sign in with Google to start."); }
@@ -62,20 +84,24 @@ export class Shelf {
 
   // ---------- navigation ----------
   #rail() {
+    if (this.dragging) return;
     const item = (id, ic, label, n) => h(`button.nav${this.view === id ? ".on" : ""}`, { type: "button", "aria-current": this.view === id ? "page" : null, onclick: () => this.show(id) }, icon(ic, 20), h("span", label), n > 0 && h("em", String(n)));
-    const docs = [...lib.docs.values()].filter(d => !d.trash), local = docs.filter(d => d.local).length;
-    const count = new Map(), path = new Set(); // PDFs per folder; the folders that lead to the open one
-    for (const d of docs) count.set(d.parent, (count.get(d.parent) || 0) + 1);
-    if (this.view.startsWith("f:")) for (let f = lib.folders.get(this.view.slice(2)); f && !path.has(f.id); f = lib.folders.get(f.parent)) path.add(f.id);
-    const under = new Map();
-    for (const f of lib.folders.values()) under.set(f.parent, [...(under.get(f.parent) || []), f]);
-    const tree = (parent, depth) => (under.get(parent) || []).sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true })).flatMap(f => { const b = item(`f:${f.id}`, "folder", f.name, count.get(f.id)); b.style.paddingInlineStart = `${14 + depth * 14}px`; return [b, ...(depth < 6 && path.has(f.id) ? tree(f.id, depth + 1) : [])]; });
-    const folders = lib.root ? tree(lib.root, 0) : [];
-    const b = indexer.busy;
-    fill(this.rail, h(".brand", h("img", { src: "icons/icon.svg", alt: "", width: 30, height: 30 }), h("b", "InkShelf")), item("all", "grid", "All PDFs", docs.length), local > 0 && item("device", "device", "Only on this device", local), item("drive", "drive", "Open from Google Drive"), item("search", "search", "Search all PDFs"), ...(folders.length ? [h("p.rhead", "Folders"), ...folders] : []), h(".grow"), b ? h(".jobline", h("span", `Reading text: ${b.done + 1} of ${b.total}`), h(".bar", h("i", { style: { width: `${(b.done / b.total) * 100}%` } }))) : "", this.#state(), item("settings", "settings", "Settings"));
+    const local = [...lib.docs.values()].filter(d => d.local && !d.trash).length, { kids, total } = lib.tree(), b = indexer.busy;
+    const branch = (place, name, depth) => { // a folder, and the folders in it when it is unfolded
+      const list = kids.get(place), open = this.open.has(place), nav = item(place ? `f:${place}` : "all", place ? "folder" : "shelf", name, total.get(place));
+      nav.style.setProperty("--deep", depth);
+      nav.title = name;
+      this.#target(nav, place);
+      if (place) this.#grip(nav, `f:${place}`);
+      const twist = list.length > 0 && h(`button.twist${open ? ".open" : ""}`, { type: "button", "aria-label": `${open ? "Hide" : "Show"} the folders in ${name}`, "aria-expanded": String(open), onclick: () => { if (open) this.open.delete(place); else this.open.add(place); this.#rail(); } }, icon("down", 14));
+      return [h(".branch", nav, twist), ...(open ? list.flatMap(f => branch(f.id, f.name, Math.min(depth + 1, 7))) : [])];
+    };
+    const at = this.rail.scrollTop;
+    fill(this.rail, h(".brand", h("img", { src: "icons/icon.svg", alt: "", width: 30, height: 30 }), h("b", "InkShelf")), ...branch("", HOME, 0), local > 0 && item("device", "device", "Only on this device", local), item("drive", "drive", "Open from Google Drive"), item("search", "search", "Search all PDFs"), h(".grow"), b ? h(".jobline", h("span", `Reading text: ${b.done + 1} of ${b.total}`), h(".bar", h("i", { style: { width: `${(b.done / b.total) * 100}%` } }))) : "", this.#state(), item("settings", "settings", "Settings"));
+    this.rail.scrollTop = at;
     const tab = (id, ic, label, on) => h(`button${on ? ".on" : ""}`, { type: "button", "aria-current": on ? "page" : null, onclick: () => this.show(id) }, icon(ic, 24), h("span", label));
     const inLib = this.view === "all" || this.view === "device" || this.view.startsWith("f:");
-    fill(this.tabs, tab("all", "grid", "Library", inLib), tab("drive", "drive", "Drive", this.view === "drive"), tab("search", "search", "Search", this.view === "search"), tab("settings", "settings", "Settings", this.view === "settings" || this.view === "setup"));
+    fill(this.tabs, tab("all", "shelf", HOME, inLib), tab("drive", "drive", "Google Drive", this.view === "drive"), tab("search", "search", "Search", this.view === "search"), tab("settings", "settings", "Settings", this.view === "settings" || this.view === "setup"));
   }
   #state() {
     const s = sync.status, left = sync.pending(), map = { off: ["cloudoff", "Not signed in"], auth: ["warn", "Sign in again"], offline: ["cloudoff", left ? `Offline, ${left} to upload` : "Offline"], busy: ["sync", s.text || "Syncing"], ok: left ? ["cloudup", `${left} to upload`] : ["cloudok", "In sync with Drive"], warn: ["warn", [...lib.docs.values()].some(d => d.err === FULL) ? FULL : "Some PDFs did not sync"], error: ["warn", "Sync problem"] }, [ic, label] = map[s.state] || map.off;
@@ -85,24 +111,190 @@ export class Shelf {
   signIn() { if (auth.configured && !PREVIEW) auth.signIn().catch(e => toast(e.message, { kind: "bad" })); else this.show("setup"); }
   #top(title, ...right) { return h("header.topbar", h("h1", title), h(".grow"), this.#state(), ...right); }
 
-  // ---------- library ----------
+  // ---------- InkShelf Drive: folders, and the PDFs in them ----------
   #library(keep) {
-    const top = keep ? this.main.scrollTop : 0, folder = this.view.startsWith("f:") ? lib.folders.get(this.view.slice(2)) : null;
-    if (this.view.startsWith("f:") && !folder) return this.show("all");
-    let docs = [...lib.docs.values()].filter(d => !d.trash && (this.view === "device" ? d.local : folder ? d.parent === folder.id : true));
-    const by = { opened: (a, b) => Math.max(b.opened || 0, b.added || 0) - Math.max(a.opened || 0, a.added || 0), name: (a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }), added: (a, b) => (b.added || 0) - (a.added || 0) };
+    const top = keep ? this.main.scrollTop : 0, place = this.view.startsWith("f:") ? this.view.slice(2) : "", folder = lib.folders.get(place), device = this.view === "device";
+    if (place && !lib.place(place)) return this.show("all");
+    const tree = lib.tree(), { kids, total } = tree, deep = settings.flat && !device;
+    const docs = device ? [...lib.docs.values()].filter(d => d.local && !d.trash) : deep ? [...lib.inside(place, tree)].flatMap(id => tree.docs.get(id)) : tree.docs.get(place);
+    const by = { opened: (a, b) => Math.max(b.opened || 0, b.added || 0) - Math.max(a.opened || 0, a.added || 0), name: byName, added: (a, b) => (b.added || 0) - (a.added || 0) };
     docs.sort(by[settings.sort] || by.opened);
-    const title = folder ? folder.name : this.view === "device" ? "Only on this device" : "All PDFs";
-    const kids = folder || this.view === "all" ? [...lib.folders.values()].filter(f => f.parent === (folder?.id || lib.root) && lib.root).sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true })) : [];
-    const parts = [this.#top(title, btn(settings.view === "grid" ? "list" : "grid", settings.view === "grid" ? "Show as a list" : "Show covers", async () => { await settings.set("view", settings.view === "grid" ? "list" : "grid"); this.#library(true); }), btn("sort", "Sort", e => menu(e.currentTarget, [["opened", "Last opened"], ["name", "Name"], ["added", "Date added"]].map(([k, label]) => ({ icon: { opened: "clock", name: "text", added: "plus" }[k], label, on: settings.sort === k, run: async () => { await settings.set("sort", k); this.#library(true); } })), { title: "Sort by" })), h("button.primary.add", { type: "button", onclick: e => this.add(e.currentTarget) }, icon("plus", 20), h("span", "Add PDF")))];
+    this.far = deep || device; // the PDFs are from several folders: say which
+    for (const k of this.picked || []) if (!(k.startsWith("f:") ? lib.place(k.slice(2)) : lib.docs.has(k) && !lib.docs.get(k).trash)) this.picked.delete(k); // gone in the meantime
+    this.shown = [...(device ? [] : kids.get(place).map(f => `f:${f.id}`)), ...docs.map(d => d.id)]; // for Select all
+    const parts = [this.picked ? this.#picking() : this.#top(folder && place ? folder.name : device ? "Only on this device" : HOME,
+      btn(settings.view === "grid" ? "list" : "grid", settings.view === "grid" ? "Show as a list" : "Show covers", () => this.#look("view", settings.view === "grid" ? "list" : "grid"), { className: "ib roomy" }),
+      btn("sort", "Sort and view", e => this.#sortMenu(e.currentTarget, device)),
+      this.shown.length > 0 && btn("select", "Select several", () => this.#pick(), { className: "ib selects" }),
+      !device && lib.docs.size + lib.folders.size > 0 && h("button.plain.newfold", { type: "button", onclick: () => this.#newFolder(place) }, icon("folderadd", 20), h("span", "New folder")),
+      h("button.primary.add", { type: "button", onclick: e => this.add(e.currentTarget) }, icon("plus", 20), h("span", "Add PDF")))];
+    if (place) parts.push(this.#crumbs(place));
     if (!auth.connected && lib.docs.size && !PREVIEW) parts.push(h(".banner", icon("cloud", 24), h("p", auth.who ? "Google Drive is signed out. You can keep reading and writing, everything syncs after you sign in." : "Sign in to open PDFs from Google Drive and keep every device in sync."), h("button.primary.small", { type: "button", onclick: () => this.signIn() }, "Sign in with Google")));
-    if (kids.length || folder) parts.push(h(".folders", folder && h("button.fold", { type: "button", onclick: () => this.show(folder.parent && folder.parent !== lib.root ? `f:${folder.parent}` : "all") }, icon("back", 18), h("span", "Back")), ...kids.map(f => h("button.fold", { type: "button", onclick: () => this.show(`f:${f.id}`), oncontextmenu: e => { e.preventDefault(); this.#folderMenu(e.currentTarget, f); } }, icon("folder", 20), h("span", f.name)))));
-    if (docs.length) parts.push(settings.view === "grid" ? h(".covers", docs.map(d => this.#same(d, this.#tile))) : h(".rows", docs.map(d => this.#same(d, this.#row))));
-    else parts.push(this.#empty(folder));
+    if (!device && kids.get(place).length) parts.push(h(".folders", kids.get(place).map(f => this.#card(f, total.get(f.id), kids.get(f.id).length))));
+    if (docs.length) parts.push(settings.view === "grid" ? h(`.covers${this.picked ? ".picking" : ""}`, docs.map(d => this.#same(d, this.#tile))) : h(`.rows${this.picked ? ".picking" : ""}`, docs.map(d => this.#same(d, this.#row))));
+    else if (device || !kids.get(place).length) parts.push(this.#empty(place));
+    else parts.push(h("p.empty", total.get(place) ? "The PDFs are in the folders above." : "No PDFs here yet."));
     fill(this.main, ...parts);
     this.main.scrollTop = top;
   }
-  #empty(folder) {
+  async #look(key, value) { await settings.set(key, value); this.#library(true); }
+  #sortMenu(a, device) {
+    menu(a, [
+      ...[["opened", "clock", "Last opened"], ["name", "text", "Name"], ["added", "plus", "Date added"]].map(([k, ic, label]) => ({ icon: ic, label, on: settings.sort === k, run: () => this.#look("sort", k) })),
+      "-",
+      { icon: "grid", label: "Covers", on: settings.view === "grid", run: () => this.#look("view", "grid") }, { icon: "list", label: "List", on: settings.view === "list", run: () => this.#look("view", "list") },
+      ...(innerWidth <= 700 && this.shown.length ? ["-", { icon: "select", label: "Select several", run: () => this.#pick() }] : []),
+      ...(device ? [] : ["-", { icon: "folder", label: "Show PDFs of subfolders too", hint: "All in one list, whatever folder they are in", on: !!settings.flat, run: () => this.#look("flat", !settings.flat) }]),
+    ], { title: "Sort and view" });
+  }
+  #crumbs(place) { // the way back up; PDFs can be dropped here too
+    const step = (id, name) => { const b = h("button", { type: "button", onclick: () => this.show(id ? `f:${id}` : "all") }, name); this.#target(b, id); return b; };
+    return h("nav.crumbs.way", { "aria-label": "Folders" }, icon("back", 16), step("", HOME), ...lib.path(place).slice(0, -1).flatMap(f => [h("i", "/"), step(f.id, f.name)]));
+  }
+  #count(n, dirs, and = ", ") { return [dirs > 0 && `${dirs} ${dirs === 1 ? "folder" : "folders"}`, n > 0 && `${n} ${n === 1 ? "PDF" : "PDFs"}`].filter(Boolean).join(and) || "Empty"; }
+  #card(f, n, dirs) {
+    const key = `f:${f.id}`, on = this.picked?.has(key);
+    const el = h(`.fold${on ? ".chosen" : ""}`, { dataset: { f: f.id }, oncontextmenu: e => { e.preventDefault(); if (!this.picked) this.#folderMenu(el.lastChild, f); } },
+      h("button.fopen", { type: "button", "aria-pressed": this.picked ? String(!!on) : null, onclick: e => this.#tap(e, key, () => this.show(key)) }, icon("folder", 28), h("span", h("b", f.name), h("small", this.#count(n, dirs)))),
+      this.picked ? h("i.tick", on && icon("check", 16)) : btn("more", `Options for the folder ${f.name}`, e => this.#folderMenu(e.currentTarget, f), { className: "ib tm" }));
+    this.#grip(el, key);
+    this.#target(el, f.id);
+    return el;
+  }
+
+  // ---------- selecting several ----------
+  #pick(key) { this.picked = new Set(key ? [key] : []); this.#library(true); }
+  #tap(e, key, open) {
+    if (!this.picked) { if (e.metaKey || (e.ctrlKey && !/Mac/.test(navigator.platform))) this.#pick(key); else open(); return; }
+    if (!this.picked.delete(key)) this.picked.add(key);
+    this.#library(true);
+  }
+  #picking() {
+    const keys = [...this.picked], n = keys.length, all = n > 0 && this.shown.every(k => this.picked.has(k));
+    return h("header.topbar.picks", btn("close", "Done", () => { this.picked = null; this.#library(true); }), h("h1", n ? `${n} selected` : "Select PDFs or folders"), h(".grow"),
+      h("button.plain.small", { type: "button", onclick: () => { this.picked = new Set(all ? [] : this.shown); this.#library(true); } }, all ? "Select none" : "Select all"),
+      h("button.plain.small", { type: "button", disabled: !n, onclick: () => this.#moveTo(keys) }, icon("folder", 18), h("span", "Move")),
+      h("button.plain.small.bad", { type: "button", disabled: !n, onclick: () => this.#remove(keys) }, icon("trash", 18), h("span", "Delete")));
+  }
+
+  // ---------- moving ----------
+  #what(keys) { // "Braunwald chapter", "3 PDFs", "2 folders and 1 PDF"
+    if (keys.length === 1) { const k = keys[0]; return `"${k.startsWith("f:") ? lib.folders.get(k.slice(2))?.name : cleanName(lib.docs.get(k)?.name)}"`; }
+    const dirs = keys.filter(k => k.startsWith("f:")).length, n = keys.length - dirs;
+    return [dirs && `${dirs} ${dirs === 1 ? "folder" : "folders"}`, n && `${n} ${n === 1 ? "PDF" : "PDFs"}`].filter(Boolean).join(" and ");
+  }
+  #fits(key, place) {
+    if (!key.startsWith("f:")) { const d = lib.docs.get(key); return !!d && lib.place(d.parent) !== place; }
+    const id = key.slice(2), f = lib.folders.get(id);
+    return !!f && lib.place(f.parent) !== place && !lib.inside(id).has(place);
+  }
+  async #put(keys, place, undo = true) {
+    keys = keys.filter(k => this.#fits(k, place));
+    if (!keys.length) return;
+    const was = new Map(keys.map(k => [k, lib.place((k.startsWith("f:") ? lib.folders.get(k.slice(2)) : lib.docs.get(k)).parent)]));
+    this.picked = null;
+    await sync.move(keys.map(k => lib.docs.get(k)).filter(Boolean), place);
+    for (const k of keys) if (k.startsWith("f:")) await sync.moveFolder(k.slice(2), place);
+    this.#refresh();
+    if (undo) toast(`${this.#what(keys)} moved to ${lib.folders.get(lib.place(place))?.name || HOME}`, { action: "Undo", ms: 7000, run: async () => { for (const from of new Set(was.values())) await this.#put(keys.filter(k => was.get(k) === from).map(k => (k.startsWith("f:") ? `f:${sync.now(k.slice(2))}` : k)), sync.now(from), false); } });
+  }
+  async #moveTo(keys) {
+    const not = new Set(keys.filter(k => k.startsWith("f:")).flatMap(k => [...lib.inside(k.slice(2))]));
+    const place = await this.pickPlace(`Move ${this.#what(keys)}`, "Move here", { not, at: this.view.startsWith("f:") ? this.view.slice(2) : "" });
+    if (place !== null) this.#put(keys, place);
+  }
+  // Choosing a folder. Resolves with its id, "" for the top, or null.
+  pickPlace(title, yes, { not = new Set(), at = "" } = {}) {
+    return new Promise(done => {
+      const list = h(".dlist.places2", { role: "listbox", "aria-label": "Folders" });
+      const label = h("span");
+      let sel = not.has(at) ? "" : at, out = null;
+      const draw = show => {
+        const { kids, total } = lib.tree();
+        const row = (id, name, depth) => h(`button.drow${id === sel ? ".on" : ""}`, { type: "button", role: "option", "aria-selected": String(id === sel), style: { paddingInlineStart: `${8 + Math.min(depth, 8) * 20}px` }, onclick: () => { sel = id; draw(); } }, icon(id ? "folder" : "shelf", 20), h("span.name", name), h("small", total.get(id) || ""));
+        const walk = (id, depth) => kids.get(id).filter(f => !not.has(f.id)).flatMap(f => [row(f.id, f.name, depth), ...walk(f.id, depth + 1)]);
+        sel = lib.place(sync.now(sel));
+        const top = list.scrollTop;
+        fill(list, row("", HOME, 0), ...walk("", 1));
+        list.scrollTop = top;
+        label.textContent = `New folder in ${lib.folders.get(sel)?.name || HOME}`;
+        if (show) list.querySelector(".on")?.scrollIntoView({ block: "center" });
+      };
+      const stop = sync.on("folder", () => draw());
+      dialog({ title, body: h("div", list, h("button.linky.infold", { type: "button", onclick: async () => { const id = await this.#newFolder(sel); if (id) { sel = id; draw(true); } } }, icon("folderadd", 18), label)), actions: [{ label: "Cancel" }, { label: yes, kind: "primary", run: () => { out = lib.place(sync.now(sel)); } }], onclose: () => { stop(); done(out); } });
+      draw(true);
+    });
+  }
+  // Dragging with the mouse, or on an iPad with the finger held down
+  #grip(el, key) {
+    el.draggable = true;
+    el.addEventListener("dragstart", e => {
+      e.stopPropagation();
+      const keys = this.picked?.has(key) ? [...this.picked] : [key], what = this.#what(keys).replace(/^"|"$/g, "");
+      this.dragging = keys;
+      e.dataTransfer.effectAllowed = "move";
+      e.dataTransfer.setData("text/plain", what);
+      const chip = document.body.appendChild(h(".chipdrag", icon(keys.length === 1 && !key.startsWith("f:") ? "file" : "folder", 18), h("span", what)));
+      e.dataTransfer.setDragImage(chip, 18, 20);
+      setTimeout(() => chip.remove());
+      document.body.classList.add("moving");
+    });
+    el.addEventListener("dragend", () => this.#dropped());
+  }
+  #dropped() {
+    this.dragging = null;
+    document.body.classList.remove("moving");
+    document.querySelectorAll(".over").forEach(x => x.classList.remove("over"));
+    this.#refresh();
+  }
+  #target(el, place) {
+    const ok = () => !!this.dragging?.some(k => this.#fits(k, place));
+    const over = e => { if (!ok()) return; e.preventDefault(); e.stopPropagation(); e.dataTransfer.dropEffect = "move"; el.classList.add("over"); };
+    el.addEventListener("dragenter", over);
+    el.addEventListener("dragover", over);
+    el.addEventListener("dragleave", e => { if (!el.contains(e.relatedTarget)) el.classList.remove("over"); });
+    el.addEventListener("drop", e => { if (!ok()) return; e.preventDefault(); e.stopPropagation(); el.classList.remove("over"); const keys = this.dragging; this.dragging = null; this.#put(keys, place); });
+  }
+
+  // ---------- folders ----------
+  async #newFolder(place = "") {
+    const name = (await askText(place ? `New folder in ${lib.folders.get(sync.now(place))?.name || HOME}` : "New folder", { yes: "Create" }))?.trim();
+    if (!name) return null;
+    const twin = lib.tree().kids.get(lib.place(sync.now(place))).find(f => f.name.toLowerCase() === name.toLowerCase());
+    if (twin) { toast(`There is already a folder "${twin.name}" here.`); return twin.id; }
+    this.open.add(lib.place(sync.now(place)));
+    return sync.newFolder(name, sync.now(place));
+  }
+  #folderMenu(a, f) {
+    const key = `f:${f.id}`;
+    menu(a, [
+      { icon: "folder", label: "Open", run: () => this.show(key) },
+      { icon: "folderadd", label: "New folder inside", run: async () => { if (await this.#newFolder(f.id)) this.show(key); } },
+      { icon: "rename", label: "Rename", run: async () => { const v = await askText("Rename folder", { value: f.name, yes: "Rename" }); if (v?.trim()) sync.renameFolder(sync.now(f.id), v.trim()); } },
+      { icon: "move", label: "Move to folder", run: () => this.#moveTo([key]) },
+      { icon: "select", label: "Select several", run: () => this.#pick(key) },
+      !f.up && auth.connected && { icon: "drive", label: "Show in Google Drive", run: () => open(`https://drive.google.com/drive/folders/${f.id}`, "_blank", "noopener") },
+      "-",
+      { icon: "trash", label: "Delete", danger: true, run: () => this.#remove([key]) },
+    ], { title: f.name });
+  }
+  async #remove(keys) { // PDFs and folders, one or many
+    const dirs = keys.filter(k => k.startsWith("f:")).map(k => k.slice(2)), all = new Set(dirs.flatMap(id => [...lib.inside(id)]));
+    const inIt = [...lib.docs.values()].filter(d => !d.trash && all.has(d.parent)), single = keys.map(k => lib.docs.get(k)).filter(d => d && !all.has(d.parent)), docs = [...inIt, ...single];
+    const only = docs.filter(d => !d.driveId).length, n = docs.length, more = all.size - dirs.length, one = docs[0];
+    const text = !dirs.length && n === 1 ? (only ? `"${cleanName(one.name)}" exists only on this device. Deleting it cannot be undone.` : `"${cleanName(one.name)}" and its annotations move to Google Drive's trash. You can restore them there for 30 days. The original you copied it from is not affected.`)
+      : [dirs.length === 1 && keys.length === 1 && `"${lib.folders.get(dirs[0]).name}" ${n || more ? `contains ${this.#count(n, more, " and ")}.` : "is empty."}`, dirs.length && keys.length > 1 && `${n || more ? `They contain ${this.#count(n, more, " and ")} in all.` : "They are empty."}`,
+        n > only && "Everything moves to Google Drive's trash, where you can restore it for 30 days. The originals you copied from are not affected.", only > 0 && `${only} ${only === 1 ? "PDF exists" : "PDFs exist"} only on this device and cannot be restored.`].filter(Boolean).join(" ");
+    if (!(await ask(`Delete ${dirs.length === 1 && keys.length === 1 ? "this folder" : keys.length === 1 ? "this PDF" : this.#what(keys)}?`, text, "Delete", { danger: true }))) return;
+    this.picked = null;
+    try {
+      for (const d of single) await sync.remove(d);
+      for (const id of dirs) if (lib.folders.has(sync.now(id))) await sync.removeFolder(sync.now(id));
+    } catch (e) { toast(e.name === "Offline" || e.name === "AuthNeeded" ? "Folders can be deleted when this device is online and signed in to Google Drive." : `Not deleted: ${e.message}`, { kind: "bad", ms: 7000 }); }
+    this.#refresh();
+  }
+
+  #empty(folder) { // the id of the folder, "" at the top
     if (PREVIEW) return h(".welcome", h("h2", "Try writing on a PDF"), h("p", "Open one from this device, or start with an empty notebook. Drag past the last page to add another one. This preview has no Google Drive."), h(".actions", h("button.primary", { type: "button", onclick: () => this.pick() }, "Open a PDF from this device"), h("button.plain", { type: "button", onclick: () => this.#notebook("My first notebook", "lined") }, "Start an empty notebook"), h("button.plain", { type: "button", onclick: () => this.#notebook("Picture boxes", "box22") }, "Try picture boxes")));
     if (!auth.connected && this.view === "all") return h(".welcome",
       h(".sheetpic", { html: `<svg viewBox="0 0 300 190" role="img" aria-label="A page with a highlighted line and handwriting"><rect x="42" y="8" width="150" height="182" fill="#fff" stroke="#C9D3E6"/><g stroke="#C9D3E6" stroke-width="6"><path d="M60 34h84M60 52h112M60 88h112M60 106h96M60 142h112M60 160h70"/></g><path d="M58 70h104" stroke="#FFE552" stroke-width="15"/><path d="M60 70h100" stroke="#17233B" stroke-width="5"/><path d="M206 62c14-18 26-20 28-8s-16 22-14 34 20-4 26-14 14-14 14-2-10 16-6 22 14-4 20-12" fill="none" stroke="#1F49C7" stroke-width="3.500" stroke-linecap="round"/><path d="M206 128l70 0" stroke="#D8343B" stroke-width="3" stroke-linecap="round"/><path d="M170 70c16 0 20-4 30-8" fill="none" stroke="#1F49C7" stroke-width="2" stroke-linecap="round"/></svg>` }),
@@ -111,12 +303,12 @@ export class Shelf {
       h(".actions", h("button.primary", { type: "button", onclick: () => this.signIn() }, "Sign in with Google"), h("button.plain", { type: "button", onclick: () => this.pick() }, "Open a PDF from this device")),
       isIOS && !isStandalone ? h("p.fine", "On iPhone and iPad, add InkShelf to the Home Screen first (Share, then Add to Home Screen) and sign in there. The app on the Home Screen keeps its own sign-in.") : "",
       auth.configured ? h("button.linky", { type: "button", onclick: () => connectDevice.choose(() => this.show("all")) }, "Use a code from another device") : "");
-    return h(".welcome", h("h2", folder ? "This folder is empty" : "No PDFs here yet"), h("p", folder ? "Add a PDF here, or move one from the library." : "Open a PDF from Google Drive or from this device to start."), h(".actions", h("button.primary", { type: "button", onclick: () => this.show("drive") }, "Open from Google Drive"), h("button.plain", { type: "button", onclick: () => this.pick() }, "Open from this device")));
+    return h(".welcome", h("h2", folder ? "This folder is empty" : "No PDFs here yet"), h("p", folder ? "Add a PDF here, or move one here: drag it onto this folder, or choose Move to folder in its menu." : "Open a PDF from Google Drive or from this device to start."), h(".actions", h("button.primary", { type: "button", onclick: () => this.show("drive") }, "Open from Google Drive"), h("button.plain", { type: "button", onclick: () => this.pick() }, "Open from this device")));
   }
   #cover(d) {
     const box = h(".cover"), at = d.coverAt || 0;
     let asked = false;
-    const show = (src, plan) => { const im = h("img", { alt: "", decoding: "async", referrerPolicy: "no-referrer" }); im.onload = () => fill(box, im); im.onerror = () => plan?.(); im.src = src; };
+    const show = (src, plan) => { const im = h("img", { alt: "", decoding: "async", referrerPolicy: "no-referrer" }); im.draggable = false; im.onload = () => fill(box, im); im.onerror = () => plan?.(); im.src = src; };
     // The cover stored here; else Drive's own preview picture, whose address expires after some hours
     const stored = async () => {
       const b = await db.get("thumbs", d.id).catch(() => null);
@@ -143,47 +335,70 @@ export class Shelf {
     return d.pin ? h("i.badge", { title: "Kept on this device" }, icon("pin", 17)) : "";
   }
   #meta(d) { return d.err ? "Not uploaded" : d.pages && d.opened ? `Page ${(d.last || 0) + 1} of ${d.pages}` : d.pages ? `${d.pages} pages` : fmtBytes(d.size); }
+  #where(d) { return this.far ? lib.folders.get(lib.place(d.parent))?.name || HOME : ""; }
   #kept = new Map(); // id -> tile or row, so that redrawing a big library is quick
   #same(d, make) {
-    const p = sync.progress.get(d.id), look = [settings.view, d.name, this.#meta(d), d.coverAt, d.err, d.note, d.local, d.up, d.edited, (d.inkRev || 0) === (d.inkPushed || 0), d.has, d.pin, p?.kind, settings.publish, settings.view === "list" && fmtAgo(d.opened || d.mtime)].join("\n"), old = this.#kept.get(d.id);
+    const p = sync.progress.get(d.id), look = [settings.view, d.name, this.#meta(d), d.coverAt, d.err, d.note, d.local, d.up, d.edited, (d.inkRev || 0) === (d.inkPushed || 0), d.has, d.pin, p?.kind, settings.publish, settings.view === "list" && fmtAgo(d.opened || d.mtime), this.#where(d), this.picked ? this.picked.has(d.id) : ""].join("\n"), old = this.#kept.get(d.id);
     if (old?.look === look) return old.el;
     const el = make.call(this, d);
     this.#kept.set(d.id, { look, el });
     return el;
   }
   #tile(d) {
-    return h(".tile", { dataset: { id: d.id }, oncontextmenu: e => { e.preventDefault(); this.docMenu(e.currentTarget.querySelector(".tm"), d); } },
-      h("button.stand", { type: "button", "aria-label": `Open ${cleanName(d.name)}`, onclick: () => this.openDoc(d) }, this.#cover(d)),
-      h(".cap", h("button.name", { type: "button", tabIndex: -1, title: cleanName(d.name), onclick: () => this.openDoc(d) }, cleanName(d.name)), h(".sub", h("span", this.#meta(d)), h("span.st", this.#badge(d)), btn("more", `Options for ${cleanName(d.name)}`, e => this.docMenu(e.currentTarget, d), { className: "ib tm" }))));
+    const name = cleanName(d.name), on = this.picked?.has(d.id), go = e => this.#tap(e, d.id, () => this.openDoc(d)), where = this.#where(d);
+    const el = h(`.tile${on ? ".chosen" : ""}`, { dataset: { id: d.id }, oncontextmenu: e => { e.preventDefault(); if (!this.picked) this.docMenu(e.currentTarget.querySelector(".tm"), d); } },
+      h("button.stand", { type: "button", "aria-label": this.picked ? `Select ${name}` : `Open ${name}`, "aria-pressed": this.picked ? String(!!on) : null, onclick: go }, this.#cover(d), this.picked && h("i.tick", on && icon("check", 16))),
+      h(".cap", h("button.name", { type: "button", tabIndex: -1, title: name, onclick: go }, name), where && h("small.where", { title: lib.path(d.parent).map(f => f.name).join(" / ") }, icon("folder", 14), h("span", where)), h(".sub", h("span", this.#meta(d)), h("span.st", this.#badge(d)), !this.picked && btn("more", `Options for ${name}`, e => this.docMenu(e.currentTarget, d), { className: "ib tm" }))));
+    this.#grip(el, d.id);
+    return el;
   }
   #row(d) {
-    return h(".line", { dataset: { id: d.id } }, h("button.lopen", { type: "button", onclick: () => this.openDoc(d) }, this.#cover(d), h("span.name", cleanName(d.name)), h("small", this.#meta(d)), h("small.when", fmtAgo(d.opened || d.mtime))), h("span.st", this.#badge(d)), btn("more", `Options for ${cleanName(d.name)}`, e => this.docMenu(e.currentTarget, d)));
+    const name = cleanName(d.name), on = this.picked?.has(d.id), where = this.#where(d);
+    const el = h(`.line${on ? ".chosen" : ""}`, { dataset: { id: d.id }, oncontextmenu: e => { e.preventDefault(); if (!this.picked) this.docMenu(e.currentTarget.lastChild, d); } }, this.picked && h("i.tick", on && icon("check", 16)),
+      h("button.lopen", { type: "button", "aria-pressed": this.picked ? String(!!on) : null, onclick: e => this.#tap(e, d.id, () => this.openDoc(d)) }, this.#cover(d), h("span.name", name), h("small", where ? `${this.#meta(d)}, in ${where}` : this.#meta(d)), h("small.when", fmtAgo(d.opened || d.mtime))), h("span.st", this.#badge(d)), !this.picked && btn("more", `Options for ${name}`, e => this.docMenu(e.currentTarget, d)));
+    this.#grip(el, d.id);
+    return el;
   }
   #tileStatus(id) { const d = lib.docs.get(id); if (d) for (const el of this.main.querySelectorAll(`[data-id="${CSS.escape(id)}"] .st`)) fill(el, this.#badge(d)); }
 
   // ---------- adding ----------
   add(anchor) {
-    const here = this.view.startsWith("f:") ? this.view.slice(2) : "";
     menu(anchor, [
       { icon: "drive", label: "From Google Drive", hint: "My Drive, shared folders, shortcuts", run: () => this.show("drive") },
       { icon: "device", label: "From this device", hint: settings.importTo === "drive" ? "Also uploaded to Drive" : "Stays on this device", run: () => this.pick() },
+      !isIOS && "webkitdirectory" in HTMLInputElement.prototype && { icon: "folder", label: "Folder from this device", hint: "With its subfolders", run: () => this.pick(true) },
       { icon: "link", label: "From a Drive link", hint: "Paste the link of a shared PDF", off: !auth.connected, run: () => this.fromLink() },
       "-",
-      { icon: "note", label: "New notebook", hint: "Lined, dotted, or with boxes for pictures", items: papers(async k => { const name = await askText("New notebook", { value: `Notes ${new Date().toLocaleDateString("en-CA")}`, yes: "Create" }); if (name) this.#notebook(name, k, here); }) },
-      { icon: "folderadd", label: "New folder", off: !auth.connected, run: async () => { const name = await askText("New folder", { yes: "Create" }); if (name?.trim()) try { this.show(`f:${await sync.newFolder(name.trim(), here || lib.root)}`); } catch (e) { toast(`The folder was not created: ${e.message}`, { kind: "bad" }); } } },
-    ]);
+      { icon: "note", label: "New notebook", hint: "Lined, dotted, or with boxes for pictures", items: papers(async k => { const name = await askText("New notebook", { value: `Notes ${new Date().toLocaleDateString("en-CA")}`, yes: "Create" }); if (name) this.#notebook(name, k, sync.now(this.here)); }) },
+      { icon: "folderadd", label: "New folder", run: () => this.#newFolder(this.here).then(() => { if (this.view === "device") this.show(this.here ? `f:${this.here}` : "all"); }) },
+    ].filter(Boolean));
   }
   async #notebook(name, tpl, parent) { this.openDoc(await newNotebook(name, tpl, parent), { tool: BOXES[tpl] ? "read" : "pen" }); }
-  async pick() { const files = await chooseFiles({ accept: "application/pdf,.pdf", multiple: true }); if (files.length) this.importFiles(files); }
+  async pick(folder) { const files = await chooseFiles(folder ? { webkitdirectory: true } : { accept: "application/pdf,.pdf", multiple: true }); if (files.length) this.importFiles(files); }
+  // Files from this device. Those from a folder say where they were (webkitRelativePath, or the path a dropped folder gave them): the same folders are made here.
   async importFiles(files) {
-    const parent = this.view.startsWith("f:") ? this.view.slice(2) : undefined, pdfs = files.filter(f => f.type === "application/pdf" || /\.pdf$/i.test(f.name));
-    if (!pdfs.length) return toast("Only PDF files can be added.", { kind: "bad" });
-    let last = null;
+    const isPdf = f => f.type === "application/pdf" || /\.pdf$/i.test(f.name), pdfs = files.filter(isPdf), base = sync.now(this.here);
+    if (!pdfs.length) return toast(files.some(f => f.webkitRelativePath || f.path) ? "There are no PDFs in this folder." : "Only PDF files can be added.", { kind: "bad" });
     const big = pdfs.reduce((n, f) => Math.max(n, f.size), 0), shrink = settings.importTo === "drive" && !PREVIEW ? await chooseSize(pdfs.length === 1 ? cleanName(pdfs[0].name) : `The largest of these ${pdfs.length} PDFs`, big) : "";
-    for (const f of pdfs) try { last = await lib.importFile(f, { parent, shrink: f.size > 1e6 && shrink }); } catch (e) { toast(`${f.name}: ${e.message}`, { kind: "bad" }); }
+    const made = new Map([["", base]]); // folder path -> folder here
+    const folderFor = async path => {
+      if (!made.has(path)) {
+        const cut = path.lastIndexOf("/"), up = sync.now(await folderFor(cut < 0 ? "" : path.slice(0, cut))), name = path.slice(cut + 1), twin = lib.tree().kids.get(lib.place(up)).find(f => f.name === name);
+        made.set(path, twin ? twin.id : await sync.newFolder(name, up));
+      }
+      return made.get(path);
+    };
+    const note = pdfs.length > 5 && toast(`Adding ${pdfs.length} PDFs`, { ms: 3600000 });
+    let last = null, n = 0;
+    for (const f of pdfs) {
+      const path = (f.webkitRelativePath || f.path || "").split("/").slice(0, -1).join("/");
+      try { const parent = sync.now(await folderFor(path)); last = await lib.importFile(f, { parent: lib.place(parent) || lib.root, shrink: f.size > 1e6 && shrink }); n++; } catch (e) { toast(`${f.name}: ${e.message}`, { kind: "bad" }); }
+      note?.text?.(`Adding ${Math.min(n + 1, pdfs.length)} of ${pdfs.length} PDFs`);
+    }
+    note?.close?.();
     navigator.storage?.persist?.();
     if (last?.local && isWebKit && !isStandalone && !PREVIEW) toast(isIOS ? "This PDF exists only here. Add InkShelf to the Home Screen: Safari may delete website data after 7 days without use." : "This PDF exists only here. Add InkShelf to the Dock: Safari may delete website data after 7 days without use.", { ms: 12000 });
-    if (last && pdfs.length === 1) this.openDoc(last); else if (last) { toast(`${pdfs.length} PDFs added`); shrinker.run(); }
+    if (last && pdfs.length === 1) this.openDoc(last); else if (last) { toast(`${n} PDFs added${made.size > 1 ? `, with ${made.size - 1} ${made.size === 2 ? "folder" : "folders"}` : ""}`); shrinker.run(); }
   }
   async fromLink(text) {
     text ||= await askText("Open a Drive link", { label: "Google Drive link", hint: "In Google Drive: Share, Copy link", yes: "Open" });
@@ -199,11 +414,11 @@ export class Shelf {
       const f = typeof idOrFile === "string" ? await drive.get(idOrFile) : idOrFile;
       if (f.mimeType === FOLDER) { t.close(); return this.show("drive", { folder: f }); }
       if (f.mimeType !== "application/pdf" && f.mimeType !== SHORTCUT) throw new Error("this file is not a PDF");
-      t.text(`Copying to ${APP_FOLDER}`);
-      const { doc, copied } = await sync.adopt(f, this.view.startsWith("f:") ? this.view.slice(2) : "");
+      t.text(`Copying to ${lib.folders.get(lib.place(sync.now(this.here)))?.name || HOME}`);
+      const { doc, copied } = await sync.adopt(f, this.here), into = lib.folders.get(lib.place(doc.parent))?.name;
       t.close();
       if (copied) { const shrink = await chooseSize(cleanName(doc.name), doc.size); if (shrink) await lib.save(doc, { shrink }); }
-      if (copied) toast(`Copied to your ${APP_FOLDER} folder. The original stays as it is.`);
+      if (copied) toast(`Copied to ${into ? `the folder ${into}` : HOME}. The original stays as it is.`);
       this.openDoc(doc);
     } catch (e) { t.close(); toast(`Could not open it: ${e.message}`, { kind: "bad", ms: 8000 }); }
   }
@@ -214,7 +429,8 @@ export class Shelf {
     menu(a, [
       { icon: "file", label: "Open", run: () => this.openDoc(d) },
       { icon: "rename", label: "Rename", run: async () => { const v = await askText("Rename PDF", { value: cleanName(d.name), yes: "Rename" }); if (v?.trim()) sync.rename(d, v.trim()); } },
-      lib.folders.size > 1 && { icon: "folder", label: "Move to folder", items: [...lib.folders.values()].filter(f => f.id !== d.parent).map(f => ({ icon: "folder", label: f.id === lib.root ? `${f.name} (top)` : f.name, run: () => sync.move(d, f.id).catch(e => toast(`Not moved: ${e.message}`, { kind: "bad" })) })) },
+      { icon: "move", label: "Move to folder", hint: `Now in ${lib.folders.get(lib.place(d.parent))?.name || HOME}`, run: () => this.#moveTo([d.id]) },
+      { icon: "select", label: "Select several", run: () => this.#pick(d.id) },
       { icon: "share", label: "Share or save a copy", off: !d.has && !auth.connected, run: () => exportDoc(d) },
       "-",
       d.local ? { icon: "cloudup", label: "Upload to Google Drive", hint: "Then it syncs with your other devices", off: !auth.connected, run: () => sync.toDrive(d) } : { icon: "cloudup", label: "Update the PDF in Drive now", hint: d.err || (d.edited ? "Has annotations that are not in the Drive PDF yet" : "Up to date"), off: !auth.connected || d.readOnly, run: () => { sync.publishSoon(d); toast("Uploading"); } },
@@ -222,11 +438,8 @@ export class Shelf {
       !d.local && { icon: "pin", label: "Keep on this device", on: !!d.pin, run: async () => { await lib.save(d, { pin: !d.pin, err: undefined }); if (d.pin && !d.has) sync.download(d).catch(e => toast(`Not downloaded: ${e.message}`, { kind: "bad" })); } },
       !d.local && d.has && { icon: "clouddown", label: "Remove download", hint: waiting ? "Wait until it is uploaded" : `Frees ${fmtBytes(d.base?.size)}, stays in Drive`, off: waiting, run: () => lib.dropFile(d) },
       "-",
-      { icon: "trash", label: "Delete", danger: true, run: async () => { if (await ask("Delete this PDF?", d.local ? `"${cleanName(d.name)}" exists only on this device. Deleting it cannot be undone.` : `"${cleanName(d.name)}" and its annotations move to Google Drive's trash. You can restore them there for 30 days. The original you copied it from is not affected.`, "Delete", { danger: true })) sync.remove(d); } },
+      { icon: "trash", label: "Delete", danger: true, run: () => this.#remove([d.id]) },
     ], { title: cleanName(d.name) });
-  }
-  #folderMenu(a, f) {
-    menu(a, [{ icon: "folder", label: "Open", run: () => this.show(`f:${f.id}`) }, { icon: "rename", label: "Rename", run: async () => { const v = await askText("Rename folder", { value: f.name, yes: "Rename" }); if (v?.trim()) { try { await drive.patch(f.id, { name: v.trim() }); f.name = v.trim(); lib.saveFolders(); } catch (e) { toast(e.message, { kind: "bad" }); } } } }], { title: f.name });
   }
 
   // ---------- Google Drive browser ----------
@@ -242,6 +455,9 @@ export class Shelf {
     const input = h("input", { type: "search", placeholder: "Search Google Drive", "aria-label": "Search Google Drive", value: st.q || "", oninput: debounce(() => { st.q = input.value.trim(); load(); }, 450) });
     const crumbs = h(".crumbs"), list = h(".dlist"), more = h("button.plain.more", { type: "button", hidden: true, onclick: () => load(true) }, "Show more");
     const go = f => { st.path.push({ id: f.id, name: f.name }); st.q = input.value = ""; load(); };
+    const into = h(".goes"), whole = h("button.plain.small", { type: "button", hidden: true, onclick: () => this.#copyFolder(st.path.at(-1)) }, icon("folderadd", 18), h("span", "Copy this folder with its subfolders"));
+    const goes = () => { const way = lib.path(sync.now(this.here)).map(f => f.name); fill(into, h("span", "New copies go to"), h("button.linky", { type: "button", onclick: async () => { const place = await this.pickPlace("Where should new copies go?", "Use this folder", { at: sync.now(this.here) }); if (place !== null) { this.here = place; goes(); } } }, [HOME, ...way].join(" / "))); };
+    goes();
     let token = null, turn = 0;
     const rowOf = f => {
       const target = f.mimeType === SHORTCUT ? f.shortcutDetails?.targetMimeType : f.mimeType, dir = target === FOLDER, id = f.mimeType === SHORTCUT ? f.shortcutDetails?.targetId : f.id;
@@ -253,6 +469,7 @@ export class Shelf {
       const my = ++turn;
       fill(crumbs, ...(st.path.length && !st.q ? [h("button", { type: "button", onclick: () => { st.path = []; load(); } }, places.find(p => p[0] === st.place)[2]), ...st.path.flatMap((p, i) => [icon("back", 14), h("button", { type: "button", onclick: () => { st.path.length = i + 1; load(); } }, p.name)])] : []));
       for (const b of bar.children) b.classList.toggle("on", b.dataset.p === st.place && !st.q);
+      whole.hidden = !st.path.length || !!st.q || lib.folders.has(st.path.at(-1).id) || (st.place === "drives" && st.path.length < 2);
       if (!next) { token = null; fill(list, h("p.empty", "Loading")); }
       try {
         if (st.place === "drives" && !st.path.length && !st.q) {
@@ -274,8 +491,31 @@ export class Shelf {
       } catch (e) { if (my === turn) fill(list, h("p.empty", e.name === "Offline" ? "You are offline. PDFs already in your library still open." : e.message), h("button.plain", { type: "button", onclick: () => load() }, "Try again")); }
     };
     const bar = h(".places", places.map(([k, ic, label]) => h("button", { type: "button", dataset: { p: k }, onclick: () => { Object.assign(st, { place: k, path: [], q: "" }); input.value = ""; load(); } }, icon(ic, 18), h("span", label))));
-    fill(this.main, this.#top("Google Drive", btn("link", "Open a Drive link", () => this.fromLink())), h(".searchbox", icon("search", 20), input), bar, crumbs, list, more);
+    fill(this.main, this.#top("Google Drive", btn("link", "Open a Drive link", () => this.fromLink())), h(".searchbox", icon("search", 20), input), into, bar, h(".crumbrow", crumbs, whole), list, more);
     load();
+  }
+
+  // A folder somewhere in Drive, with everything in it, comes to where new copies go
+  async #copyFolder({ id, name }) {
+    const stop = new AbortController(), signal = stop.signal, say = toast(`Looking into ${name}`, { action: "Stop", run: () => stop.abort(), ms: 3600000 });
+    try {
+      const plan = await sync.survey(id, name, { signal, onProgress: n => say.text(`Looking into ${name}: ${n} files and folders so far`) });
+      say.close();
+      if (!plan) return;
+      const { files, dirs, bytes, more } = plan, inner = dirs.filter((d, i) => i && d.n).length;
+      if (more) return toast(`"${name}" holds more than 3000 PDFs. Copy its subfolders one by one.`, { kind: "bad", ms: 9000 });
+      if (!files.length) return toast(`There are no PDFs in "${name}".`);
+      const known = new Set([...lib.docs.values()].filter(d => !d.trash).flatMap(d => [d.src, d.driveId])), fresh = files.filter(f => !known.has(f.id)).length;
+      const place = sync.now(this.here), into = [HOME, ...lib.path(place).map(f => f.name)].join(" / ");
+      if (!(await ask(`Copy "${name}"?`, `${files.length} ${files.length === 1 ? "PDF" : "PDFs"}${inner ? ` in ${inner + 1} folders` : ""}, ${fmtBytes(bytes) || "size unknown"}, ${files.length === 1 ? "is" : "are"} copied to ${into}.${fresh < files.length ? ` ${files.length - fresh} of them ${files.length - fresh === 1 ? "is" : "are"} already in InkShelf and stay where they are.` : ""} The originals do not change. The copies take up the same space again in your Google Drive.`, "Copy"))) return;
+      const go = new AbortController(), run = toast(`Copying 0 of ${files.length}`, { action: "Stop", run: () => go.abort(), ms: 3600000 });
+      let r;
+      try { r = await sync.copyFolder(plan, place, { signal: go.signal, onProgress: n => run.text(`Copying ${n} of ${files.length}`) }); } finally { run.close(); }
+      if (r.ended) toast(`Stopped after ${r.copied} PDFs: ${r.ended.name === "Offline" ? "no connection" : r.ended.message}. Copy the folder again to add the rest.`, { kind: "bad", ms: 12000 });
+      else if (r.bad.length) toast(`${r.copied} copied. ${r.bad.length} could not be copied, such as "${r.bad[0].name}": ${r.bad[0].why}`, { kind: "bad", ms: 15000 });
+      else toast(go.signal.aborted ? `Stopped after ${r.copied} PDFs. Copy the folder again to add the rest.` : `${r.copied} ${r.copied === 1 ? "PDF" : "PDFs"} copied.`, { ms: 7000 });
+      if (r.folder && this.view === "drive") this.show(place ? `f:${place}` : "all"); // where the new folder is now, so that the next one lands beside it
+    } catch (e) { say.close(); if (e.name !== "AbortError") toast(`The folder was not copied: ${e.message}`, { kind: "bad", ms: 9000 }); }
   }
 
   // ---------- search everything ----------
@@ -303,7 +543,7 @@ export class Shelf {
   #result({ doc, hits, total, title }, q) {
     const row = x => h("button.hit", { type: "button", onclick: () => this.openDoc(doc, { page: x.page, key: x.key, query: q }) }, h("b", x.note ? "Note" : `Page ${x.page + 1}`), h("span", x.before, h("mark", x.hit), x.after));
     const box = h(".hits", hits.slice(0, 3).map(row)), rest = hits.slice(3, 60);
-    return h("section.res", h("button.rhead2", { type: "button", onclick: () => this.openDoc(doc) }, this.#cover(doc), h("span", h("b", cleanName(doc.name)), h("small", hits.length ? `${total} ${total === 1 ? "match" : "matches"} on ${hits.length} ${hits.length === 1 ? "page" : "pages"}` : title ? "Name matches" : ""))), box, rest.length > 0 && h("button.linky", { type: "button", onclick: async e => { e.currentTarget.remove(); box.append(...(await hitWords(doc, rest, q)).map(row)); } }, `Show ${rest.length} more`));
+    return h("section.res", h("button.rhead2", { type: "button", onclick: () => this.openDoc(doc) }, this.#cover(doc), h("span", h("b", cleanName(doc.name)), h("small", [hits.length ? `${total} ${total === 1 ? "match" : "matches"} on ${hits.length} ${hits.length === 1 ? "page" : "pages"}` : title ? "Name matches" : "", lib.place(doc.parent) && `in ${lib.path(doc.parent).map(f => f.name).join(" / ")}`].filter(Boolean).join(", ")))), box, rest.length > 0 && h("button.linky", { type: "button", onclick: async e => { e.currentTarget.remove(); box.append(...(await hitWords(doc, rest, q)).map(row)); } }, `Show ${rest.length} more`));
   }
 
   // ---------- settings ----------

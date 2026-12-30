@@ -10,7 +10,11 @@
 //        orig      id of the original before it was made smaller
 //        inkRev/inkPushed, textRev/textPushed   counters: different = something to upload
 //        txt       which original its searchable text was read from;   notes  typed notes [[page key, text]...]
+//        moved     the folder it is still in on Drive, when it was put into another one here (parent)
 //        pin, pages, last, opened, added }
+// folder: { id, name, parent }  and what Drive does not know yet:
+//        up        waiting to be created there;   make  the id it will get
+//        rename    true: it has a new name here;  moved  the folder it is still in on Drive
 import { db, settings, under } from "./db.js";
 import { Emitter, uid, debounce, PREVIEW } from "./util.js";
 import { Model, newer } from "./model.js";
@@ -18,9 +22,12 @@ import { split, baseId } from "./pdfdoc.js";
 import { files, fromBlob } from "./files.js";
 import { fold } from "./text.js";
 
+const order = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
+export const byName = (a, b) => order.compare(a.name, b.name);
+
 class Library extends Emitter {
   docs = new Map();
-  folders = new Map(); // id -> { id, name, parent }
+  folders = new Map(); // id -> folder, the top one included (root)
   root = "";
   data = "";
   #models = new Map(); // id -> Promise<Model>
@@ -68,6 +75,31 @@ class Library extends Emitter {
     this.tell("folders");
     this.emit("change");
   }
+  // ----- folders inside folders. Outside syncing the top is "", and whatever is in an unknown folder is at the top. -----
+  place(id) { return id && id !== this.root && this.folders.has(id) ? id : ""; }
+  // { kids: folders in each folder, by name;  docs: PDFs in each folder;  total: PDFs in it and everything below }
+  tree() {
+    const kids = new Map([["", []]]), docs = new Map([["", []]]), total = new Map(), seen = new Set();
+    const dirs = [...this.folders.values()].filter(f => f.id !== this.root);
+    for (const f of dirs) { kids.set(f.id, []); docs.set(f.id, []); }
+    for (const f of dirs) kids.get(this.place(f.parent)).push(f);
+    for (const d of this.docs.values()) if (!d.trash) docs.get(this.place(d.parent)).push(d);
+    const walk = id => {
+      const own = kids.get(id).filter(f => !seen.has(f.id)).sort(byName);
+      for (const f of own) seen.add(f.id);
+      kids.set(id, own);
+      const n = own.reduce((sum, f) => sum + walk(f.id), docs.get(id).length);
+      total.set(id, n);
+      return n;
+    };
+    walk("");
+    // Two devices can put two folders into each other at the same moment. Until Drive has decided, they are at the top.
+    for (const f of dirs) if (!seen.has(f.id)) { seen.add(f.id); kids.get("").push(f); total.set("", total.get("") + walk(f.id)); }
+    return { kids, docs, total };
+  }
+  inside(id, { kids } = this.tree()) { const all = new Set([id]); for (const i of all) for (const f of kids.get(i) || []) all.add(f.id); return all; } // the folder and everything below it
+  path(id) { const way = []; for (let f = this.folders.get(this.place(id)); f && !way.includes(f); f = this.folders.get(this.place(f.parent))) way.unshift(f); return way; }
+
   async forget(doc) {
     this.docs.delete(doc.id);
     this.#models.delete(doc.id);

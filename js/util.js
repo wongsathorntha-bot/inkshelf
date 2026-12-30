@@ -1,6 +1,11 @@
 // Small helpers shared by every module.
 export const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 export const sleep = ms => new Promise(r => setTimeout(r, ms));
+// Works through a list with at most n at a time. The first error ends it.
+export async function pool(list, n, work) {
+  const left = [...list];
+  await Promise.all(Array.from({ length: Math.min(n, left.length) }, async () => { while (left.length) try { await work(left.shift()); } catch (e) { left.length = 0; throw e; } }));
+}
 export const uid = (n = 10) => {
   const a = crypto.getRandomValues(new Uint8Array(n));
   let s = "";
