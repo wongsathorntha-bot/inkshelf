@@ -12,14 +12,16 @@ import { connection } from "./connection.js";
 import { shareSite, strayView, driveOff } from "./setup.js";
 import { files } from "./files.js";
 import { shrinker } from "./shrink.js";
+import { nameAll } from "./naming.js";
 import { overKeyboard } from "./keyboard.js";
 
+const rest = () => shrinker.run().then(() => nameAll()).then(() => indexer.run()); // what is left to do while nobody reads
 const shelfHost = document.getElementById("shelf");
 let shelf = null;
 const tabs = new Tabs({
   host: document.getElementById("reader"), shelfHost,
   onopen: doc => { indexer.stop(); shrinker.stop(doc); },
-  onshelf: () => { shelf.show(); setTimeout(() => shrinker.run().then(() => indexer.run()), 3000); },
+  onshelf: () => { shelf.show(); setTimeout(rest, 3000); },
 });
 addEventListener("popstate", () => { // the browser's Back, or a swipe: out of the PDF, or to the folder before. And Forward: into the PDF again
   if (history.state?.reader) tabs.forward();
@@ -102,7 +104,7 @@ async function boot() {
 
   setTimeout(() => files.tidy(new Set([...lib.docs.values()].map(d => d.base?.key))).catch(() => {}), 20000);
   shrinker.on("done", ({ doc, before, after, kept, asked }) => { if (after) toast(`${cleanName(doc.name)} is smaller now: ${fmtBytes(before)} before, ${fmtBytes(after)} now.`, { ms: 7000 }); else if (asked) toast(`${cleanName(doc.name)} keeps its size: ${kept}.`, { ms: 8000 }); });
-  setTimeout(() => shrinker.run().then(() => indexer.run()), 5000);
+  setTimeout(rest, 5000);
   sync.on("status", s => { if (s.state === "ok") setTimeout(() => indexer.run(), 2500); });
   worker();
 }

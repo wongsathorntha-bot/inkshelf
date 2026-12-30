@@ -2,13 +2,14 @@
 // The others keep their place, their zoom and what can be undone. Those used last also keep their PDF in memory and are
 // back at once. The rest only keep the tab and are opened again when it is tapped, so that many tabs fit into an iPad.
 import { h, clamp, debounce, cleanName, isIOS } from "./util.js";
-import { btn, menu, askText } from "./ui.js";
+import { btn, menu } from "./ui.js";
 import { db } from "./db.js";
 import { lib } from "./lib.js";
 import { sync } from "./sync.js";
 import { auth } from "./auth.js";
 import { pageList } from "./model.js";
 import { Reader } from "./reader.js";
+import { renameOne } from "./naming.js";
 
 const AWAKE = isIOS ? 3 : 6, ROOM = isIOS ? 250e6 : 1500e6; // PDFs kept in memory: how many, and how large all together
 
@@ -224,7 +225,7 @@ export class Tabs {
       btn("close", "Close", () => this.close(id)));
     return el;
   }
-  async rename(d) { const v = await askText("Rename PDF", { value: cleanName(d.name), yes: "Rename" }); if (v?.trim()) await sync.rename(d, v.trim()); }
+  rename(d) { return renameOne(d); }
   #menu(a, id) {
     const d = lib.docs.get(id), rest = this.list.filter(x => x !== id), dir = lib.folders.get(lib.place(d.parent))?.name;
     menu(a, [

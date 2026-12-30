@@ -4,7 +4,7 @@ import { db, settings } from "./db.js";
 import { packed } from "./files.js";
 import { bounds, union, hit, inLasso, moved, eraseAt, simplify, recognize, straight, stacked, frameOf, boxPoint, fitIn, fillMode } from "./objects.js";
 import { PENS, MARKERS, inkOn } from "./inks.js";
-import { spotsAfter } from "./model.js";
+import { posAfter, spotsAfter } from "./model.js";
 import { Crop } from "./crop.js";
 import { BoxEditor, EDGE, finish, fontsOf } from "./textbox.js";
 import { FlowEditor, pagesOf, layOut, dressPages, lettersBefore, placesFor, markIn } from "./flow.js";
@@ -747,8 +747,8 @@ export class Pen extends Emitter {
     c.width = c.height = 0;
     return { a, ...size };
   }
-  async #load(file, doc) { // any picture the browser can read, upright, at most 1800 pixels long
-    const bmp = await createImageBitmap(file, { imageOrientation: "from-image" }), k = Math.min(1, 1800 / Math.max(bmp.width, bmp.height)), c = document.createElement("canvas"), ctx = c.getContext("2d");
+  async #load(file, doc, most = 1800) { // any picture the browser can read, upright, at most so many pixels long
+    const bmp = await createImageBitmap(file, { imageOrientation: "from-image" }), k = Math.min(1, most / Math.max(bmp.width, bmp.height)), c = document.createElement("canvas"), ctx = c.getContext("2d");
     c.width = Math.round(bmp.width * k); c.height = Math.round(bmp.height * k);
     ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, c.width, c.height); ctx.drawImage(bmp, 0, 0, c.width, c.height);
     bmp.close();
@@ -803,6 +803,27 @@ export class Pen extends Emitter {
     this.model.update(o.id, { r: n.r, x: cx - mx, y: cy - my });
   }
   // Merged with the page a picture is like its paper: it cannot be moved, and everything is written on top of it
+  // ----- pictures as pages. They are merged with their page, so that writing on them works at once -----
+  #sheet(at, ar, pos, img) { // a page for a picture: as wide as the page beside it, and as high as the picture needs
+    const wd = Math.round(at.dw), ht = clamp(Math.round(wd / ar), Math.round(wd / 4), wd * 3), p = `n${uid(8)}`, [l, t, w, h] = fitIn(wd, ht, ar, "all"), f = frameOf([l, t, l + w, t + h], img.r || 0);
+    return [{ id: `pg:${p}`, to: { k: "pg", p, tpl: "blank", wd, ht, pos } }, { id: uid(), to: { ...img, k: "img", p, ...f, ...(img.cr && { cr: img.cr.map(v => v * f.wd / img.wd) }), fx: 1 } }];
+  }
+  async picturePages(files, doc, key, before) { // after the page with this key. Resolves with { ids, n: pages made, at: the first of them, bad }
+    const got = [], { view } = this;
+    let bad = 0;
+    for (const file of files) try { got.push(await this.#load(file, doc, 2400)); } catch (e) { console.warn(file.name, e); bad++; }
+    const { pages } = view, i = pages.findIndex(p => p.key === key), at = i < 0 ? pages.length - 1 : before ? i - 1 : i, spots = spotsAfter(pages, at, got.length), z = Date.now();
+    const list = got.flatMap(({ a, ar }, n) => this.#sheet(pages[Math.max(0, at)], ar, spots[n], { a, z: z + n / 100 }));
+    if (list.length) this.model.apply(list);
+    return { ids: list.map(x => x.id), n: got.length, at: at + 1, bad };
+  }
+  ownPage() { // the chosen picture gets a page of its own, after this one
+    const o = this.picture, { page } = this.sel, { pages } = this.view, at = pages.indexOf(page), r = ((o.r || 0) + page.rot) % 360, side = r % 180 !== 0, { id, x, y, ...img } = o;
+    this.select(null);
+    this.model.apply([{ id, to: null }, ...this.#sheet(page, side ? o.ht / o.wd : o.wd / o.ht, posAfter(pages, at), { ...img, r, z: Date.now() })]);
+    this.setTool(this.last && this.last !== "lasso" ? this.last : "pen");
+    return at + 1;
+  }
   merge() {
     const o = this.picture;
     this.model.update(o.id, { fx: 1 });
@@ -857,7 +878,7 @@ export class Pen extends Emitter {
     this.select(null);
     this.clearText();
     const at = x === undefined ? null : v.at(x, y, page), was = { flow: v.flow, up: v.up, fitted: v.fitted }, { pg } = flow, W = pg.w - pg.ml - pg.mr;
-    if (!v.joined) { v.setFlow("y", 1); this.mode(); } // the text runs down one long sheet
+    if (!v.joined || v.up !== 1) { v.setFlow("y", 1); this.mode(); } // the text runs down one long sheet, large enough to read it
     if (v.vw < 600 && v.S * W < v.vw - 20) { v.zoomTo((v.vw - 14) / W); v.scroll.scrollLeft = page.left + pg.ml * v.S - 7; was.zoomed = true; } // on a phone the text is as wide as the screen
     v.hide(flow.id);
     const ed = (this.editor = new FlowEditor(this, flow, page));

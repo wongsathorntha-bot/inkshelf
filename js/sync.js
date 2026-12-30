@@ -67,7 +67,7 @@ class Sync extends Emitter {
   pending() {
     let n = 0;
     for (const d of lib.docs.values()) if (d.up || d.trash || d.rename || (d.driveId && (d.moved || this.#inkDue(d) || this.#pdfDue(d)))) n++;
-    for (const f of lib.folders.values()) if (f.up || f.rename || f.moved || f.paint) n++;
+    for (const f of lib.folders.values()) if ((f.up && !f.wait) || f.rename || f.moved || f.paint) n++;
     return n;
   }
   #inkDue(d) { return (d.inkRev || 0) !== (d.inkPushed || 0); }
@@ -142,11 +142,11 @@ class Sync extends Emitter {
       if (stop()) return true;
       await this.#each(d, () => this.#pullText(d, side));
     }
-    for (const d of docs) {
-      if (d.driveId && !d.has && (d.pin || settings.offlineAll) && !d.trash && !d.err) {
-        if (stop()) return true;
-        await this.#each(d, () => this.download(d));
-      }
+    const here = this.active?.doc, writing = here && Date.now() - (here.touched || 0) < 15000; // somebody writes: large downloads can wait
+    for (const d of docs.filter(d => d.driveId && !d.has && (d.pin || settings.offlineAll) && !d.trash && !d.err).sort((a, b) => (b.added || 0) - (a.added || 0))) {
+      if (d.pin === "new" && !settings.offlineAll && (writing || !(await this.#room(d.size)))) continue;
+      if (stop()) return true;
+      await this.#each(d, () => this.download(d));
     }
     if (this.status.state === "busy") this.#set("ok");
     return false;
@@ -167,8 +167,9 @@ class Sync extends Emitter {
   // Somebody else signed in on this device: PDFs of the other account leave (unsent work is kept here), then a fresh start
   async newAccount() {
     for (const d of [...lib.docs.values()]) if (d.driveId) await this.#lost(d);
+    const own = [...lib.docs.values()].flatMap(d => lib.path(d.parent)).filter(f => f.up); // folders that are only here stay with their PDFs
     lib.root = lib.data = "";
-    lib.folders = new Map();
+    lib.folders = new Map(own.map(f => [f.id, { ...f, wait: true }]));
     this.sides = {};
     await db.del("kv", "changes");
     await lib.saveFolders();
@@ -185,6 +186,7 @@ class Sync extends Emitter {
   }
 
   // ---------- Drive -> here ----------
+  #news = false; // reading what has changed since the last time: a PDF that is not known yet is a new one, not just an old one that this device has never seen
   async pull(full = false) {
     let token = full || (await db.get("kv", "reads")) !== READS ? null : await db.get("kv", "changes");
     if (token) {
@@ -196,7 +198,8 @@ class Sync extends Emitter {
           token = r.nextPageToken || r.newStartPageToken;
           if (!r.nextPageToken) break;
         }
-        await this.#applyAll(changed);
+        this.#news = true;
+        try { await this.#applyAll(changed); } finally { this.#news = false; }
         await db.put("kv", "changes", token);
         if (this.#left) { // another device chose a different app folder
           this.#left = false;
@@ -296,7 +299,7 @@ class Sync extends Emitter {
   }
   // Takes over what Drive says about a PDF. Returns its record, or null when nothing changed.
   #read(f, known) {
-    const doc = known || { id: "D" + f.id, driveId: f.id, added: Date.parse(f.createdTime) || Date.now(), inkRev: 0, inkPushed: 0 };
+    const doc = known || { id: "D" + f.id, driveId: f.id, added: Date.parse(f.createdTime) || Date.now(), inkRev: 0, inkPushed: 0, ...(this.#news && settings.keepNew && { pin: "new" }) };
     if (!known) for (const n of [".ink", ".text"]) if (this.sides[f.id + n]?.seen) { this.sides[f.id + n].seen = undefined; this.#saveSides(); } // it was here before, left the folder and came back: read its annotations and text again
     const at = f.parents?.[0], away = doc.moved && doc.parent !== at && lib.folders.has(doc.parent); // put into another folder here, and Drive does not know yet
     const now = { name: doc.rename || f.name, parent: away ? doc.parent : at, moved: away ? at : undefined, size: +f.size, md5: f.md5Checksum, mtime: Date.parse(f.modifiedTime), thumb: f.thumbnailLink, src: f.appProperties?.src, readOnly: f.capabilities?.canEdit === false || undefined };
@@ -425,6 +428,14 @@ class Sync extends Emitter {
   }
 
   // ---------- the PDFs ----------
+  #space = null; // { at, left }
+  async #room(size = 0) { // may a new PDF be stored here without somebody asking for it? Not when space gets short, or with a connection that saves data
+    if (navigator.connection?.saveData) return false;
+    if (!this.#space || Date.now() - this.#space.at > 10000) { const { quota, usage = 0 } = (await navigator.storage?.estimate?.().catch(() => null)) || {}; this.#space = { at: Date.now(), left: quota ? quota - usage - Math.min(2e9, quota * 0.25) : Infinity }; }
+    if (size > this.#space.left) return false;
+    this.#space.left -= size;
+    return true;
+  }
   #track(doc, kind) {
     this.progress.set(doc.id, { kind, part: 0 });
     lib.emit("change", doc.id);
@@ -526,10 +537,11 @@ class Sync extends Emitter {
     const t = this.#track(doc, "up");
     let own = null;
     try {
-      const model = await lib.flush(doc), fp = model.fingerprint();
+      const model = await lib.flush(doc), fp = model.fingerprint(), { name } = doc;
       const body = model.empty ? files.open(doc.base) : await this.build(doc, { keep: p => (own = p) });
-      const f = await drive.upload({ meta: { name: doc.name, parents: [lib.folders.get(doc.parent)?.up ? lib.root : lib.place(doc.parent) || lib.root] }, body, onProgress: t.step });
-      await lib.save(doc, { driveId: f.id, was: undefined, up: false, local: false, note: undefined, parent: f.parents?.[0] || lib.root, md5: f.md5Checksum, fileMd5: f.md5Checksum, size: +f.size, mtime: Date.parse(f.modifiedTime), pubFp: fp, edited: false, inkRev: (doc.inkRev || 0) + (model.empty ? 0 : 1), textRev: (doc.textRev || 0) + ((await lib.text(doc))?.p ? 1 : 0) });
+      const f = await drive.upload({ meta: { name, parents: [lib.folders.get(doc.parent)?.up ? lib.root : lib.place(doc.parent) || lib.root] }, body, onProgress: t.step });
+      const to = lib.place(doc.parent) || lib.root, at = f.parents?.[0] || lib.root; // it may have got another name or folder while it was on its way
+      await lib.save(doc, { driveId: f.id, was: undefined, up: false, local: false, note: undefined, rename: doc.name === name ? undefined : doc.name, parent: to, moved: to === at ? undefined : at, md5: f.md5Checksum, fileMd5: f.md5Checksum, size: +f.size, mtime: Date.parse(f.modifiedTime), pubFp: fp, edited: false, inkRev: (doc.inkRev || 0) + (model.empty ? 0 : 1), textRev: (doc.textRev || 0) + ((await lib.text(doc))?.p ? 1 : 0) });
     } finally { t.end(); own?.close(); }
   }
   async #trash(doc) {
@@ -561,12 +573,19 @@ class Sync extends Emitter {
       const t = this.#track({ id: file.id }, "down"); // some shared files can be downloaded but not copied inside Drive
       try { copy = await drive.upload({ meta, body: await drive.open(file.id, file.size), onProgress: t.step }); } finally { t.end(); }
     }
-    return { doc: await this.#file(copy), copied: true };
+    const doc = await this.#file(copy);
+    if (settings.keepNew && !doc.pin) await lib.save(doc, { pin: "new" });
+    return { doc, copied: true };
   }
-  async toDrive(doc) { await lib.save(doc, { up: true, note: undefined }); this.kick(); }
+  async toDrive(docs, shrink) { // PDFs that were only on this device. shrink: see shrink.js
+    docs = docs.filter(d => d.local && !d.up && !d.trash);
+    for (const d of docs) Object.assign(d, { up: true, note: undefined }, shrink && !d.shrink && d.size > 1e6 && { shrink });
+    if (docs.length) await lib.saveMany(docs);
+    this.kick();
+  }
   async rename(doc, name) {
     if (!/\.pdf$/i.test(name)) name += ".pdf";
-    await lib.save(doc, { name, rename: doc.driveId ? name : undefined });
+    await lib.save(doc, { name, unnamed: undefined, rename: doc.driveId ? name : undefined });
     this.kick();
   }
   // Folders and moves show at once and reach Drive with the next round, also after working offline. A place is a folder id, or "" for the top.
@@ -579,8 +598,8 @@ class Sync extends Emitter {
     if (list.length) await lib.saveMany(list);
     this.kick();
   }
-  async newFolder(name, place = "") {
-    const f = { id: "L" + uid(12), name, parent: lib.place(place) || lib.root, up: true };
+  async newFolder(name, place = "", wait) { // wait: it is made in Drive as soon as something in it goes there
+    const f = { id: "L" + uid(12), name, parent: lib.place(place) || lib.root, up: true, ...(wait && { wait }) };
     lib.folders.set(f.id, f);
     await lib.saveFolders();
     this.kick();
@@ -625,8 +644,18 @@ class Sync extends Emitter {
   now(id) { return this.#became.get(id) || id; }
   #dirs = Promise.resolve();
   #pushFolders() { return (this.#dirs = this.#dirs.catch(() => {}).then(() => this.#sendFolders())); } // one after the other
+  #wanted(id) { // this folder has to be in Drive, and the ones around it
+    let n = 0;
+    for (const f of lib.path(id)) if (f.wait) { delete f.wait; n++; }
+    return n;
+  }
   async #sendFolders() {
-    const tried = new Set(), next = () => [...lib.folders.values()].find(f => (f.up || f.rename || f.moved || f.paint) && !tried.has(f.id) && !lib.folders.get(f.parent)?.up); // parents before children
+    if ([...lib.folders.values()].some(f => f.wait)) {
+      const places = new Set([...lib.docs.values()].filter(d => !d.trash && (d.up || d.driveId)).map(d => d.parent));
+      for (const f of lib.folders.values()) if (f.id !== lib.root && !f.wait) places.add(f.parent);
+      if ([...places].reduce((n, id) => n + this.#wanted(id), 0)) await lib.saveFolders();
+    }
+    const tried = new Set(), next = () => [...lib.folders.values()].find(f => ((f.up && !f.wait) || f.rename || f.moved || f.paint) && !tried.has(f.id) && !lib.folders.get(f.parent)?.up); // parents before children
     for (let f; (f = next()); ) {
       tried.add(f.id);
       try { await (f.up ? this.#makeFolder(f) : this.#changeFolder(f)); } catch (e) {
@@ -715,8 +744,8 @@ class Sync extends Emitter {
   // Copies what survey() found, with its folders. Folders of the same name are filled up, PDFs that were copied before are left alone.
   async copyFolder({ dirs, files }, place, { signal, onProgress } = {}) {
     await this.folders();
-    const ids = [], top = await this.#real(place), bad = [];
-    let done = 0, copied = 0, ended = null;
+    const ids = [], top = await this.#real(place), bad = [], docs = [];
+    let done = 0, ended = null;
     for (const [i, d] of dirs.entries()) {
       if (!d.n || signal?.aborted) continue; // nothing to read in there
       const parent = i ? ids[d.up] : top, twin = [...lib.folders.values()].find(f => !f.up && f.name === d.name && (lib.place(f.parent) || lib.root) === parent && f.id !== lib.root);
@@ -729,18 +758,18 @@ class Sync extends Emitter {
     onProgress?.(0);
     await pool(files, 3, async ({ file, dir }) => {
       if (signal?.aborted) return;
-      try { if ((await this.adopt(file, ids[dir])).copied) copied++; } catch (e) {
+      try { const { doc, copied } = await this.adopt(file, ids[dir]); if (copied) docs.push(doc); } catch (e) {
         if (!(e instanceof DriveError) && (e instanceof AuthNeeded || e instanceof Offline)) throw e;
         bad.push({ name: cleanName(file.name), why: e.message });
       }
       onProgress?.(++done);
     }).catch(e => { ended = e; });
-    return { folder: lib.place(ids[0]), copied, bad, ended };
+    return { folder: lib.place(ids[0]), docs, copied: docs.length, bad, ended };
   }
 
   // The same folder as Drive knows it. One that exists only here is created there first.
   async #real(place) {
-    if (lib.folders.get(place)?.up) await this.#pushFolders();
+    if (lib.folders.get(place)?.up) { this.#wanted(place); await this.#pushFolders(); }
     return lib.place(this.now(place)) || lib.root;
   }
   async remove(doc) {

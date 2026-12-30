@@ -82,7 +82,8 @@ class Indexer extends Emitter {
           const { signal } = this.#stop, src = await drive.open(d.driveId, d.size, signal), { size, id } = await split(src);
           if (src.far) temp = await files.save(src, { size, signal });
           base = temp ? files.open({ key: temp, size }) : first(src, size);
-          if (!d.base) await lib.save(d, { base: { id: id || (await baseId(base)), size } });
+          const known = d.base ? "" : id || (await baseId(base));
+          if (!d.base) await lib.save(d, { base: { id: known, size } }); // it may have been opened meanwhile
         }
         pdf = await openPdf(base);
         await readText(d, pdf, this.#stop.signal);

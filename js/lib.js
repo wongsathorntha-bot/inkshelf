@@ -12,9 +12,11 @@
 //        inkRev/inkPushed, textRev/textPushed   counters: different = something to upload
 //        txt       which original its searchable text was read from;   notes  typed notes [[page key, text, 1: a page of typed text]...]
 //        moved     the folder it is still in on Drive, when it was put into another one here (parent)
-//        pin, pages, last, opened, added }
+//        unnamed   waits for a name made of its title, see naming.js
+//        pin       is kept on this device: true by hand, "new" because it was new (settings.keepNew)
+//        pages, last, opened, added }
 // folder: { id, name, parent }  and what Drive does not know yet:
-//        up        waiting to be created there;   make  the id it will get
+//        up        waiting to be created there;   make  the id it will get;   wait  not before something in it goes to Drive
 //        rename    true: it has a new name here;  moved  the folder it is still in on Drive;  paint  true: a new colour
 //        color     one of Drive's own folder colours, or none
 import { db, settings, under } from "./db.js";
@@ -176,11 +178,11 @@ class Library extends Emitter {
   }
 
   // ----- adding a PDF from this device -----
-  async importFile(file, { toDrive = settings.importTo === "drive" && !PREVIEW, parent, shrink } = {}) {
+  async importFile(file, { toDrive = settings.newIn === "drive" && !PREVIEW, parent, shrink, unnamed } = {}) {
     const src = fromBlob(file), cut = await split(src), id = cut.id || (await baseId(src));
     for (const d of this.docs.values()) if ((d.base?.id === id || d.orig === id) && !d.trash) return d; // already here
     const key = await files.save(src, { size: cut.size });
-    const doc = { id: "L" + uid(12), name: /\.pdf$/i.test(file.name || "") ? file.name : `${file.name || "Untitled"}.pdf`, size: file.size, mtime: file.lastModified || Date.now(), parent: parent || this.root, local: !toDrive, up: toDrive, has: true, base: { id, size: cut.size, key }, added: Date.now(), inkRev: 0, inkPushed: 0, shrink: shrink || undefined };
+    const doc = { id: "L" + uid(12), name: /\.pdf$/i.test(file.name || "") ? file.name : `${file.name || "Untitled"}.pdf`, size: file.size, mtime: file.lastModified || Date.now(), parent: parent || this.root, local: !toDrive, up: toDrive, has: true, base: { id, size: cut.size, key }, added: Date.now(), inkRev: 0, inkPushed: 0, shrink: (toDrive && shrink) || undefined, unnamed: unnamed || undefined, pin: settings.keepNew ? "new" : undefined };
     if (cut.model) await db.putMany("ink", cut.model.objs.map(o => [[doc.id, o.id], o]));
     await this.save(doc);
     this.emit("kick");

@@ -19,7 +19,8 @@ const I = {
   zoomin: "M10.500 4a6.500 6.500 0 1 1 0 13 6.500 6.500 0 0 1 0-13zM15.300 15.300L20 20M10.500 8v5M8 10.500h5", zoomout: "M10.500 4a6.500 6.500 0 1 1 0 13 6.500 6.500 0 0 1 0-13zM15.300 15.300L20 20M8 10.500h5", swap: "M4 8h13M14 5l3 3-3 3M20 16H7M10 13l-3 3 3 3",
   smaller: "M4 9V4h5M20 15v5h-5M4 4l6 6M20 20l-6-6M14 6.500V10h3.500M10 17.500V14H6.500",
   crop: "M7 2.500V17h14.500M2.500 7H17v14.500", lock: "M6.500 11h11v9h-11zM8.500 11V8a3.500 3.500 0 0 1 7 0v3", unlock: "M6.500 11h11v9h-11zM8.500 11V8a3.500 3.500 0 0 1 6.800-1.200", merge: "M5 3.500h14V20.500H5zM8 7.500h8v6H8zM8 17h8", whole: "M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5",
-  up1: "M7 3.500h10v17H7z", up2: "M3 5.500h8v13H3zM13 5.500h8v13h-8z", up4: "M5 3h6v8H5zM13 3h6v8h-6zM5 13h6v8H5zM13 13h6v8h-6z",
+  imagepage: "M14 3H6v18h7M14 3l4 4v5M14 3v4h4M6 16l3.500-3.500 2.500 2.500M10.500 8.500h.01M18 15v6M15 18h6", titled: "M14 3H6v18h12V7zM14 3v4h4M9 11.500V10.500h6v1M12 10.500v6M11 16.500h2",
+  up1: "M7 3.500h10v17H7z", up2: "M3 5.500h8v13H3zM13 5.500h8v13h-8z", up3: "M6.500 2.500h11v8.500h-11zM6.500 13h11v8.500h-11z", up4: "M5 3h6v8H5zM13 3h6v8h-6zM5 13h6v8H5zM13 13h6v8h-6z",
   hand: "M8 12.500V6.400a1.400 1.400 0 0 1 2.800 0V11M10.800 10.500V4.900a1.400 1.400 0 0 1 2.800 0v5.600M13.600 10.500V5.900a1.400 1.400 0 0 1 2.800 0V11.500M16.400 9.200a1.400 1.400 0 0 1 2.800 0V15c0 3.500-2.300 5.500-5.600 5.500-2.700 0-4.300-1.200-5.600-3.500l-2.700-3.900c-.8-1.500 1.100-2.600 2.100-1.300L8 12.500",
   updown: "M7 3h10v7H7zM7 21v-7h10v7M20.500 8v8M18.700 14.200l1.800 1.800 1.800-1.800", sideways: "M3 7h7v10H3zM21 7h-7v10h7M8 20.500h8M14.200 18.700l1.800 1.800-1.800 1.800",
   sort: "M7 5v14M4 16l3 3 3-3M13.500 6.500H20M13.500 12h5M13.500 17.500h3", fit: "M4 12h16M7.500 8.500L4 12l3.500 3.500M16.500 8.500L20 12l-3.500 3.500",
@@ -98,7 +99,7 @@ export function menu(anchor, items, { title, still } = {}) {
   open = { box, close };
   fill(items, title);
   if (!still) box.querySelector("button")?.focus({ preventScroll: true });
-  box.querySelector("em .ic")?.closest(".mi").scrollIntoView({ block: "nearest" });
+  if (items.filter(it => it?.on !== undefined).length > items.length / 2) box.querySelector("em .ic")?.closest(".mi").scrollIntoView({ block: "nearest" }); // a list to choose from: show what is chosen now
   box.addEventListener("keydown", e => {
     const list = [...box.querySelectorAll("button:not(:disabled)")], i = list.indexOf(document.activeElement);
     if (e.key === "Escape") { e.preventDefault(); close(); }

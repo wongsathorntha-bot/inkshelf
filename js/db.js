@@ -66,11 +66,13 @@ export const db = {
 // Settings with defaults, cached in memory
 const DEFAULTS = {
   publish: "close",      // when annotations are written into the PDF on Drive: "close" | "manual"
-  importTo: "drive",     // PDFs opened from this device: "drive" | "device"
+  newIn: "drive",        // notebooks, text documents and PDFs added on this device: synced with "drive", or only on this "device"
+  keepNew: true,         // new PDFs, from wherever they come, are also stored on this device (see sync.js)
+  autoName: "code",      // a new PDF is named by its title: "code" when its own name says nothing, "all" always, "off"
   fit: "ask",            // PDFs saved to Drive: "keep" their size, "small", "tiny", or "ask" for large ones
-  offlineAll: false,     // keep every library PDF on this device
+  offlineAll: false,     // keep every library PDF on this device, also the older ones
   flow: "y",             // pages scroll "y" up and down, or "x" sideways one by one
-  up: 1,                 // pages seen at once: 1, 2 (1 x 2) or 4 (2 x 2)
+  up: 1,                 // pages seen at once: 1, 2 (1 x 2, side by side), 3 (2 x 1, one above the other) or 4 (2 x 2)
   paper: "blank",        // the template used last for a note page
   paperTone: "",         // and its colour: "" white, "y" yellow, "d" dark
   finger: "auto",        // a finger draws: "auto" until a pencil is used, "both" also then, "off" never ("on" of older versions is the same as "auto")

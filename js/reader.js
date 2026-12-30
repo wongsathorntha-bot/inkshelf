@@ -24,9 +24,10 @@ import { NAMES, paper, hasBoxes, isDark } from "./paper.js";
 import { parseQuery, matches } from "./text.js";
 import { readText, makeCover, needsOcr } from "./search.js";
 import { Contents } from "./contents.js";
+import { nameByItself, tell } from "./naming.js";
 import { uid } from "./util.js";
 
-const UPS = [[1, "One page"], [2, "Two pages", "1 × 2, side by side"], [4, "Four pages", "2 × 2"]]; // seen at once
+const UPS = [[1, "One page"], [2, "1 × 2", "Two pages side by side"], [3, "2 × 1", "Two pages, one above the other"], [4, "2 × 2", "Four pages"]]; // seen at once, see GRID in view.js
 const TOOLS = [["read", "read", "Read and select text (V)"], ["pen", "pen", "Pen (P)"], ["hl", "marker", "Highlight text (H)"], ["free", "freehl", "Highlight freely, anywhere on the page (F)"], ["erase", "eraser", "Eraser (E)"], ["lasso", "lasso", "Select drawings (L)"], ["shape", "shape", "Shapes (S)"], ["text", "text", "Text box (T)"]];
 
 export class Reader {
@@ -112,6 +113,7 @@ export class Reader {
     const { doc, pdf } = this, { signal } = (this.quiet = new AbortController());
     await sleep(900);
     if (signal.aborted) return;
+    if (doc.unnamed) tell([await nameByItself(doc, pdf)]);
     const t = await readText(doc, pdf, signal).catch(e => console.warn("text", e));
     if (signal.aborted || !t) return;
     if (!(await db.get("thumbs", doc.id))) await makeCover(doc, pdf).catch(() => {});
@@ -124,6 +126,7 @@ export class Reader {
       this.scanNote = this.say("This PDF is a scan, so its text cannot be searched yet.", { action: "Recognize text", run: () => this.ocr(), ms: 9000 });
     }
     await this.contents.auto();
+    if (doc.unnamed && !signal.aborted && !this.busy) tell([await nameByItself(doc, pdf, true)]); // a scan: its first page is read for that
   }
 
   // ---------- resting, waking up, ending ----------
@@ -149,6 +152,7 @@ export class Reader {
     lib.save(doc, { last });
     this.tidy = (async () => {
       await lib.flush(doc);
+      if (doc.unnamed) tell([await nameByItself(doc, this.pdf)]); // a text that was typed: now it has a first line
       if (!done) await sleep(1500); // first the PDF that is wanted now
       if (!this.resting && !this.closed) return;
       if (doc.edited || !(await db.get("thumbs", doc.id))) await this.#cover();
@@ -307,9 +311,10 @@ export class Reader {
   }
   async #chooseLast() { // tapped: choose what the new page looks like
     if (this.choosing || Date.now() - (this.added || 0) < 500) return; // a tap also arrives as a click
-    const n = this.view.pages.length, got = await this.#choose(n - 1, { title: "Add a page" });
+    const n = this.view.pages.length, got = await this.#choose(n - 1, { title: "Add a page", pictures: true });
     this.added = Date.now();
-    if (got?.tpl === "doc" && this.view.pages[n - 1].fl) this.#longer(this.view.pages[n - 1].fl, n + 1);
+    if (got?.files) this.picturePages(got.files, n - 1);
+    else if (got?.tpl === "doc" && this.view.pages[n - 1].fl) this.#longer(this.view.pages[n - 1].fl, n + 1);
     else if (got) this.#added(this.addPage(got, n - 1, false), n + 1);
   }
   // Another page for a typed text: it goes on there, as after a page break
@@ -339,7 +344,7 @@ export class Reader {
     if (!this.chip) return;
     const d = this.doc, p = sync.progress.get(d.id), s = sync.status.state;
     let ic = "cloudok", t = "Saved to Drive", c = "";
-    if (PREVIEW || d.local || (!d.driveId && !d.up)) { ic = "device"; t = "On this device only"; }
+    if (PREVIEW || (!d.driveId && !d.up)) { ic = "device"; t = "On this device only"; }
     else if (p?.kind === "up") { ic = "cloudup"; t = `Uploading ${Math.round(p.part * 100)}%`; c = "busy"; }
     else if (d.err) { ic = "warn"; t = "Not uploaded"; c = "bad"; }
     else if (s === "auth" || s === "off") { ic = "warn"; t = "Connect Drive"; c = "bad"; }
@@ -354,7 +359,11 @@ export class Reader {
   }
   #syncMenu(a) {
     const d = this.doc;
-    if (d.local) return menu(a, [{ icon: "cloudup", label: "Upload to Google Drive", hint: "Then it syncs with your other devices", off: !auth.connected, run: () => sync.toDrive(d) }, { icon: "save", label: "Save a copy to this device", run: () => this.export() }], { title: "On this device only" });
+    if (d.local && !d.up) return menu(a, [
+      { icon: "cloudup", label: "Upload to Google Drive", hint: auth.connected ? "Then it syncs with your other devices" : "Sign in to Google Drive first", off: !auth.connected, run: () => this.tabs.shelf.upload([d]) },
+      { icon: "save", label: "Save a copy", hint: "As a PDF with everything you wrote", run: () => this.export() },
+      !PREVIEW && { icon: "settings", label: "Where new files are kept", hint: settings.newIn === "drive" ? "Now also in Google Drive" : "Now only on this device", run: () => this.tabs.library("settings") },
+    ], { title: "On this device only" });
     menu(a, [
       sync.status.state === "auth" && { icon: "cloud", label: "Sign in to Google Drive", run: () => this.tabs.library("settings") },
       { icon: "sync", label: "Sync now", hint: d.err || `Annotations sync by themselves within seconds`, run: () => sync.kick() },
@@ -375,7 +384,7 @@ export class Reader {
     const { pen } = this, o = pen.opts, tool = pen.editor ? "text" : o.tool, ed = pen.editor;
     if (!this.toolRow.firstChild) {
       this.toolRow.append(...TOOLS.map(([id, ic, label]) => btn(ic, label, () => { if (id !== "read" && pen.opts.tool === id) this.dock.classList.toggle("shut"); else { this.dock.classList.remove("shut"); pen.setTool(id); } }, { dataset: { tool: id } })),
-        btn("image", "Insert a picture", () => this.#picture()), h("i.sep"), (this.undoBtn = btn("undo", "Undo (Ctrl+Z)", () => this.#undo(false), { className: "ib keep", onpointerdown: e => e.preventDefault() })), (this.redoBtn = btn("redo", "Redo (Ctrl+Y)", () => this.#undo(true), { className: "ib keep", onpointerdown: e => e.preventDefault() })), isTouch && (this.fingerBtn = btn("finger", "", () => this.#finger(), { className: "ib roomy fingers" })) || "");
+        btn("image", "Insert a picture", e => this.#picture(e.currentTarget)), h("i.sep"), (this.undoBtn = btn("undo", "Undo (Ctrl+Z)", () => this.#undo(false), { className: "ib keep", onpointerdown: e => e.preventDefault() })), (this.redoBtn = btn("redo", "Redo (Ctrl+Y)", () => this.#undo(true), { className: "ib keep", onpointerdown: e => e.preventDefault() })), isTouch && (this.fingerBtn = btn("finger", "", () => this.#finger(), { className: "ib roomy fingers" })) || "");
     }
     if (this.fingerBtn) { // what a finger does in this tool: draw, or move the page while the pencil draws
       const draws = pen.fingerDraws, t = draws ? "Your finger draws. Tap to let it move the page" : "Your finger moves the page. Tap to let it draw";
@@ -434,9 +443,24 @@ export class Reader {
     const o = ids && this.model.objs.get(ids[0]), i = o?.p ? this.view.pages.findIndex(p => p.key === o.p) : -1;
     if (i >= 0 && !this.view.pages[i].el) this.view.goTo(i); // show what changed
   }
-  async #picture() {
-    const { view } = this, boxed = view.boxes(view.pages[view.current]).some(b => !b.o), files = await chooseFiles({ accept: "image/*", multiple: boxed });
-    if (files.length && !this.closed) this.#put(files);
+  #picture(a) {
+    const { view } = this, at = view.current, boxed = view.boxes(view.pages[at]).some(b => !b.o);
+    menu(a, [
+      { icon: "image", label: "On this page", hint: boxed ? "Into the free picture boxes" : "Then move, crop or merge it", run: async () => { const files = await chooseFiles({ accept: "image/*", multiple: boxed }); if (files.length && !this.closed) this.#put(files); } },
+      { icon: "imagepage", label: "As the next page", hint: "Every picture becomes a page to write on", run: () => this.picturePages(chooseFiles({ accept: "image/*", multiple: true }), at) },
+      { icon: "camera", label: "Photo as the next page", run: () => this.picturePages(takePhoto(), at) },
+    ], { title: "Insert a picture" });
+  }
+  // Pictures that become pages of their own. files: a promise, because choosing them has to start with the tap itself
+  async picturePages(files, at = this.view.current, where = "after") {
+    const { view, pen, model, doc } = this, { key } = where === "end" ? view.pages.at(-1) : view.pages[at], list = await files;
+    if (!list.length || this.closed) return;
+    const t = list.length > 2 ? toast(`Adding ${list.length} pictures`, { ms: 60000 }) : null, r = await pen.picturePages(list, doc, key, where === "before").finally(() => t?.close());
+    if (r.bad) toast(r.bad === 1 ? "One picture could not be read." : `${r.bad} pictures could not be read.`, { kind: "bad" });
+    if (!r.n || this.closed) return;
+    view.goTo(r.at, { smooth: true });
+    this.addedNote?.close();
+    this.addedNote = this.say(r.n === 1 ? `Page ${r.at + 1} added` : `${r.n} pages added`, { action: "Undo", run: () => model.remove(...r.ids) });
   }
   // Pictures from the button, the clipboard or another window: into the empty boxes of this page, else freely onto it
   async #put(files) {
@@ -507,9 +531,15 @@ export class Reader {
     const { pen, pop, model } = this, { page } = pen.sel, still = { onpointerdown: e => e.preventDefault() }, act = (name, label, run) => btn(name, label, run, still), say = (name, label, run) => h("button.say", { type: "button", ...still, onclick: run }, icon(name, 20), h("span", label));
     if (o.fx) fill(pop, h(".poprow", say("unlock", "Release it from the page", () => pen.release(page, [o.id])), act("trash", "Remove", () => pen.deleteSel())), !isDark(page.pc) && h(".poprow.left", this.#check("The page shows through", !!o.bl, v => model.update(o.id, { bl: v ? "m" : undefined }))));
     else fill(pop, h(".poprow", say("crop", "Crop", () => pen.startCrop()), say("whole", "Fit to page", () => pen.growPicture()), say("merge", "Merge with page", () => { const id = pen.merge(); this.mergedNote?.close(); this.mergedNote = this.say("Merged with the page. To change it, tap it with the lasso.", { action: "Undo", run: () => pen.release(page, [id]) }); })),
-      h(".poprow", act("rotate", "Turn", () => pen.turnFree()), act("duplicate", "Duplicate", () => pen.duplicate()), act("copy", "Copy", () => { pen.copySel(); toast("Copied. Paste it on any page or in another PDF."); }), act("trash", "Delete", () => pen.deleteSel()), act("check", "Done", () => pen.select(null))));
+      h(".poprow", act("rotate", "Turn", () => pen.turnFree()), act("imagepage", "Make it the next page", () => this.#ownPage()), act("duplicate", "Duplicate", () => pen.duplicate()), act("copy", "Copy", () => { pen.copySel(); toast("Copied. Paste it on any page or in another PDF."); }), act("trash", "Delete", () => pen.deleteSel()), act("check", "Done", () => pen.select(null))));
     this.popAt = () => { const s = pen.box?.style; return s ? [parseFloat(s.left), parseFloat(s.top), parseFloat(s.left) + parseFloat(s.width), parseFloat(s.top) + parseFloat(s.height)] : null; };
     this.#grabs(null);
+  }
+  #ownPage() {
+    const { model, view, pen } = this, i = pen.ownPage(), { rev } = model;
+    view.goTo(i, { smooth: true });
+    this.addedNote?.close();
+    this.addedNote = this.say(`Page ${i + 1} added`, { action: "Undo", run: () => { if (model.rev === rev) model.undo(); else toast("The page has changed since. Use Undo in the toolbar."); } });
   }
   #placePop() {
     if (!this.popAt || this.pop.hidden) return;
@@ -577,8 +607,9 @@ export class Reader {
     return key;
   }
   async #askPaper(at) {
-    const got = await this.#choose(at, { title: "Add a page", where: "after" });
+    const got = await this.#choose(at, { title: "Add a page", where: "after", pictures: true });
     if (!got) return;
+    if (got.files) return this.picturePages(got.files, at, got.where);
     const to = got.where === "before" ? at - 1 : got.where === "end" ? this.view.pages.length - 1 : at, { pages } = this.view, same = got.tpl === "doc" && pages[to]?.fl;
     if (same && pagesOf(this.view, same).at(-1) === pages[to]) return this.#longer(same, to + 2);
     this.addPage(got, to, !hasBoxes(got.tpl));
@@ -641,6 +672,7 @@ export class Reader {
     const p = this.view.pages[at], merged = this.model.onPage(p.key).filter(o => o.fx), this_ = this.view.up > 1 ? `page ${at + 1}` : "this page"; // several on the screen: say which one
     return [
       { icon: "pageadd", label: this.view.up > 1 ? `Add a page after ${at + 1}` : "Add a page", hint: "Ruled, dotted, planners, pictures", run: () => this.#askPaper(at) },
+      { icon: "imagepage", label: this.view.up > 1 ? `Add pictures as pages after ${at + 1}` : "Add pictures as pages", hint: "Every picture becomes a page", run: () => this.picturePages(chooseFiles({ accept: "image/*", multiple: true }), at) },
       p.fl && { icon: "page", label: "Page setup", hint: "Paper, margins, line spacing", run: () => this.pageSetup(at) },
       !p.fl && (p.src < 0 || (p.pp && !p.turn)) && { icon: "note", label: this.view.up > 1 ? `Change the paper of page ${at + 1}` : "Change the paper", run: () => this.#askRepaper(at) },
       merged.length > 0 && { icon: "unlock", label: merged.length === 1 ? "Release the merged picture" : `Release ${merged.length} merged pictures`, hint: "Then they can be moved again", run: () => { this.view.goTo(at); this.pen.release(this.view.pages[at], merged.map(o => o.id)); } },
@@ -657,7 +689,7 @@ export class Reader {
       { icon: "list", label: "Contents", hint: "Made from the headings when the PDF has none", run: () => this.panel("outline") },
       { icon: "ocr", label: "Recognize text (OCR)", hint: "Makes scans searchable, Thai and English", run: () => this.ocr() },
       { icon: "share", label: "Share or save a copy", run: () => this.export() },
-      d.local ? { icon: "cloudup", label: "Upload to Google Drive", off: !auth.connected, run: () => sync.toDrive(d) } : { icon: "cloudup", label: "Update the PDF in Drive now", off: d.readOnly || !auth.connected, run: () => this.#publish() },
+      d.local && !d.up ? { icon: "cloudup", label: "Upload to Google Drive", off: !auth.connected, run: () => this.tabs.shelf.upload([d]) } : { icon: "cloudup", label: "Update the PDF in Drive now", off: d.readOnly || !auth.connected, run: () => this.#publish() },
       { icon: "moon", label: "Dark pages", on: settings.night, run: async () => { await settings.set("night", !settings.night); this.root.classList.toggle("night", settings.night); } },
       isTouch && { icon: "finger", label: "Draw with finger", hint: this.pen.fingerDraws ? "Two fingers move the page" : "Your finger moves the page", on: this.pen.fingerDraws, run: () => this.#finger() },
       { icon: settings.flow === "x" ? "sideways" : "updown", label: "Scroll", hint: settings.flow === "x" ? "Sideways, page by page" : "Up and down", items: [["y", "updown", "Up and down, one long sheet"], ["x", "sideways", "Sideways, page by page"]].map(([v, ic, label]) => ({ icon: ic, label, on: settings.flow === v, run: () => { settings.set("flow", v); this.view.setFlow(v); this.pen.mode(); } })) },
@@ -779,13 +811,13 @@ export class Reader {
   async ocr({ then } = {}) { // then: what this is needed for
     const t = await lib.text(this.doc), { pages } = this.view, here = pages[this.view.current].src, n = this.pdf.count;
     const scans = Array.from({ length: n }, (_, i) => i).filter(i => needsOcr(t?.p?.[i]) && !t?.o?.[i]);
-    const choice = { which: scans.length ? "scans" : "page" };
+    const choice = { which: scans.length ? "scans" : n > 1 ? "page" : "all" };
     const radio = (name, list, now, set) => h("fieldset", h("legend", name), list.map(([v, label, hint, off]) => h("label.pick", h("input", { type: "radio", name, checked: v === now, disabled: off, onchange: () => set(v) }), h("span", label, hint && h("small", hint)))));
     const go = async () => { const list = choice.which === "scans" ? scans : choice.which === "page" ? [here] : Array.from({ length: n }, (_, i) => i); if (list.length && list[0] >= 0) this.#recognize(list, then); };
     dialog({
       title: "Recognize text",
       body: [
-        radio("Pages", [["scans", `Pages without text (${scans.length})`, null, !scans.length], ["page", `Only page ${this.view.current + 1}`, null, here < 0], ["all", `All ${n} pages`, "Replaces the text this PDF already has"]], choice.which, v => (choice.which = v)),
+        radio("Pages", [["scans", `Pages without text (${scans.length})`, null, !scans.length], ...(n > 1 ? [["page", `Only page ${this.view.current + 1}`, null, here < 0]] : []), ["all", n > 1 ? `All ${n} pages` : "The page, whatever it has", "Replaces the text this PDF already has"]], choice.which, v => (choice.which = v)),
         radio("Language", [["tha+eng", "Thai and English"], ["eng", "English only", "Faster"]], settings.ocrLang, v => settings.set("ocrLang", v)),
         radio("Method", [["device", "On this device", "Works offline. Shows exactly where each word is"], ["drive", "Google Drive OCR", "Better for Thai. Sends page images to your own Drive, finds the page but not the exact spot", !auth.connected]], settings.ocrEngine === "drive" && auth.connected ? "drive" : "device", v => settings.set("ocrEngine", v)),
       ],

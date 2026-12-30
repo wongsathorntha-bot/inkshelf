@@ -150,6 +150,7 @@ body.drop::after { content: "Drop PDFs or folders to add them"; position: fixed;
 /* Selecting several, and carrying them */
 .picks { gap: 8px; }
 .picks .plain { flex: none; }
+.acts { flex: none; display: flex; gap: 8px; }
 .topbar.picks h1 { font-size: 19px; }
 .picks .bad { color: var(--bad); }
 .tick { flex: none; display: grid; place-items: center; width: 26px; height: 26px; border-radius: 50%; border: 2px solid var(--pencil); background: var(--paper); font-style: normal; }
@@ -285,6 +286,23 @@ body.drop::after { content: "Drop PDFs or folders to add them"; position: fixed;
 .field { display: grid; gap: 5px; width: 100%; max-width: 480px; }
 .field > span { font-weight: 500; font-size: 14px; }
 .field input, .field textarea { width: 100%; min-height: 46px; padding: 9px 12px; border: 1.5px solid var(--rule); border-radius: 7px; background: var(--paper); font-size: 16px; }
+/* The title found in a PDF, offered as its name */
+.usetitle:empty { display: none; }
+.usetitle button { display: flex; align-items: center; gap: 12px; width: 100%; margin-top: 12px; padding: 10px 13px; border-radius: 8px; background: var(--wash); text-align: start; line-height: 1.4; }
+.usetitle p { margin-top: 12px; font-size: 14px; color: var(--pencil); }
+.usetitle .ic { flex: none; color: var(--act); }
+.usetitle small { display: block; }
+.usetitle b { font-weight: 500; overflow-wrap: anywhere; }
+@media (hover: hover) { .usetitle button:hover { background: var(--shade); } }
+/* Renaming several PDFs by their titles */
+.renametop { display: flex; align-items: center; justify-content: space-between; gap: 4px 16px; flex-wrap: wrap; }
+.renames { margin: 4px -20px 0; padding: 0 20px; border-top: 1px solid var(--rule); max-height: min(56vh, 560px); overflow-y: auto; overscroll-behavior: contain; }
+.rename { display: flex; align-items: flex-start; gap: 12px; padding: 11px 0; }
+.rename + .rename { border-top: 1px solid var(--rule); }
+.rename > input { flex: none; width: 20px; height: 20px; margin: 12px 0 0; accent-color: var(--act); }
+.rename > div { flex: 1; min-width: 0; }
+.rename input[type=text] { width: 100%; min-height: 44px; padding: 8px 11px; border: 1.5px solid var(--rule); border-radius: 7px; background: var(--paper); font-size: 16px; }
+.rename small { display: block; margin-top: 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .field textarea { resize: vertical; font-size: 14px; overflow-wrap: anywhere; }
 .copyline { display: flex; align-items: center; gap: 12px; max-width: 100%; min-height: 44px; padding: 8px 12px; border: 1.5px solid var(--rule); border-radius: 7px; background: var(--wash); }
 .copyline code { font: 500 14px/1.4 ui-monospace, Menlo, Consolas, monospace; overflow-wrap: anywhere; }
@@ -572,6 +590,10 @@ body.drop::after { content: "Drop PDFs or folders to add them"; position: fixed;
 .paperdlg .body { flex: 1; min-height: 0; display: flex; flex-direction: column; padding-bottom: 0; }
 .sheetopts { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; padding: 10px 0 12px; }
 .field + .sheetopts { padding-top: 14px; }
+/* A new page made of a picture */
+.photos { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; padding: 6px 0 2px; }
+.photos .plain { justify-content: flex-start; gap: 10px; min-height: 48px; padding: 5px 13px; text-align: start; line-height: 1.25; white-space: normal; }
+.photos .ic { flex: none; color: var(--act); }
 .sheetopts .seg button { padding: 0 13px; }
 .tones { display: flex; gap: 8px; }
 .tone { width: 38px; height: 38px; border-radius: 50%; background: var(--c); box-shadow: inset 0 0 0 1px rgba(90, 100, 120, .45); }
@@ -606,6 +628,12 @@ legend { padding: 0; margin-bottom: 2px; font-weight: 600; font-size: 14px; }
 /* ---------- tablet ---------- */
 @media (max-width: 1180px) { .seg span { display: none; } .seg button { padding: 0 11px; } }
 @media (max-width: 1080px) { .newfold { width: 44px; padding: 0; } .newfold span { display: none; } }
+/* The bar for selected PDFs has no room beside its title: what can be done with them goes into a second row, with the words below the signs */
+@media (max-width: 1080px) {
+  .picks { flex-wrap: wrap; padding-top: 4px; }
+  .acts { flex: 1 0 100%; display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); max-width: 520px; gap: 7px; }
+  .acts .plain { flex-direction: column; gap: 2px; min-height: 50px; padding: 6px 2px 5px; font-size: 12.5px; line-height: 1.2; }
+}
 @media (max-width: 900px) { .shelf { grid-template-columns: 230px minmax(0, 1fr); } .nav { font-size: 14px; gap: 9px; } .branch { --step: 13px; } .branch .nav { padding-inline-end: 36px; } .main { padding-inline: 20px; } .topbar h1 { font-size: 23px; } .chip span { display: none; } }
 
 @media (max-width: 1280px) { .several .chip span { display: none; } }
@@ -651,11 +679,8 @@ legend { padding: 0; margin-bottom: 2px; font-weight: 600; font-size: 14px; }
   .roomy, .selects { display: none; }
   .newfold { border: 0; margin: 0; }
   .topbar h1 { font-size: clamp(18px, 5.6vw, 23px); }
-  .topbar.picks h1 { font-size: 16px; }
   .folders { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px 10px; }
   .fopen { padding-inline-start: 12px; }
-  .picks .plain:not(:first-of-type) { padding: 0 11px; }
-  .picks .plain .ic + span { display: none; }
   .tabbar .on { color: var(--ink); }
   .tabbar .on span { color: var(--onswipe); }
   .tabbar .on span::before { inset: 1px 0; }

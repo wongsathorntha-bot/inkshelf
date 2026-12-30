@@ -22,6 +22,7 @@ const MAXPX = isTouch ? 5.6e6 : 15e6; // picture size limit per page: iPads run 
 const SMALL = 2e5, SMALLS = isIOS ? 14 : 40; // the small pictures of pages already seen: how large, how many
 export const MATRIX = (rot, w, ht) => (rot === 90 ? [0, 1, -1, 0, ht, 0] : rot === 180 ? [-1, 0, 0, -1, w, ht] : rot === 270 ? [0, -1, 1, 0, 0, w] : [1, 0, 0, 1, 0, 0]);
 
+export const GRID = { 1: [1, 1], 2: [1, 2], 3: [2, 1], 4: [2, 2] }; // settings.up: [rows, columns] of pages seen at once
 export class Viewer extends Emitter {
   pages = [];
   S = 1;            // screen pixels per page point
@@ -29,7 +30,7 @@ export class Viewer extends Emitter {
   hits = new Map(); // page key -> search hits { quads:[...], now:index }
   pinching = null;
   flow = "y";
-  up = 1;           // pages seen at once: 1, 2 or 4
+  up = 1;           // how many pages are seen at once, see GRID
   over = 0;         // pixels pulled past the last page (or, negative, the first)
   slack = 0;        // the same on the screen, where it follows less and less
   nap = null;       // while another PDF is in front: where this one was
@@ -139,11 +140,13 @@ export class Viewer extends Emitter {
     if (keep) this.#restore(keep);
     this.emit("pages");
   }
-  get cols() { return this.up > 1 ? 2 : 1; }
-  get group() { return this.flow === "x" ? this.up : this.cols; } // so many pages have the same place along the way
+  get rows() { return GRID[this.up][0]; }
+  get cols() { return GRID[this.up][1]; }
+  get many() { return this.rows * this.cols; } // pages on the screen
+  get group() { return this.flow === "x" ? this.many : this.cols; } // so many pages have the same place along the way
   first(i) { return i - (i % this.group); } // the first page of the group of page i
   next(i) { return this.first(i) + this.group; } // and of the one after it
-  get joined() { return this.flow === "y" && this.up === 1; } // one long sheet
+  get joined() { return this.flow === "y" && this.cols === 1; } // one long sheet
   get pad() { return this.joined && this.vw < 1000 ? 0 : PAD; } // around the pages. A long sheet is as wide as a small screen
   layout() {
     // The gaps grow and shrink with the pages. So zooming is one plain stretch, and nothing shifts when it is over.
@@ -214,7 +217,7 @@ export class Viewer extends Emitter {
     this.#visible();
   }
   #fitScale() { // one page in a column is as wide as the screen. In all other cases whole pages fit on it
-    const c = this.cols, r = this.up > 2 ? 2 : 1, wide = (this.vw - this.pad * 2 - GAP * (c - 1)) / (c * (this.widest || 600)), high = (this.vh - PAD * 2 - GAP * (r - 1)) / (r * (this.tallest || 800));
+    const { cols: c, rows: r } = this, wide = (this.vw - this.pad * 2 - GAP * (c - 1)) / (c * (this.widest || 600)), high = (this.vh - PAD * 2 - GAP * (r - 1)) / (r * (this.tallest || 800));
     return this.flow === "x" ? Math.min(wide, high, 3) : this.up > 1 ? Math.min(wide, high, 1.45) : Math.min(wide, 1.45);
   }
   setFlow(flow, up = this.up) {
@@ -262,12 +265,18 @@ export class Viewer extends Emitter {
     for (let i = this.indexAt(a); i < this.pages.length && this.pages[i].slot < b; i += n) { const p = this.pages[i], v = Math.min(b, p.slot + p.span - gap) - Math.max(a, p.slot); if (v > most) { most = v; best = i; } }
     return best;
   }
-  get current() { // of several pages seen at once, the one that was used last
+  get current() { // of several pages seen at once, the one that was used last. Also a low one (a wide picture) that lies above the next page
     const i = this.#most(), f = this.focus;
-    return f && this.pages[f.i] === f && f.i >= i && f.i < i + this.up ? f.i : i;
+    return f && this.pages[f.i] === f && ((f.i >= i && f.i < i + this.many) || (this.up === 1 && f.slot >= this.along - 1 && f.slot + f.span <= this.along + this.room + 1)) ? f.i : i;
   }
   look(p) { this.focus = p; const now = this.current; if (now !== this.shown) { this.shown = now; this.emit("page", now); } } // somebody works on this page
-  get seen() { const i = this.#most(); return [i, Math.min(this.pages.length, i + this.up) - 1]; } // first and last page on the screen
+  get seen() { // first and last page on the screen
+    const i = this.#most();
+    if (this.flow === "x" || this.rows === 1) return [i, Math.min(this.pages.length, i + this.many) - 1];
+    const a = this.along, b = a + this.room, on = []; // rows that pass by: those of which more than half is to be seen
+    for (let k = this.indexAt(a); k < this.pages.length && this.pages[k].slot < b; k++) { const p = this.pages[k]; if (Math.min(b, p.slot + p.span) - Math.max(a, p.slot) > p.span / 2) on.push(k); }
+    return on.length ? [on[0], on.at(-1)] : [i, i];
+  }
   goTo(i, { x, y = 0, smooth = false, low = false } = {}) { // x, y: a place on the page that should be in sight
     i = clamp(i, 0, this.pages.length - 1);
     const p = this.pages[i];
@@ -286,7 +295,7 @@ export class Viewer extends Emitter {
   }
   step(d) { // on or back by what fits on the screen
     if (this.flow === "x") return this.turn(d);
-    const n = this.up > 2 && this.pages[0].high * this.S * 2 <= this.vh ? this.up : this.group;
+    const n = this.rows > 1 && this.pages[0].high * this.S * this.rows <= this.vh + 1 ? this.many : this.group;
     this.goTo(clamp(this.first(this.current) + d * n, 0, this.first(this.pages.length - 1)));
   }
   turn(d, low) { // one page (or one group of them) on or back, sliding

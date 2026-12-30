@@ -74,6 +74,15 @@ function layout(data, scale) {
   return { t: t.trim(), words, lines };
 }
 
+// One page, on this device and without storing it: for the title of a scan. sure: 0 to 100
+export async function readOne(pdf, src) {
+  clearTimeout(rest);
+  try {
+    const [w] = await pool(settings.ocrLang), pic = await picture(pdf, src, 0), { data } = await w.recognize(pic.canvas, {}, { blocks: true, text: false }), { t, words, lines } = layout(data, pic.scale);
+    pic.canvas.width = pic.canvas.height = 0;
+    return { t, words, lines, rot: pic.rotation, sure: data.confidence };
+  } finally { rest = setTimeout(shutdown, 60000); }
+}
 // Recognizes pages (original page numbers) and stores the result after each one, so stopping loses nothing.
 export async function recognize(doc, pdf, pages, { turn = () => 0, engine = settings.ocrEngine, lang = settings.ocrLang, onProgress, signal } = {}) {
   clearTimeout(rest);

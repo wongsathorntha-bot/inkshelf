@@ -7,10 +7,10 @@ const turnTo = (rot, w, h) => (rot === 90 ? (x, y) => [h - y, x] : rot === 180 ?
 const turnBack = (rot, w, h) => (rot === 90 ? (x, y) => [y, h - x] : rot === 180 ? (x, y) => [w - x, h - y] : rot === 270 ? (x, y) => [w - y, x] : (x, y) => [x, y]);
 const thai = c => c >= "\u0e01" && c <= "\u0e5b";
 const BOLD = /bold|black|heavy|semibold|demi|[-,_ ](b|bd|bi|sb)$|cmbx|cmssbx|sfbx|ecbx|lmroman\d*-bold|medi(?:um)?(?:ital|obl|$)/i, ITALIC = /italic|oblique|[-,_ ](it|i|bi)$|cmti|cmsl/i;
-const letters = t => (t.match(/[\p{L}]/gu) || []).length;
+export const letters = t => (t.match(/[\p{L}]/gu) || []).length;
 const digits = t => t.replace(/[๐-๙]/g, c => String.fromCharCode(c.charCodeAt(0) - 0x0e50 + 48));
 const median = a => (a.length ? [...a].sort((x, y) => x - y)[a.length >> 1] : 0);
-const clean = t => t.replace(/[\u00ad\u200b-\u200f\ufeff]/g, "").replace(/[\s\u0000-\u001f]+/g, " ").trim();
+export const clean = t => t.replace(/[\u00ad\u200b-\u200f\ufeff]/g, "").replace(/[\s\u0000-\u001f]+/g, " ").trim();
 const NUMBER = /^(\d{1,2}(?:\.\d{1,3}){0,4})[.):]?\s+(?=\S)/, LETTERED = /^(?:[IVXLC]{1,5}|[A-Z])[.):]\s+(?=\S)/;
 const PART = /^(?:(?:chapter|part|unit|lecture|module|appendix)\s+(?:[\divxlc]+|[a-z])\b|(?:บทที่|ตอนที่|ส่วนที่|ภาคที่|หมวดที่|หมวด|หน่วยที่|ภาคผนวก)\s*[\d๐-๙ก-ฮ]*)/i;
 const CAPTION = /^(?:fig(?:ure)?s?\.?|tables?|box|panel|scheme|algorithm|listing|equation|รูป(?:ที่|ภาพ)?|ภาพ(?:ที่)?|ตาราง(?:ที่)?|แผนภูมิ(?:ที่)?|แผนภาพ(?:ที่)?)\s*\.?\s*(?:[\d๐-๙]+|[A-Z]\d*\b|[IVX]+\b)/i;
@@ -65,19 +65,22 @@ function linesOfScan(t, o) {
 }
 
 // ---------- reading everything ----------
-// text: the record with recognized pages (see lib.js)
+// One page: { i, w, h, rot, wide, high, scan, lines, chars }. text: the record with recognized pages (see lib.js)
+export async function readPage(pdf, i, text) {
+  const info = await pdf.info(i), o = text?.o?.[i], page = { i, ...info };
+  if (o) Object.assign(page, { rot: o.rot || 0, scan: true, lines: linesOfScan(text.p[i], o) });
+  else { const content = await (await pdf.page(i)).getTextContent(); page.rot = upright(content, info.rot); page.lines = linesOf(content, page); }
+  page.wide = page.rot % 180 ? info.h : info.w;
+  page.high = page.rot % 180 ? info.w : info.h;
+  page.chars = page.lines.reduce((n, l) => n + l.n, 0);
+  for (const l of page.lines) l.p = page;
+  return page;
+}
 export async function findContents(pdf, { text, signal, onProgress, pause = async () => {} } = {}) {
   const pages = [];
   for (let i = 0; i < pdf.count; i++) {
     if (signal?.aborted) return null;
-    const info = await pdf.info(i), o = text?.o?.[i], page = { i, ...info };
-    if (o) Object.assign(page, { rot: o.rot || 0, scan: true, lines: linesOfScan(text.p[i], o) });
-    else { const content = await (await pdf.page(i)).getTextContent(); page.rot = upright(content, info.rot); page.lines = linesOf(content, page); }
-    page.wide = page.rot % 180 ? info.h : info.w;
-    page.high = page.rot % 180 ? info.w : info.h;
-    page.chars = page.lines.reduce((n, l) => n + l.n, 0);
-    for (const l of page.lines) l.p = page;
-    pages.push(page);
+    pages.push(await readPage(pdf, i, text));
     onProgress?.(i + 1, pdf.count);
     if (i % 4 === 3) await pause();
   }
@@ -148,7 +151,7 @@ function slides(pages) {
   for (const e of out) e.d = parts >= 2 && parts < out.length * 0.35 && !(e.part && e !== out[0]) && e !== out[0] ? 1 : 0;
   return level(out);
 }
-const join = list => list.reduce((a, b) => (/[a-z]-$/.test(a) && /^[a-z]/.test(b) ? a.slice(0, -1) + b : /\p{L}-$/u.test(a) ? a + b : thai(a.at(-1)) && thai(b[0]) ? a + b : `${a} ${b}`));
+export const join = list => list.reduce((a, b) => (/[a-z]-$/.test(a) && /^[a-z]/.test(b) ? a.slice(0, -1) + b : /\p{L}-$/u.test(a) ? a + b : thai(a.at(-1)) && thai(b[0]) ? a + b : `${a} ${b}`));
 
 // ---------- a printed table of contents ----------
 async function printed(pages, links, place) {
