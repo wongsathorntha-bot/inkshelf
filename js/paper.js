@@ -11,7 +11,7 @@ export const TONES = {
 };
 const PAD = { ...TONES.y, bg: "#FFF3B3", line: "#A9BEDB", red: "#E48D8D", firm: "#E48D8D" }; // a legal pad is yellow, with blue lines
 export const NAMES = {
-  blank: "Blank", ruled: "Ruled", lined: "Ruled with margin", narrow: "Ruled, narrow", wide: "Ruled, wide", dots5: "Dotted", dotsw: "Dotted, wide", grid5: "Grid", grid10: "Grid, 1 cm", iso: "Isometric", mm: "Millimetre (ECG)",
+  doc: "Text page", blank: "Blank", ruled: "Ruled", lined: "Ruled with margin", narrow: "Ruled, narrow", wide: "Ruled, wide", dots5: "Dotted", dotsw: "Dotted, wide", grid5: "Grid", grid10: "Grid, 1 cm", iso: "Isometric", mm: "Millimetre (ECG)",
   cornell: "Cornell", cols2: "Two columns", cols3: "Three columns", legal: "Legal pad", todo: "Checklist", meeting: "Meeting", table: "Table",
   day: "Day", week: "Week", month: "Month", music: "Music", tab: "Guitar tab",
   box12: "2 pictures, 1 × 2", box12t: "2 pictures with text, 1 × 2", box22: "4 pictures, 2 × 2", box23: "6 pictures, 2 × 3",
@@ -19,6 +19,7 @@ export const NAMES = {
 };
 export const LIKE = { dots: "dots5", grid: "grid5" }; // offered in their place
 export const GROUPS = [
+  ["To type on, like in Word", ["doc"]],
   ["Basic", ["blank", "ruled", "lined", "narrow", "wide", "dots5", "dotsw", "grid5", "grid10", "iso", "mm"]],
   ["Notes", ["cornell", "cols2", "cols3", "legal", "todo", "meeting", "table"]],
   ["Planner", ["day", "week", "month"]],

@@ -127,7 +127,7 @@ export function drawOn(ctx, o) {
 
 // ---------- measuring ----------
 export const textHeight = o => (o.ln?.length || 1) * o.fs * LINE;
-export const boxHeight = o => (o.k === "text" ? textHeight(o) : o.ht);
+export const boxHeight = o => (o.k === "text" && !o.rl ? textHeight(o) : o.ht);
 // Text boxes and pictures have their own orientation r (0, 90, 180, 270), so they stand upright on a rotated page.
 export function boxPoint(o, u, v) {
   const c = o.r === 180 ? -1 : o.r ? 0 : 1, n = o.r === 90 ? 1 : o.r === 270 ? -1 : 0;
@@ -149,8 +149,8 @@ export function bounds(o) {
   const m = o.k === "mark" ? 0.8 : (o.w || 1) * (o.s === "fountain" ? 1.1 : 0.6) + (o.s === "arrow" ? 3 + o.w * 1.6 : 0) + 0.5;
   return [x0 - m, y0 - m, x1 + m, y1 + m];
 }
-// How the things on a page lie on top of each other: pictures that belong to the paper, other pictures, highlights, everything else
-const level = o => (o.k === "img" ? (o.fx ? (o.bl ? 0 : 1) : 2) : o.k === "hl" || o.k === "mark" ? 3 : 4);
+// How the things on a page lie on top of each other: pictures that belong to the paper, the text of the page, other pictures, highlights, everything else
+const level = o => (o.k === "img" ? (o.fx ? (o.bl ? 0 : 1) : 2) : o.fl ? 1.5 : o.k === "hl" || o.k === "mark" ? 3 : 4);
 export const stacked = list => [...list].sort((a, b) => level(a) - level(b) || a.z - b.z);
 export const union = list => list.reduce((a, b) => [Math.min(a[0], b[0]), Math.min(a[1], b[1]), Math.max(a[2], b[2]), Math.max(a[3], b[3])]);
 function segDist(px, py, ax, ay, bx, by) {
@@ -197,7 +197,11 @@ export function moved(o, dx, dy, k = 1, ox = 0, oy = 0) {
   const n = { ...o };
   if (o.pts) { const st = o.k === "pen" ? 3 : 2; n.pts = o.pts.map((v, i) => (i % st === 0 ? X(v) : i % st === 1 ? Y(v) : v)); n.w = o.w * k; }
   if (o.q) n.q = o.q.map(q => q.map((v, i) => (i % 2 ? Y(v) : X(v))));
-  if (o.k === "text") Object.assign(n, { x: X(o.x), y: Y(o.y), wd: o.wd * k, fs: o.fs * k });
+  if (o.k === "text") {
+    Object.assign(n, { x: X(o.x), y: Y(o.y), wd: o.wd * k, fs: o.fs * k });
+    if (o.fw) n.fw = o.fw * k;
+    if (o.rl && k !== 1) Object.assign(n, { ht: o.ht * k, st: o.st.map(([f, z, ...m]) => [f, r2(z * k), ...m]), rl: o.rl.map(([a, b, c, ...m]) => [r2(a * k), r2(b * k), r2(c * k), ...m]), rt: o.rt.map(b => ({ ...b, r: b.r.map(([t, st]) => [t, st.fs ? { ...st, fs: r2(st.fs * k) } : st]) })) });
+  }
   if (o.k === "img") Object.assign(n, { x: X(o.x), y: Y(o.y), wd: o.wd * k, ht: o.ht * k, ...(o.cr && { cr: o.cr.map(v => v * k) }) });
   return n;
 }

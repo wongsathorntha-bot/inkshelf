@@ -7,15 +7,19 @@
 //   pen   { c, w, s:"ball"|"fountain", pts:[x,y,pressure, ...] }      hl   { c, w, b:"n" on dark pages, pts:[x,y, ...] }
 //   mark  { m:"hl"|"ul"|"st", c, q:[[8 numbers]...], t:text }         shape{ s:"line"|"arrow"|"rect"|"oval"|"poly", c, w, f, pts }
 //   text  { x, y, r, wd, fs, c, bg, t, ln:[lines] }                   img  { x, y, r, wd, ht, a:assetId }
+//         with formatting also: ff: font, rt: blocks, and as it was measured: st: styles, rl: runs, ht: height (see rich.js)
+//   flow  { pg, ff, fs, sp, num, gap, b: blocks }  a text that runs over pages (fl on a page says to which one it belongs, see flow.js).
+//         What stands on each page is a text object with the same fl. vv: which device changed it how often, re: its lines are out of date
 //         img may be cut: cr:[x,y,w,h] = where the whole picture lies, seen from its frame. fx:1 = merged with the page (not to be moved),
 //         bl:"m" = the paper shows through it
 //   img in a picture box: { ..., bx:box, ar:width/height, fit:"w"|"h"|"all"|"", cr }
 //   Parts of one line that runs over the edge of a page have the same g.
-//   pg    page setting: { pos, rot, del, tpl, pc, wd, ht } tpl = template of a note page, pc = its colour (see paper.js),
+//   pg    page setting: { pos, rot, del, tpl, pc, fl, wd, ht } tpl = template of a note page, pc = its colour (see paper.js),
 //         pp = template an original page was made with (a notebook), np = another one it shows instead
 //   bm    bookmark: { t }
 //   toc   the contents made here, only one: { auto, items:[[depth, page key, x, y, title], ...] }
 import { uid, hash, Emitter } from "./util.js";
+import { mergeBlocks } from "./blocks.js";
 
 const device = (() => {
   try {
@@ -57,6 +61,9 @@ const pack = o => {
 };
 const unpack = o => (o.pts ? { ...o, pts: unpackPts(o.pts, strideOf(o)) } : o);
 export const newer = (a, b) => a.u > b.u || (a.u === b.u && (a.by || "") > (b.by || ""));
+// Text over several pages is worth more than "newest wins": when two devices changed it without knowing of each other, both are kept.
+const knows = (a, b) => Object.keys(b.vv || {}).every(d => (a.vv?.[d] || 0) >= b.vv[d]); // was a made from b?
+const most = (a = {}, b = {}) => { const n = { ...a }; for (const d in b) n[d] = Math.max(n[d] || 0, b[d]); return n; };
 
 export class Model extends Emitter {
   objs = new Map();
@@ -93,19 +100,24 @@ export class Model extends Emitter {
   // changes: [{ id, to: object | null }]. Returns what undoes it.
   #write(changes) {
     const back = [];
-    for (const { id, to } of changes) {
+    for (let { id, to } of changes) {
       const old = this.get(id);
       back.push({ id, to: old });
       const prev = this.objs.get(id);
+      if (to?.k === "flow") { const vv = most(prev?.vv, to.vv); to = { ...to, vv: { ...vv, [device]: (vv[device] || 0) + 1 } }; }
       this.#set(to ? { ...to, id, u: this.#tick(), by: device, gone: undefined } : { id, k: prev?.k, p: prev?.p, gone: 1, u: this.#tick(), by: device });
     }
     this.rev++;
     return back.reverse();
   }
-  apply(changes, { undo = true } = {}) {
+  apply(changes, { undo = true, join } = {}) { // join: changes with the same name are undone together
     if (!changes.length) return;
-    const back = this.#write(changes);
-    if (undo) { this.#undo.push(back); if (this.#undo.length > 300) this.#undo.shift(); this.#redo.length = 0; }
+    const back = this.#write(changes), last = this.#undo.at(-1);
+    if (undo) {
+      if (join && last?.join === join) { const has = new Set(last.map(x => x.id)); last.unshift(...back.filter(x => !has.has(x.id))); }
+      else { back.join = join; this.#undo.push(back); if (this.#undo.length > 300) this.#undo.shift(); }
+      this.#redo.length = 0;
+    }
     this.emit("change", { ids: changes.map(c => c.id), local: true });
   }
   // z keeps the stacking order: later drawings lie on top, and stay there when they are edited
@@ -134,6 +146,7 @@ export class Model extends Emitter {
     const theirs = new Map((json?.objs || []).map(o => [o.id, o]));
     for (const raw of theirs.values()) {
       const mine = this.objs.get(raw.id);
+      if (mine?.k === "flow" && raw.k === "flow" && !mine.gone && !raw.gone && !knows(raw, mine) && !knows(mine, raw)) { this.#both(mine, raw); got.push(raw.id); continue; }
       if (!mine || newer(raw, mine)) { this.#set(unpack(raw)); got.push(raw.id); }
     }
     let give = false;
@@ -143,6 +156,12 @@ export class Model extends Emitter {
     }
     if (got.length) { this.rev++; this.emit("change", { ids: got, local: false }); }
     return { got, give };
+  }
+
+  #both(a, b) {
+    const [old, now] = newer(a, b) ? [b, a] : [a, b], vv = most(a.vv, b.vv), blocks = mergeBlocks(old.b, now.b);
+    if (JSON.stringify(old.b) === JSON.stringify(now.b)) this.#set({ ...now, vv }); // the other device has joined them already
+    else this.#set({ ...now, b: blocks, vv: { ...vv, [device]: (vv[device] || 0) + 1 }, re: 1, u: this.#tick(), by: device });
   }
 
   // Same fingerprint = same visible annotations, whatever the device.
@@ -165,11 +184,11 @@ export function pageList(model, count, size) {
   for (let i = 0; i < count; i++) {
     const s = model.get(`pg:b${i}`);
     if (s?.del) continue;
-    list.push(s?.np ? { key: `b${i}`, src: -1, pos: s.pos ?? i, turn: 0, tpl: s.np, pc: s.pc, w: s.wd, h: s.ht } : { key: `b${i}`, src: i, pos: s?.pos ?? i, turn: s?.rot || 0, pp: s?.pp, pc: s?.pc });
+    list.push(s?.np ? { key: `b${i}`, src: -1, pos: s.pos ?? i, turn: 0, tpl: s.np, pc: s.pc, fl: s.fl, w: s.wd, h: s.ht } : { key: `b${i}`, src: i, pos: s?.pos ?? i, turn: s?.rot || 0, pp: s?.pp, pc: s?.pc, fl: s?.fl });
   }
   for (const s of model.living("pg")) {
     if (!s.tpl || s.del) continue;
-    list.push({ key: s.p, src: -1, pos: s.pos, turn: 0, tpl: s.tpl, pc: s.pc, w: s.wd, h: s.ht });
+    list.push({ key: s.p, src: -1, pos: s.pos, turn: 0, tpl: s.tpl, pc: s.pc, fl: s.fl, w: s.wd, h: s.ht });
   }
   list.sort((a, b) => a.pos - b.pos || (a.key < b.key ? -1 : 1));
   return list;
@@ -178,5 +197,9 @@ export function posAfter(list, index) {
   const a = index >= 0 ? list[index].pos : -1;
   const b = index + 1 < list.length ? list[index + 1].pos : a + 2;
   return a + Math.min(0.001, (b - a) / 2);
+}
+export function spotsAfter(list, index, n) { // the same for several pages, one after the other
+  const a = index >= 0 ? list[index].pos : -1, b = index + 1 < list.length ? list[index + 1].pos : a + 2, step = Math.min(0.001, (b - a) / (n + 1));
+  return Array.from({ length: n }, (_, i) => a + step * (i + 1));
 }
 export const structureChanged = (list, count) => list.length !== count || list.some((p, i) => p.src !== i || p.turn);

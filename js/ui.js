@@ -29,11 +29,16 @@ const I = {
   palette: "M12 4a8 8 0 1 0 0 16c1.300 0 1.900-1 1.500-2-.5-1.300.4-2.500 1.800-2.500H17a3 3 0 0 0 3-3C20 7.600 16.400 4 12 4zM7.800 12h.01M9.800 8.300h.01M14.200 8.300h.01M16.600 11.500h.01",
   indent: "M4 5h16M11 10h9M11 14h9M4 19h16M4 9.500l3 2.500-3 2.500", outdent: "M4 5h16M11 10h9M11 14h9M4 19h16M7 9.500L4 12l3 2.500",
   shelf: "M5 5h3.500v12.500H5zM8.500 7.500H12v10H8.500zM13.300 7.200l3.300-.9 2.900 10.400-3.300.9zM3.500 20.500h17", select: "M12 4a8 8 0 1 1 0 16 8 8 0 0 1 0-16zM8.500 12.300l2.500 2.500 4.500-5", move: "M3.500 6h6l2 2.500h9V19h-17zM8.800 13.700h6M12.500 11.200l2.500 2.500-2.500 2.500",
+  bold: "M7.500 4.800h5.200a3.500 3.500 0 0 1 0 7H7.500zM7.500 11.800h6.200a3.700 3.700 0 0 1 0 7.400H7.500z", italic: "M10.500 4.500h7M6.500 19.500h7M14.300 4.500l-4.600 15", letter: "M6 17L12 3.500 18 17M8.200 12.300h7.600",
+  left: "M4 6h16M4 10.500h10M4 15h16M4 19.500h10", center: "M4 6h16M7 10.500h10M4 15h16M7 19.500h10", right: "M4 6h16M10 10.500h10M4 15h16M10 19.500h10", justify: "M4 6h16M4 10.500h16M4 15h16M4 19.500h16",
+  bullets: "M9.500 6H20M9.500 12H20M9.500 18H20M4.600 6h.8M4.600 12h.8M4.600 18h.8", numbers: "M10.500 6H20M10.500 12H20M10.500 18H20M4.200 4.700l1.500-.9V8.300M4 11c.3-1 2.500-1.100 2.500.2 0 1-2.500 1.500-2.500 2.700h2.700M4.100 16.300h2.300L5 17.900c2.100 0 1.900 2.500 0 2.400-.5 0-.8-.2-1-.6",
+  spacing: "M12 6h8M12 12h8M12 18h8M6 4.500v15M3.800 6.700L6 4.500l2.200 2.200M3.800 17.300L6 19.500l2.200-2.200", heading: "M6.500 5v14M17.500 5v14M6.500 12h11", sup: "M4 9l7 9M11 9l-7 9M15 5c.4-1.600 3.700-1.800 3.700.3 0 1.500-3.700 2.200-3.700 4.200h4", sub: "M4 5l7 9M11 5l-7 9M15 15c.4-1.600 3.700-1.800 3.700.3 0 1.500-3.700 2.200-3.700 4.200h4",
+  clear: "M5 5h12M11 5L9 15.500M14.500 14.500l5 5M19.500 14.500l-5 5", pagebreak: "M6 3v5.500h12V3M6 21v-5.500h12V21M3 12h2.500M8.500 12H11M13.500 12H16M18.500 12H21", page: "M5.500 3h13v18h-13zM8.500 7h7M8.500 10.500h7M8.500 14h4.500",
   underline: "M7 4v7a5 5 0 0 0 10 0V4M5 20h14", strike: "M4 12h16M16 7c-.6-1.800-2-2.700-4-2.700-2.400 0-4 1.200-4 3.200 0 1 .4 1.800 1.200 2.500M8 16c.4 2.200 2 3.500 4.200 3.500 2.500 0 4.100-1.300 4.100-3.300 0-.5-.1-1-.3-1.400", free: "M4 15c3-7 5-9 6.500-8s-2 7-.5 8 4-6 5.500-5-1.500 5 0 6 3-1 4.500-3", ball: "M5 19c4-9 9-13 14-14", fountain: "M5 19c1-5 5-11 14-14-2 7-7 12-14 14z",
 };
 export const icon = (name, size = 22) => {
   const t = document.createElement("template");
-  t.innerHTML = `<svg class="ic" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="${name === "more" ? 2.8 : 1.7}" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${I[name] || I.file}"/></svg>`;
+  t.innerHTML = `<svg class="ic" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="${{ more: 2.8, bold: 2.5 }[name] || 1.7}" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${I[name] || I.file}"/></svg>`;
   return t.content.firstChild;
 };
 export const btn = (name, label, onclick, props = {}) => h("button.ib", { type: "button", title: label, "aria-label": label, onclick, ...props }, icon(name));
@@ -60,21 +65,25 @@ export function toast(text, { action, run, ms = 4200, kind = "" } = {}) {
   return { close: () => t.remove(), text: x => { t.firstChild.textContent = x; } };
 }
 
-// ---------- menu: items [{ icon, label, hint, run, on, danger, items }] or "-" ----------
+// ---------- menu: items [{ icon, label, hint, run, on, danger, items, look: styles of the label }], elements or "-" ----------
+// still: somebody is typing, and the cursor stays where it is
 let open = null;
-export function menu(anchor, items, { title } = {}) {
+export function menu(anchor, items, { title, still } = {}) {
   open?.close();
   const box = h(".menu", { role: "menu" });
-  const close = () => { if (open?.box !== box) return; open = null; back.remove(); box.remove(); anchor?.focus?.({ preventScroll: true }); };
+  const close = () => { if (open?.box !== box) return; open = null; back.remove(); box.remove(); if (still) document.removeEventListener("keydown", away, true); else anchor?.focus?.({ preventScroll: true }); };
+  const away = e => { close(); if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); } };
   const back = h(".veil", { onpointerdown: e => e.preventDefault(), onclick: close }); // not on pointerdown: the tap would then also press what lies behind
+  if (still) { document.addEventListener("keydown", away, true); for (const el of [box, back]) el.addEventListener("mousedown", e => { if (!e.target.closest("input")) e.preventDefault(); }); }
   const fill = (list, name, up) => {
     box.replaceChildren(...[name && h(".mtitle", up && btn("back", "Back", () => fill(items, title)), h("span", name)), ...list.map(it => {
       if (!it) return null;
       if (it === "-") return h("hr");
-      return h(`button.mi${it.danger ? ".danger" : ""}`, { type: "button", role: "menuitem", disabled: it.off, onclick: () => { if (it.items) return fill(it.items, it.label, true); close(); it.run?.(); } }, it.swatch ? h("i.sw", { style: { background: it.swatch } }) : icon(it.icon || "file", 20), h("span", h("b", it.label), it.hint && h("small", it.hint)), it.items ? icon("down", 16) : it.on !== undefined && h("em", it.on ? icon("check", 18) : ""));
+      if (it instanceof Node) return it;
+      return h(`button.mi${it.danger ? ".danger" : ""}`, { type: "button", role: "menuitem", disabled: it.off, onclick: () => { if (it.items) return fill(it.items, it.label, true); close(); it.run?.(); } }, it.swatch ? h("i.sw", { style: { background: it.swatch } }) : icon(it.icon || "file", 20), h("span", h("b", it.look && { style: it.look }, it.label), it.hint && h("small", it.hint)), it.items ? icon("down", 16) : it.on !== undefined && h("em", it.on ? icon("check", 18) : ""));
     })].filter(Boolean));
     place();
-    if (open?.box === box) box.querySelector("button")?.focus({ preventScroll: true }); // else the keys no longer reach a second level
+    if (open?.box === box && !still) box.querySelector("button")?.focus({ preventScroll: true }); // else the keys no longer reach a second level
   };
   const spot = anchor?.getBoundingClientRect?.() || anchor; // measured once: the list behind the menu may be redrawn meanwhile
   const place = () => {
@@ -88,7 +97,8 @@ export function menu(anchor, items, { title } = {}) {
   document.body.append(back, box);
   open = { box, close };
   fill(items, title);
-  box.querySelector("button")?.focus({ preventScroll: true });
+  if (!still) box.querySelector("button")?.focus({ preventScroll: true });
+  box.querySelector("em .ic")?.closest(".mi").scrollIntoView({ block: "nearest" });
   box.addEventListener("keydown", e => {
     const list = [...box.querySelectorAll("button:not(:disabled)")], i = list.indexOf(document.activeElement);
     if (e.key === "Escape") { e.preventDefault(); close(); }

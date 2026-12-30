@@ -4,13 +4,21 @@ import { dialog } from "./ui.js";
 import { svgD } from "./objects.js";
 import { NAMES, GROUPS, LIKE, TONES, paper, paperPdf } from "./paper.js";
 import { settings } from "./db.js";
+import { newFlow } from "./flow.js";
 import { lib } from "./lib.js";
 
+// A page to type on is shown with some words on it
+function words(svg, w, ht, pc) {
+  const c = TONES[pc || ""].text, x = w * 0.13, W = w * 0.74;
+  svg.append(s("rect", { x, y: ht * 0.105, width: W * 0.52, height: 23, rx: 5, fill: c }));
+  for (let k = 0, y = ht * 0.185; y < ht * 0.86; k++, y += k % 5 ? 27 : 44) svg.append(s("rect", { x, y, width: W * (k % 5 === 4 ? 0.58 : 1 - (k * 37 % 9) / 90), height: 9, rx: 4, fill: c, opacity: 0.55 }));
+  return svg;
+}
 const NEAR = { blank: 0.42, ruled: 0.42, lined: 0.42, narrow: 0.42, wide: 0.42, dots5: 0.36, dotsw: 0.36, grid5: 0.36, grid10: 0.56, iso: 0.4, mm: 0.17, legal: 0.5, music: 0.62, tab: 0.62 }; // patterns are shown from near, else they would be a grey area
 function picture(tpl, w, ht, pc) {
   const z = NEAR[tpl] || 1, svg = s("svg", { viewBox: `0 0 ${w * z} ${ht * z}`, "aria-hidden": "true" });
   for (const l of paper(tpl, w, ht, pc)) svg.append(s("path", { d: svgD(l.path), fill: l.fill || "none", ...(l.color && { stroke: l.color, "stroke-width": l.dash ? l.width * 1.9 : Math.min(1.1, Math.max(0.6, l.width * 1.1)), ...(l.dash ? { "stroke-linecap": "round", "stroke-dasharray": `0 ${l.dash}` } : { "vector-effect": "non-scaling-stroke" }) }) }));
-  return svg;
+  return tpl === "doc" ? words(svg, w, ht, pc) : svg;
 }
 
 // Shows all templates. One tap takes a template; with a name (a new notebook) it is chosen first, and then created.
@@ -42,8 +50,9 @@ export function choosePaper({ title, yes = "Create", name, now = {}, size = [595
 }
 
 export async function newNotebook(name, { tpl = "blank", pc = "", w = 595, h: ht = 842 } = {}, parent) {
-  const doc = await lib.importFile(new File([blankPdf(tpl, w, ht, pc)], `${name}.pdf`, { type: "application/pdf" }), { parent }), model = await lib.model(doc);
-  model.put("pg:b0", "pg", { p: "b0", pp: tpl, ...(pc && { pc }) }, { undo: false }); // so that more pages get the same paper, and picture boxes work on this one
+  const doc = await lib.importFile(new File([blankPdf(tpl, w, ht, pc)], `${name}.pdf`, { type: "application/pdf" }), { parent }), model = await lib.model(doc), text = tpl === "doc" ? newFlow(w, ht) : null;
+  if (text) model.apply([{ id: text.id, to: text }], { undo: false });
+  model.put("pg:b0", "pg", { p: "b0", pp: tpl, ...(pc && { pc }), ...(text && { fl: text.id }) }, { undo: false }); // so that more pages get the same paper, and picture boxes work on this one
   await lib.flush(doc);
   return doc;
 }

@@ -10,6 +10,9 @@ import { paper, boxes, notes, isDark, TONES } from "./paper.js";
 import { icon } from "./ui.js";
 import { pageList } from "./model.js";
 import { TextGeo } from "./text.js";
+import { svgRich } from "./rich.js";
+import { cssFont, family } from "./type.js";
+import { isEmpty } from "./flow.js";
 import { ocrBack, RenderingCancelledException } from "./pdfdoc.js";
 
 const GAP = 14, PAD = 12, TAIL = 62; // GAP between pages seen at once, when they fit the screen; the tail leaves room for the button that adds a page
@@ -38,6 +41,7 @@ export class Viewer extends Emitter {
   #speed = 0;       // how fast the pages go by, in pixels per millisecond
   #seenAt = { t: 0, v: 0 };
   #geo = new Map();
+  #typed = new WeakMap(); // the same for pages to type on
   #small = new Map(); // page key -> a small picture of a page seen before, shown until the page is drawn again
 
   constructor(host, { pdf, model, picture, text, flow = "y", up = 1 }) {
@@ -124,7 +128,7 @@ export class Viewer extends Emitter {
       const i = p.src >= 0 ? this.infos[p.src] : { w: p.w, h: p.h, rot: 0 }, rot = (i.rot + p.turn) % 360, side = rot % 180 !== 0;
       const n = { ...p, w: i.w, h: i.h, rot, dw: side ? i.h : i.w, dh: side ? i.w : i.h, M: MATRIX(rot, i.w, i.h) };
       const o = old.get(p.key);
-      if (o && o.rot === rot && o.w === n.w && o.h === n.h && o.tpl === n.tpl && o.pp === n.pp && o.pc === n.pc && o.src === n.src) { old.delete(p.key); return Object.assign(o, n); }
+      if (o && o.rot === rot && o.w === n.w && o.h === n.h && o.tpl === n.tpl && o.pp === n.pp && o.pc === n.pc && o.fl === n.fl && o.src === n.src) { old.delete(p.key); return Object.assign(o, n); }
       return n;
     });
     for (const p of old.values()) { this.#unmount(p); this.#forget(0, p.key); }
@@ -569,9 +573,24 @@ export class Viewer extends Emitter {
     if (p.tpl) p.el.style.setProperty("--leaf", TONES[p.pc || ""]?.bg || "#fff");
     for (const o of this.model.onPage(p.key)) this.#draw(p, o);
     this.#drawHits(p);
+    this.#hint(p);
     lit(p);
     this.#slots(p);
     this.emit("mount", p);
+  }
+  // ---------- pages to type on, see flow.js ----------
+  hide(id) { // while somebody types, the editor shows this text
+    this.hidden = id;
+    for (const p of this.pages) if (p.el && p.fl) { for (const el of p.nodes.values()) if (el.dataset.fl) el.classList.toggle("ghost", el.dataset.fl === id); this.#hint(p); lit(p); }
+  }
+  #hint(p) { // an empty text says what to do
+    p.hint?.remove();
+    p.hint = null;
+    const flow = p.fl && this.model.get(p.fl);
+    if (!flow || flow.id === this.hidden || !isEmpty(flow) || this.pages.find(q => q.fl === p.fl) !== p) return;
+    p.hint = s("text", { x: flow.pg.ml, y: flow.pg.mt + flow.fs * 1.15, "font-size": flow.fs, "font-family": family(flow.ff), fill: TONES[p.pc || ""]?.text || "#7C8AA3" });
+    p.hint.textContent = isTouch ? "Tap the page and type" : "Click the page and type";
+    p.L.paper.g.append(p.hint);
   }
   // ---------- picture boxes ----------
   // The boxes of a page: { i, rect, o } with o the picture in it, if there is one
@@ -616,7 +635,7 @@ export class Viewer extends Emitter {
     p.dtask?.cancel();
     for (const c of [p.canvas, p.detail]) if (c) c.width = c.height = 0;
     p.el?.remove();
-    p.el = p.canvas = p.detail = p.stand = p.task = p.dtask = p.nodes = p.L = p.slots = null;
+    p.el = p.canvas = p.detail = p.stand = p.task = p.dtask = p.nodes = p.L = p.slots = p.hint = null;
     p.drawn = p.limit = 0;
     p.failed = false;
   }
@@ -759,6 +778,7 @@ export class Viewer extends Emitter {
     for (const id of ids) {
       const o = this.model.objs.get(id);
       if (!o) continue;
+      if (o.k === "flow" || id.startsWith("fl:")) { for (const p of this.pages) if (p.el && p.fl === id) this.#hint(p); continue; }
       if (id.startsWith("pg:")) { structure = true; continue; }
       if (o.p) boxed.add(o.p);
       for (const p of this.pages) if (p.nodes?.has(id)) { p.nodes.get(id).remove(); p.nodes.delete(id); }
@@ -773,8 +793,9 @@ export class Viewer extends Emitter {
   #draw(p, o) {
     const el = this.node(o);
     if (!el) return;
-    const under = o.k === "img" ? (o.bl && o.fx && !isDark(p.pc) ? "under" : "img") : (o.k === "hl" || o.k === "mark" && o.m === "hl") && o.b !== "n" ? "hl" : "ink", g = p.L[under].g;
-    el._z = o.b === "n" || o.fx ? o.z - 1e13 : o.z; // highlights on dark pages lie below the handwriting, merged pictures below the others
+    const under = o.k === "img" ? (o.bl && o.fx && !isDark(p.pc) ? "under" : "img") : o.fl ? "img" : (o.k === "hl" || o.k === "mark" && o.m === "hl") && o.b !== "n" ? "hl" : "ink", g = p.L[under].g;
+    el._z = o.b === "n" || o.fx ? o.z - 1e13 : o.fl ? o.z - 5e12 : o.z; // highlights on dark pages lie below the handwriting, merged pictures and then the text of the page below other pictures
+    if (o.fl) { el.dataset.fl = o.fl; el.classList.toggle("ghost", o.fl === this.hidden); }
     let next = null;
     for (let c = g.lastElementChild; c && c._z > el._z; c = c.previousElementSibling) next = c;
     g.insertBefore(el, next);
@@ -784,6 +805,7 @@ export class Viewer extends Emitter {
     if (o.k === "text") {
       const g = s("g", { transform: `translate(${o.x} ${o.y}) rotate(${o.r || 0})`, class: "text" });
       if (o.bg) g.append(s("rect", { width: o.wd, height: boxHeight(o), fill: o.bg }));
+      if (o.rl) { svgRich(o, g); return g; }
       const t = s("text", { "font-size": o.fs, fill: o.c, "font-family": NOTE_FONT });
       (o.ln || [o.t]).forEach((line, i) => { const l = s("tspan", { x: 0, y: o.fs * (BASE + i * LINE) }); l.textContent = line || " "; t.append(l); });
       g.append(t);
@@ -861,6 +883,11 @@ export class Viewer extends Emitter {
 
   // ---------- text on a page ----------
   geo(p) {
+    if (p.fl) { // typed here
+      const o = this.model.get(`ft:${p.key}`);
+      if (o && !this.#typed.has(o)) this.#typed.set(o, TextGeo.fromLines(o, st => cssFont([st[0], 50, "", st[3]])));
+      return Promise.resolve(o ? this.#typed.get(o) : new TextGeo("", []));
+    }
     if (p.src < 0) return Promise.resolve(new TextGeo("", []));
     let g = this.#geo.get(p.src);
     if (!g) {

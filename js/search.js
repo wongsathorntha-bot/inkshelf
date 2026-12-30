@@ -136,9 +136,9 @@ export async function searchAll(q, onResult, signal, onProgress) {
       }
     } else missing++;
     const notes = [];
-    for (const [key, text] of doc.notes || []) {
+    for (const [key, text, typed] of doc.notes || []) {
       const h = matches(text, query);
-      if (h.length) { total += h.length; notes.push({ key, n: h.length, note: true, ...snippet(text, h[0]) }); }
+      if (h.length) { total += h.length; notes.push({ key, n: h.length, note: true, typed, ...snippet(text, h[0]) }); }
     }
     const all = [...notes, ...hits];
     for (const x of all.slice(0, 3)) if (!x.note) Object.assign(x, words(t, x.page, query));

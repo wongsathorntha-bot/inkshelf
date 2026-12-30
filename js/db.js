@@ -80,6 +80,7 @@ const DEFAULTS = {
   night: false, theme: "auto", view: "grid", sort: "opened",
   flat: false,           // a folder also shows the PDFs of its subfolders
   searchIn: "all",       // searching looks in "names", "text", or both
+  doc: null,             // how the last page to type on was set up: { pg, ff, fs, sp, gap, num }
 };
 export const settings = {
   ...DEFAULTS,

@@ -14,7 +14,7 @@ import { newNotebook, choosePaper } from "./notebook.js";
 import { shrinker, chooseSize, askSmaller } from "./shrink.js";
 import { hasBoxes } from "./paper.js";
 
-export const VERSION = "1.4";
+export const VERSION = "1.5";
 export const HOME = "InkShelf Drive"; // the library, with its folders
 const SHOWN = 200; // search results on one screen
 const urls = new Map(); // cover pictures
@@ -389,11 +389,12 @@ export class Shelf {
       !isIOS && "webkitdirectory" in HTMLInputElement.prototype && { icon: "folder", label: "Folder from this device", hint: "With its subfolders", run: () => this.pick(true) },
       { icon: "link", label: "From a Drive link", hint: "Paste the link of a shared PDF", off: !auth.connected, run: () => this.fromLink() },
       "-",
+      { icon: "page", label: "New text document", hint: "To type on, like in Word", run: async () => { const name = await askText("New text document", { value: `Text ${new Date().toLocaleDateString("en-CA")}`, label: "Name", yes: "Create" }), { w = 595, h: ht = 842 } = settings.doc?.pg || {}; if (name?.trim()) this.#notebook(name.trim(), { tpl: "doc", w, h: ht }, sync.now(this.here)); } },
       { icon: "note", label: "New notebook", hint: "Ruled, dotted, planners, pictures", run: async () => { const got = await choosePaper({ title: "New notebook", name: `Notes ${new Date().toLocaleDateString("en-CA")}`, now: { tpl: settings.paper, pc: settings.paperTone } }); if (got) this.#notebook(got.name, got, sync.now(this.here)); } },
       { icon: "folderadd", label: "New folder", run: () => this.#newFolder(this.here).then(() => { if (this.view === "device") this.show(this.here ? `f:${this.here}` : "all"); }) },
     ].filter(Boolean));
   }
-  async #notebook(name, paper, parent) { this.openDoc(await newNotebook(name, paper, parent), { tool: hasBoxes(paper.tpl) ? "read" : "pen" }); }
+  async #notebook(name, paper, parent) { const doc = paper.tpl === "doc"; this.openDoc(await newNotebook(name, paper, parent), { tool: doc || hasBoxes(paper.tpl) ? "read" : "pen", type: doc }); }
   async pick(folder, open) { const files = await chooseFiles(folder ? { webkitdirectory: true } : { accept: "application/pdf,.pdf", multiple: true }); if (files.length) this.importFiles(files, open); }
   // Files from this device. Those from a folder say where they were (webkitRelativePath, or the path a dropped folder gave them): the same folders are made here.
   // open: they are wanted now, each in its tab. Else several PDFs are only added.
@@ -580,7 +581,7 @@ export class Shelf {
     return h("button.named", { type: "button", onclick: () => (doc ? this.openDoc(doc) : this.show(`f:${folder.id}`)) }, doc ? this.#cover(doc) : dye(h("i.dir", icon("folder", 26)), folder.id), h("span", h("b", words, name.slice(from)), h("small", [folder && `Folder, ${this.#count(total.get(folder.id), kids.get(folder.id).length)}`, place && `in ${place}`, doc && !place && this.#meta(doc)].filter(Boolean).join(", "))));
   }
   #result({ doc, hits, total }, q) {
-    const row = x => h("button.hit", { type: "button", onclick: () => this.openDoc(doc, { page: x.page, key: x.key, query: q }) }, h("b", x.note ? "Note" : `Page ${x.page + 1}`), h("span", x.before, h("mark", x.hit), x.after));
+    const row = x => h("button.hit", { type: "button", onclick: () => this.openDoc(doc, { page: x.page, key: x.key, query: q }) }, h("b", x.typed ? "Typed text" : x.note ? "Note" : `Page ${x.page + 1}`), h("span", x.before, h("mark", x.hit), x.after));
     const box = h(".hits", hits.slice(0, 3).map(row)), rest = hits.slice(3, 60);
     return h("section.res", h("button.rhead2", { type: "button", onclick: () => this.openDoc(doc) }, this.#cover(doc), h("span", h("b", cleanName(doc.name)), h("small", [`${total} ${total === 1 ? "match" : "matches"} on ${hits.length} ${hits.length === 1 ? "page" : "pages"}`, lib.place(doc.parent) && `in ${lib.path(doc.parent).map(f => f.name).join(" / ")}`].filter(Boolean).join(", ")))), box, rest.length > 0 && h("button.linky", { type: "button", onclick: async e => { e.currentTarget.remove(); box.append(...(await hitWords(doc, rest, q)).map(row)); } }, `Show ${rest.length} more`));
   }

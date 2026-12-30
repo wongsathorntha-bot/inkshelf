@@ -12,6 +12,7 @@ import { connection } from "./connection.js";
 import { shareSite, strayView, driveOff } from "./setup.js";
 import { files } from "./files.js";
 import { shrinker } from "./shrink.js";
+import { overKeyboard } from "./keyboard.js";
 
 const shelfHost = document.getElementById("shelf");
 let shelf = null;
@@ -49,6 +50,7 @@ async function boot() {
   const slow = setTimeout(() => splash?.replaceChildren(h("p", "InkShelf is waiting for another window of the app. Close its other windows and tabs, then try again."), h("button.primary", { type: "button", onclick: () => location.reload() }, "Try again")), 9000);
   await settings.load().catch(e => { throw new Error(`This browser does not allow the app to store anything (${e.message}). Private windows usually cause this.`); });
   applyTheme();
+  overKeyboard();
   matchMedia("(prefers-color-scheme: dark)").addEventListener("change", applyTheme);
   await Promise.all([auth.load(), lib.load()]);
 

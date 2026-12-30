@@ -138,7 +138,7 @@ export function snippet(text, [from, to], around = 60) {
 
 // ---------- geometry ----------
 let ctx = null;
-const measure = str => { ctx ||= Object.assign(document.createElement("canvas").getContext("2d"), { font: "50px Helvetica, Arial, sans-serif" }); return ctx.measureText(str).width; };
+const measure = (str, font = "50px Helvetica, Arial, sans-serif") => { ctx ||= document.createElement("canvas").getContext("2d"); ctx.font = font; return ctx.measureText(str).width; };
 
 // A run is a piece of text on one baseline: origin (x,y), direction (ux,uy), up (vx,vy), width, ascent, descent - in page points.
 export class TextGeo {
@@ -170,11 +170,24 @@ export class TextGeo {
     return new TextGeo(ocr.t, runs);
   }
 
+  // A typed page (see flow.js): every piece of its text knows where it stands. fontOf(style) -> the font, 50 pixels high
+  static fromLines(o, fontOf) {
+    const runs = [];
+    let at = 0;
+    for (const [y, x, w, i, t, mark] of o.rl) {
+      const k = mark ? -1 : o.t.indexOf(t, at), fs = o.st[i][1];
+      if (k < 0) continue;
+      at = k + t.length;
+      runs.push({ i: k, n: t.length, x: o.x + x, y: o.y + y, ux: 1, uy: 0, vx: 0, vy: -1, w, asc: fs * 0.94, desc: fs * 0.28, font: fontOf(o.st[i]) });
+    }
+    return new TextGeo(o.t, runs);
+  }
+
   edges(r) { // where each character starts, along the run
     if (r.xs) return r.xs;
-    const str = this.text.slice(r.i, r.i + r.n), total = measure(str) || 1;
+    const str = this.text.slice(r.i, r.i + r.n), total = measure(str, r.font) || 1;
     r.xs = new Float32Array(r.n + 1);
-    for (let k = 1; k < r.n; k++) r.xs[k] = measure(str.slice(0, k)) / total * r.w;
+    for (let k = 1; k < r.n; k++) r.xs[k] = measure(str.slice(0, k), r.font) / total * r.w;
     r.xs[r.n] = r.w;
     return r.xs;
   }

@@ -1,11 +1,13 @@
 // The table of contents in the side panel: the one the PDF came with, or one made here from its headings.
 // One made here is an object among the annotations, { id: "toc", k: "toc", auto, items: [[depth, page key, x, y, title], ...] }.
 // So it syncs, it can be undone, and it is written into the PDF in Drive for other programs (see tail() in pdfdoc.js).
+// The headings of typed text (see flow.js) are always there as well: they follow the text by themselves.
 import { h, fill, idle, debounce } from "./util.js";
 import { btn, icon, menu, toast, ask, askText } from "./ui.js";
 import { settings } from "./db.js";
 import { lib } from "./lib.js";
 import { needsOcr } from "./search.js";
+import { headings, among } from "./flow.js";
 
 const DEEP = 4;
 
@@ -18,6 +20,7 @@ export class Contents {
   constructor(reader) { this.r = reader; }
 
   get made() { return this.r.model.get("toc"); }
+  get typed() { return headings(this.r.model, this.r.view.pages); }
   // The PDF's own, as one list
   given() {
     return (this.#given ||= this.r.pdf.pdf.getOutline().catch(() => null).then(items => {
@@ -29,7 +32,7 @@ export class Contents {
   // Those whose page is still there
   entries() {
     const { view } = this.r, at = new Map(view.pages.map((p, i) => [p.key, i]));
-    return this.made.items.map(([d, key, x, y, t], n) => { const i = at.get(key) ?? -1; return { n, d: Math.min(d, DEEP), key, t, i, y: i < 0 ? 0 : view.toDisplay(view.pages[i], x, y)[1] }; }).filter(e => e.i >= 0);
+    return among(this.made?.items || [], this.typed, view.pages).map(({ e: [d, key, x, y, t], n }) => { const i = at.get(key) ?? -1; return { n, d: Math.min(d, DEEP), key, t, i, y: i < 0 ? 0 : view.toDisplay(view.pages[i], x, y)[1] }; }).filter(e => e.i >= 0);
   }
 
   // ---------- the panel ----------
@@ -38,14 +41,14 @@ export class Contents {
     this.#list = list;
     this.#rows = [];
     if (this.busy) return this.#progress();
-    const { made } = this, rows = made ? this.entries() : await this.given();
+    const { made } = this, given = made ? [] : await this.given(), typed = this.entries(), rows = [...given, ...typed];
     if (this.#list !== list || !list.isConnected) return;
     if (!made && !rows.length) return this.#offer(list);
-    fill(list, h(".tochead", h("small", !made ? "Comes with this PDF" : made.auto ? "Made from the headings" : "Your contents"), btn("more", "Options for the contents", e => this.#options(e.currentTarget, made))),
-      ...rows.map(e => this.#row(e, made)), !rows.length && h("p.empty", "The pages of these contents were removed."));
+    fill(list, h(".tochead", h("small", given.length ? "Comes with this PDF" : !made ? "The headings of your text" : made.auto ? "Made from the headings" : "Your contents"), btn("more", "Options for the contents", e => this.#options(e.currentTarget, made))),
+      ...given.map(e => this.#row(e)), given.length > 0 && typed.length > 0 && h(".tochead", h("small", "The headings of your text")), ...typed.map(e => this.#row(e, e.n >= 0)), !rows.length && h("p.empty", "The pages of these contents were removed."));
     if (top) list.scrollTop = top;
     this.here();
-    if (!made) this.#places(list, rows);
+    if (given.length) this.#places(list, given);
   }
   #row(e, made) {
     const no = h("small", e.i >= 0 ? `${e.i + 1}` : ""), el = h(".tocrow", { dataset: { d: e.d }, style: { "--d": e.d } }, h("button.row", { type: "button", onclick: () => this.#go(e) }, h("span", e.t), no), made && btn("more", `Options for ${e.t}`, x => this.#entry(x.currentTarget, e)));

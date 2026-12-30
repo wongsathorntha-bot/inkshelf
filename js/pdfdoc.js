@@ -8,6 +8,9 @@ import { paint, pdfPath, bounds, textHeight, boxHeight, boxPoint, simplify, stac
 import { paperPdf } from "./paper.js";
 import { structureChanged } from "./model.js";
 import { readAll } from "./files.js";
+import { canvasRich } from "./rich.js";
+import { headings, among } from "./flow.js";
+import { ready } from "./type.js";
 
 const VENDOR = new URL("../vendor/pdfjs/", import.meta.url).href;
 pdfjs.GlobalWorkerOptions.workerSrc = VENDOR + "pdf.worker.min.mjs";
@@ -122,13 +125,14 @@ export class PdfDoc {
   }
   // Annotations we wrote earlier but that now live in the original (the PDF was re-saved by another program):
   // our own editable copy wins, so the burned-in twin is hidden and dropped on the next save.
-  // A picture that was merged with the page belongs to that page now: there our own copy goes.
+  // A picture that was merged with the page belongs to that page now, and so does typed text: there our own copy goes.
   async adopt(model) {
     const { OPS } = pdfjs;
     for (let i = 0; i < this.count; i++) {
-      const page = await this.page(i), fixed = model.onPage(`b${i}`).filter(o => o.fx);
+      const page = await this.page(i), fixed = model.onPage(`b${i}`).filter(o => o.fx || o.fl);
       if (fixed.length) {
         const { fnArray, argsArray } = await page.getOperatorList(), there = new Set(fnArray.map((f, n) => (f === OPS.beginMarkedContentProps ? argsArray[n]?.[0] : ""))), now = fixed.filter(o => there.has(`InkShelf_${o.id}`));
+        for (const fl of new Set(now.map(o => o.fl).filter(Boolean))) model.apply([{ id: fl, to: null }, ...model.living("pg").filter(s => s.fl === fl).map(s => ({ id: s.id, to: { ...s, fl: undefined } }))], { undo: false });
         if (now.length) model.apply(now.map(o => ({ id: o.id, to: null })), { undo: false });
       }
       const ids = (await page.getAnnotations()).filter(a => a.nm && model.objs.has(a.nm.slice(9))).map(a => a.id);
@@ -142,6 +146,7 @@ export class PdfDoc {
   // The bytes to append to the original (a source) so that every PDF program shows the annotations.
   async tail({ base, id, model, list, ocr, asset, name }) {
     const job = { size: base.size, last: (await base.read(base.size - 1, base.size))[0], filename: name || "", edits: [], pages: null, shared: { ocrFont: OCR_FONT } };
+    const type = await typeFor(list.flatMap(p => model.onPage(p.key)).filter(o => o.rl));
     if (structureChanged(list, this.count)) {
       job.pages = [];
       for (const p of list) {
@@ -157,16 +162,18 @@ export class PdfDoc {
       const annots = [], over = { ops: "", res: {} }, use = (kind, name, v) => { (over.res[kind] ||= {})[name] = v; };
       for (const o of stacked(objs)) {
         if (o.fx) { await placed(o, map, asset, over, use); continue; }
-        const spec = await annotation(o, map, k, asset);
+        if (o.fl) { await written(o, map, type, over, use); continue; }
+        const spec = await annotation(o, map, k, asset, type);
         if (spec) annots.push(spec);
       }
       if (scan?.lines?.length) { over.ops += ocrOps(scan, info, map, k); use("Font", "InkShelfOCR", { o: "ocrFont" }); }
       job.edits.push({ out, annots, drop, over: over.ops ? over : null });
     }
-    const toc = model.get("toc"), at = new Map(list.map((p, i) => [p.key, i]));
-    if (toc) { // contents made here, for every program that shows contents
+    if (type) Object.assign(job.shared, type.shared);
+    const toc = model.get("toc"), typed = headings(model, list), at = new Map(list.map((p, i) => [p.key, i]));
+    if (toc || (typed.length && !(await this.pdf.getOutline().catch(() => null))?.length)) { // contents made here, for every program that shows contents
       job.outline = [];
-      for (const [d, key, x, y, t] of toc.items) {
+      for (const { e: [d, key, x, y, t] } of among(toc?.items || [], typed, list)) {
         const out = at.get(key), p = list[out];
         if (!p || !t) continue;
         let spot = [null, p.h - y]; // left as it is, and this height at the top
@@ -225,12 +232,39 @@ async function placed(o, map, asset, over, use) {
   over.ops += `/InkShelf_${o.id} <<>> BDC\nq ${o.bl ? "/InkMultiply gs " : ""}${o.cr ? cutOut(around(o, map)) : ""}${onto(o, map, o.cr)} cm /Ink_${o.id} Do Q\nEMC\n`;
 }
 
-async function annotation(o, map, k, asset) {
+// ---------- text with formatting ----------
+async function typeFor(objs) { // the fonts it needs. Without them (no internet, the first time) the text becomes a picture
+  if (!objs.length) return null;
+  try {
+    const { PdfType } = await import("./pdftext.js"), type = new PdfType();
+    await type.prepare(objs);
+    return type;
+  } catch (e) { console.warn("text as a picture", e); return null; }
+}
+const corner = (o, map) => { // puts the origin into the top left corner of a box, with one unit to the point and y going up
+  const p = map(...boxPoint(o, 0, 0)), a = map(...boxPoint(o, 1, 0)), b = map(...boxPoint(o, 0, -1)), f = v => Math.round(v * 1e5) / 1e5;
+  return [a[0] - p[0], a[1] - p[1], b[0] - p[0], b[1] - p[1], p[0], p[1]].map(f).join(" ");
+};
+const fontName = key => key.replace(/[^\w]/g, "_");
+async function richOps(o, map, type, use) { // use(kind, name, value) puts something into the resources
+  if (type) return `q ${corner(o, map)} cm\n${type.ops(o, file => { const key = `type:${file}`; use("Font", fontName(key), { o: key }); return fontName(key); })}Q\n`;
+  const img = await rasterRich(o), size = { Type: { n: "XObject" }, Subtype: { n: "Image" }, Width: img.w, Height: img.h, BitsPerComponent: 8 }, name = `Ink_${o.id.replace(/\W/g, "_")}`;
+  use("XObject", name, { s: img.rgb, d: { ...size, ColorSpace: { n: "DeviceRGB" }, SMask: { s: img.alpha, d: { ...size, ColorSpace: { n: "DeviceGray" } } } } });
+  return `q ${onto(o, map)} cm /${name} Do Q\n`;
+}
+// The text of a page made for typing: a part of that page
+async function written(o, map, type, over, use) { over.ops += `/InkShelf_${o.id} <<>> BDC\n${await richOps(o, map, type, use)}EMC\n`; }
+
+async function annotation(o, map, k, asset, type) {
   const rect = around(o, map);
   const spec = { Type: { n: "Annot" }, Subtype: null, Rect: rect, NM: `InkShelf:${o.id}`, F: 4, M: date(o.u) };
   const form = (content, res = {}) => ({ d: { N: { s: content, d: { Type: { n: "XObject" }, Subtype: { n: "Form" }, BBox: rect, Resources: { d: res } } } } });
   if (o.c) spec.C = rgb(o.c);
 
+  if (o.k === "text" && o.rl) {
+    const res = {}, r = rect, bg = o.bg ? `q ${rgb(o.bg).join(" ")} rg ${n2(r[0])} ${n2(r[1])} ${n2(r[2] - r[0])} ${n2(r[3] - r[1])} re f Q\n` : "", ops = await richOps(o, map, type, (kind, name, v) => { (res[kind] ||= { d: {} }).d[name] = v; });
+    return Object.assign(spec, { Subtype: { n: "FreeText" }, Contents: utf16(o.t), DA: `${rgb(o.c).join(" ")} rg /Helv ${n2(o.fs * k)} Tf`, C: o.bg ? rgb(o.bg) : [], BS: { d: { W: 0 } }, AP: form(bg + ops, res) });
+  }
   if (o.k === "text") {
     const img = rasterText(o);
     const bg = o.bg ? `q ${rgb(o.bg).join(" ")} rg ${n2(rect[0])} ${n2(rect[1])} ${n2(rect[2] - rect[0])} ${n2(rect[3] - rect[1])} re f Q\n` : "";
@@ -296,6 +330,16 @@ export function rasterText(o) {
   const px = ctx.getImageData(0, 0, c.width, c.height).data, alpha = new Uint8Array(c.width * c.height);
   for (let i = 0; i < alpha.length; i++) alpha[i] = px[i * 4 + 3];
   return { w: c.width, h: c.height, alpha };
+}
+async function rasterRich(o) {
+  await ready(o.st);
+  const ht = boxHeight(o), k = Math.min(4, 3600 / Math.max(o.wd, ht)), c = document.createElement("canvas"), w = (c.width = Math.max(1, Math.ceil(o.wd * k))), h = (c.height = Math.max(1, Math.ceil(ht * k))), ctx = c.getContext("2d", { willReadFrequently: true });
+  ctx.setTransform(w / o.wd, 0, 0, h / ht, 0, 0);
+  canvasRich(ctx, o);
+  const px = ctx.getImageData(0, 0, w, h).data, rgb = new Uint8Array(w * h * 3), alpha = new Uint8Array(w * h);
+  for (let i = 0; i < alpha.length; i++) { alpha[i] = px[i * 4 + 3]; for (let j = 0; j < 3; j++) rgb[i * 3 + j] = px[i * 4 + j]; }
+  c.width = c.height = 0;
+  return { w, h, rgb, alpha };
 }
 export async function imageSize(blob) {
   const bmp = await createImageBitmap(blob);

@@ -10,7 +10,7 @@
 //        shrink    "small" | "tiny": waits to be made smaller;   small  { id, size } of the larger original that Drive still has
 //        orig      id of the original before it was made smaller
 //        inkRev/inkPushed, textRev/textPushed   counters: different = something to upload
-//        txt       which original its searchable text was read from;   notes  typed notes [[page key, text]...]
+//        txt       which original its searchable text was read from;   notes  typed notes [[page key, text, 1: a page of typed text]...]
 //        moved     the folder it is still in on Drive, when it was put into another one here (parent)
 //        pin, pages, last, opened, added }
 // folder: { id, name, parent }  and what Drive does not know yet:
@@ -120,7 +120,7 @@ class Library extends Emitter {
       p = db.all("ink", under(doc.id)).then(objs => {
         const m = new Model({ objs });
         m.dirty = new Set();
-        m.saver = debounce(() => this.saveModel(doc, m).catch(e => { console.error("saving annotations", e); this.emit("trouble", e); setTimeout(() => m.saver(), 5000); }), 250);
+        m.saver = debounce(() => this.saveModel(doc, m).catch(() => {}), 250);
         m.on("change", ({ ids, local }) => { if (local) m.touched = true; for (const i of ids) m.dirty.add(i); m.saver(); });
         return m;
       });
@@ -130,6 +130,15 @@ class Library extends Emitter {
   }
   async saveModel(doc, m) {
     m.saver.cancel();
+    try { await this.#keep(doc, m); } catch (e) { // whoever asked for it: the person hears of it, and it is tried again
+      console.error("saving annotations", e);
+      this.emit("trouble", e);
+      clearTimeout(m.again);
+      m.again = setTimeout(() => m.saver(), 5000);
+      throw e;
+    }
+  }
+  async #keep(doc, m) {
     const ids = [...m.dirty], wrote = [], theirs = [];
     m.dirty.clear();
     if (ids.length) {
@@ -146,10 +155,10 @@ class Library extends Emitter {
       if (wrote.length) this.tell("ink", doc.id, wrote);
       if (theirs.length) m.merge({ objs: theirs });
     }
-    const notes = m.living("text").map(o => [o.p, o.t]), props = JSON.stringify(notes) === JSON.stringify(doc.notes || []) ? null : { notes };
+    const notes = m.living("text").filter(o => o.t).map(o => (o.fl ? [o.p, o.t, 1] : [o.p, o.t])), props = JSON.stringify(notes) === JSON.stringify(doc.notes || []) ? null : { notes };
     if (!m.touched) { if (props) await this.save(doc, props); return; }
     m.touched = false;
-    await this.save(doc, { ...props, edited: true, inkRev: (doc.inkRev || 0) + 1 });
+    try { await this.save(doc, { ...props, edited: true, inkRev: (doc.inkRev || 0) + 1 }); } catch (e) { m.touched = true; throw e; }
     this.emit("ink", doc.id);
   }
   async flush(doc) { const m = await this.model(doc); if (m.saver.pending()) await this.saveModel(doc, m); return m; }
