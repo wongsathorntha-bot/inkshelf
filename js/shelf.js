@@ -126,8 +126,8 @@ export class Shelf {
       btn(settings.view === "grid" ? "list" : "grid", settings.view === "grid" ? "Show as a list" : "Show covers", () => this.#look("view", settings.view === "grid" ? "list" : "grid"), { className: "ib roomy" }),
       btn("sort", "Sort and view", e => this.#sortMenu(e.currentTarget, device)),
       this.shown.length > 0 && btn("select", "Select several", () => this.#pick(), { className: "ib selects" }),
-      !device && lib.docs.size + lib.folders.size > 0 && h("button.plain.newfold", { type: "button", onclick: () => this.#newFolder(place) }, icon("folderadd", 20), h("span", "New folder")),
-      h("button.primary.add", { type: "button", onclick: e => this.add(e.currentTarget) }, icon("plus", 20), h("span", "Add PDF")))];
+      !device && lib.docs.size + lib.folders.size > 0 && h("button.plain.newfold", { type: "button", title: "New folder", "aria-label": "New folder", onclick: () => this.#newFolder(place) }, icon("folderadd", 20), h("span", "New folder")),
+      h("button.primary.add", { type: "button", title: "Add PDF", "aria-label": "Add PDF", onclick: e => this.add(e.currentTarget) }, icon("plus", 20), h("span", "Add PDF")))];
     if (place) parts.push(this.#crumbs(place));
     if (!auth.connected && lib.docs.size && !PREVIEW) parts.push(h(".banner", icon("cloud", 24), h("p", auth.who ? "Google Drive is signed out. You can keep reading and writing, everything syncs after you sign in." : "Sign in to open PDFs from Google Drive and keep every device in sync."), h("button.primary.small", { type: "button", onclick: () => this.signIn() }, "Sign in with Google")));
     if (!device && kids.get(place).length) parts.push(h(".folders", kids.get(place).map(f => this.#card(f, total.get(f.id), kids.get(f.id).length))));
@@ -173,8 +173,8 @@ export class Shelf {
     const keys = [...this.picked], n = keys.length, all = n > 0 && this.shown.every(k => this.picked.has(k));
     return h("header.topbar.picks", btn("close", "Done", () => { this.picked = null; this.#library(true); }), h("h1", n ? `${n} selected` : "Select PDFs or folders"), h(".grow"),
       h("button.plain.small", { type: "button", onclick: () => { this.picked = new Set(all ? [] : this.shown); this.#library(true); } }, all ? "Select none" : "Select all"),
-      h("button.plain.small", { type: "button", disabled: !n, onclick: () => this.#moveTo(keys) }, icon("folder", 18), h("span", "Move")),
-      h("button.plain.small.bad", { type: "button", disabled: !n, onclick: () => this.#remove(keys) }, icon("trash", 18), h("span", "Delete")));
+      h("button.plain.small", { type: "button", title: "Move to folder", "aria-label": "Move to folder", disabled: !n, onclick: () => this.#moveTo(keys) }, icon("folder", 18), h("span", "Move")),
+      h("button.plain.small.bad", { type: "button", title: "Delete", "aria-label": "Delete", disabled: !n, onclick: () => this.#remove(keys) }, icon("trash", 18), h("span", "Delete")));
   }
 
   // ---------- moving ----------
