@@ -3,6 +3,7 @@
 // doc: { id, driveId, name, parent, size, md5, mtime, thumb, src        - as on Drive
 //        local     only on this device, never uploaded
 //        up        waiting for its first upload
+//        was       its id in Drive before it was deleted or moved away there (kept here, because it has unsent work)
 //        has, base:{id,size,key}   the original PDF is stored here (see files.js);  stale = Drive has a newer one
 //        fileMd5, pubFp, pubOcr  what the PDF on Drive currently contains
 //        edited    annotated here since the PDF on Drive was last rewritten

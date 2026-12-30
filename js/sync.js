@@ -219,11 +219,11 @@ class Sync extends Emitter {
   async #tree(ids, dirs) {
     const seen = [];
     while (ids.length) {
-      const batch = ids.splice(0, 40), next = [], found = [], known = new Map([...lib.docs.values()].map(d => [d.driveId, d]));
+      const batch = ids.splice(0, 40), next = [], found = [], known = new Map([...lib.docs.values()].map(d => [d.driveId || d.was, d]));
       for (const f of await drive.inFolders(batch)) {
         if (f.id === lib.data) continue;
         if (f.mimeType === FOLDER) { this.#folder(f); dirs?.add(f.id); next.push(f.id); }
-        else { seen.push(f.id); const d = this.#read(f, known.get(f.id)); if (d) found.push(d); }
+        else { seen.push(f.id); const d = this.#read(f, known.has(f.id) ? this.#known(f.id, known.get(f.id)) : null); if (d) found.push(d); }
       }
       if (found.length) await lib.saveMany(found);
       ids.push(...next);
@@ -283,25 +283,32 @@ class Sync extends Emitter {
     else { const d = lib.byDrive(f.id); if (d) await this.#lost(d); }
   }
   async #file(f) {
-    const doc = this.#read(f, lib.byDrive(f.id));
+    const doc = this.#read(f, this.#known(f.id));
     return doc ? lib.save(doc) : lib.byDrive(f.id);
   }
   // Takes over what Drive says about a PDF. Returns its record, or null when nothing changed.
   #read(f, known) {
     const doc = known || { id: "D" + f.id, driveId: f.id, added: Date.parse(f.createdTime) || Date.now(), inkRev: 0, inkPushed: 0 };
+    if (!known) for (const n of [".ink", ".text"]) if (this.sides[f.id + n]?.seen) { this.sides[f.id + n].seen = undefined; this.#saveSides(); } // it was here before, left the folder and came back: read its annotations and text again
     const at = f.parents?.[0], away = doc.moved && doc.parent !== at && lib.folders.has(doc.parent); // put into another folder here, and Drive does not know yet
     const now = { name: doc.rename || f.name, parent: away ? doc.parent : at, moved: away ? at : undefined, size: +f.size, md5: f.md5Checksum, mtime: Date.parse(f.modifiedTime), thumb: f.thumbnailLink, src: f.appProperties?.src, readOnly: f.capabilities?.canEdit === false || undefined };
     const same = known && Object.keys(now).every(k => k === "thumb" || doc[k] === now[k]);
     Object.assign(doc, now);
     return same ? null : doc;
   }
-  // Gone from the Drive folder. If this device still has work that was never uploaded, keep it here.
+  // Gone from the Drive folder: deleted, or moved out of it. If this device still has work that was never uploaded, keep it here.
   async #lost(doc) {
     if (doc.trash) return; // deleted here: #trash finishes that
     if (this.active?.doc === doc || (doc.has && (doc.edited || this.#inkDue(doc)))) {
-      await lib.save(doc, { driveId: undefined, local: true, up: false, md5: undefined, fileMd5: undefined, err: undefined, note: "Deleted in Google Drive. Kept on this device because it has annotations." });
-      this.emit("notice", `"${cleanName(doc.name)}" was deleted in Google Drive. It is kept on this device.`);
+      const gone = `no longer in the folder "${lib.folders.get(lib.root)?.name || APP_FOLDER}" in Google Drive`;
+      await lib.save(doc, { driveId: undefined, was: doc.driveId, local: true, up: false, moved: undefined, rename: undefined, md5: undefined, fileMd5: undefined, err: undefined, note: `This PDF is ${gone}. It is kept on this device.` });
+      this.emit("notice", `"${cleanName(doc.name)}" is ${gone}. It is kept on this device.`);
     } else await lib.forget(doc);
+  }
+  // The PDF in the library for a file in Drive. One that was kept here after it had gone from Drive is joined to it again when it comes back.
+  #known(id, doc = lib.byDrive(id) || [...lib.docs.values()].find(d => d.was === id)) {
+    if (doc?.was) Object.assign(doc, { driveId: id, was: undefined, local: false, up: false, note: undefined, fileMd5: "?", inkRev: (doc.inkRev || 0) + 1 }); // "?": compare the PDF itself; and send the annotations
+    return doc;
   }
   async #side(f, into) {
     const old = this.sides[f.name], entry = { id: f.id, md5: f.md5Checksum, size: +f.size, seen: old?.id === f.id ? old.seen : undefined };
@@ -511,7 +518,7 @@ class Sync extends Emitter {
       const model = await lib.flush(doc), fp = model.fingerprint();
       const body = model.empty ? files.open(doc.base) : await this.build(doc, { keep: p => (own = p) });
       const f = await drive.upload({ meta: { name: doc.name, parents: [lib.folders.get(doc.parent)?.up ? lib.root : lib.place(doc.parent) || lib.root] }, body, onProgress: t.step });
-      await lib.save(doc, { driveId: f.id, up: false, local: false, note: undefined, parent: f.parents?.[0] || lib.root, md5: f.md5Checksum, fileMd5: f.md5Checksum, size: +f.size, mtime: Date.parse(f.modifiedTime), pubFp: fp, edited: false, inkRev: (doc.inkRev || 0) + (model.empty ? 0 : 1), textRev: (doc.textRev || 0) + ((await lib.text(doc))?.p ? 1 : 0) });
+      await lib.save(doc, { driveId: f.id, was: undefined, up: false, local: false, note: undefined, parent: f.parents?.[0] || lib.root, md5: f.md5Checksum, fileMd5: f.md5Checksum, size: +f.size, mtime: Date.parse(f.modifiedTime), pubFp: fp, edited: false, inkRev: (doc.inkRev || 0) + (model.empty ? 0 : 1), textRev: (doc.textRev || 0) + ((await lib.text(doc))?.p ? 1 : 0) });
     } finally { t.end(); own?.close(); }
   }
   async #trash(doc) {

@@ -14,7 +14,7 @@ import { newNotebook, papers } from "./notebook.js";
 import { shrinker, chooseSize, askSmaller } from "./shrink.js";
 import { BOXES } from "./objects.js";
 
-export const VERSION = "1.1";
+export const VERSION = "1.1.1";
 export const HOME = "InkShelf Drive"; // the library, with its folders
 const SHOWN = 200; // search results on one screen
 const urls = new Map(); // cover pictures
@@ -598,7 +598,7 @@ export class Shelf {
         fill(list, path.length > 1 ? h("button.drow", { type: "button", onclick: () => { path.pop(); load(); } }, icon("back", 20), h("span.name", "Back")) : "", ...r.files.map(f => h("button.drow", { type: "button", onclick: () => { path.push({ id: f.id, name: f.name }); load(); } }, icon("folder", 20), h("span.name", f.name))));
       } catch (e) { fill(list, h("p.empty", e.message)); }
     };
-    d = dialog({ title: "Choose the app folder", body: h("div", h("p", "Every PDF in this folder and its subfolders becomes your library, on all your devices. PDFs you open from elsewhere are copied here. PDFs in the folder used until now stay where they are."), title, list), actions: [{ label: "Cancel" }, { label: "Use this folder", kind: "primary", run: async () => { const cur = path.at(-1); if (cur.id === "root") { toast("Pick or create a folder inside My Drive.", { kind: "bad" }); return false; } try { const old = lib.root; await sync.useFolder(cur.id); await drive.patch(cur.id, { appProperties: { inkshelf: "root" } }); if (old && old !== cur.id) await drive.patch(old, { appProperties: { inkshelf: null } }).catch(() => {}); toast(`Your library is now "${cur.name}".`); sync.everything(); } catch (e) { toast(e.message, { kind: "bad" }); return false; } } }] });
+    d = dialog({ title: "Choose the app folder", body: h("div", h("p", "Every PDF in this folder and its subfolders becomes your library, on all your devices. What you write is saved in these PDFs themselves. PDFs you open from elsewhere are copied here. PDFs in the folder used until now stay where they are."), title, list), actions: [{ label: "Cancel" }, { label: "Use this folder", kind: "primary", run: async () => { const cur = path.at(-1); if (cur.id === "root") { toast("Pick or create a folder inside My Drive.", { kind: "bad" }); return false; } try { const old = lib.root; await sync.useFolder(cur.id); await drive.patch(cur.id, { appProperties: { inkshelf: "root" } }); if (old && old !== cur.id) await drive.patch(old, { appProperties: { inkshelf: null } }).catch(() => {}); toast(`Your library is now "${cur.name}".`); sync.everything(); } catch (e) { toast(e.message, { kind: "bad" }); return false; } } }] });
     load();
     void d;
   }

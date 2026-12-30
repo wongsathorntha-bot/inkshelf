@@ -30,7 +30,8 @@ If signing in does not work on a device: on one that is signed in, open Settings
 ## What it does
 
 - **Opening:** a PDF from anywhere in Drive (also shared folders and shortcuts) is copied into the Drive folder `InkShelf`. The original is never changed.
-- **InkShelf Drive:** your PDFs in folders, with folders inside folders. They are real folders in the Drive folder `InkShelf`, so whatever you change in the app or in Google Drive shows up on the other side. Drag PDFs and folders onto a folder, or choose Move to folder in their menu. Select several moves or deletes many at once.
+- **InkShelf Drive:** your PDFs in folders, with folders inside folders. They are real folders in the Drive folder `InkShelf`, so whatever you change in the app or in Google Drive shows up on the other side. Drag PDFs and folders onto a folder, or choose Move to folder in their menu. Select several moves or deletes many at once. Only PDFs show up in the app, not shortcuts or other kinds of files.
+- **A folder you already have:** Settings, App folder, Change makes it the folder of the app. Its PDFs and subfolders are then your library, nothing is copied, and what you write is saved in these PDFs themselves.
 - **Whole folders:** in Open from Google Drive, open a folder and press Copy this folder with its subfolders. From a computer: Add PDF, Folder from this device, or drop the folder onto the window.
 - **Syncing:** handwriting reaches your other devices within seconds. The PDF itself is updated in Drive when you close it, with annotations that every PDF program shows.
 - **Smaller PDFs:** when a large PDF is saved to Drive, the app asks whether to store its pictures with less detail. Settings, PDF size when saving to Drive, sets the answer for good. For a PDF that is already in the library: its menu (three dots), Make smaller.
