@@ -42,6 +42,12 @@ export const icon = (name, size = 22) => {
   t.innerHTML = `<svg class="ic" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="${{ more: 2.8, bold: 2.5 }[name] || 1.7}" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${I[name] || I.file}"/></svg>`;
   return t.content.firstChild;
 };
+// A PDF file, as people know it from Google Drive: a red page that says PDF
+export const pdfSign = (size = 24) => {
+  const t = document.createElement("template");
+  t.innerHTML = `<svg class="pdfsign" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" role="img" aria-label="PDF"><path d="M5.500 1.500H14L20.500 8v12.500a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2v-17a2 2 0 0 1 2-2z" fill="#D92F2B"/><path d="M14 1.500V6a2 2 0 0 0 2 2h4.500z" fill="#F6A9A4"/><path d="M6.100 18.700v-6h1.500a1.750 1.750 0 0 1 0 3.500H6.100M10.700 18.700v-6h.8a3 3 0 0 1 0 6zM16 18.700v-6h2.500M16 15.700h2" stroke="#fff" stroke-width="1.450" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+  return t.content.firstChild;
+};
 export const btn = (name, label, onclick, props = {}) => h("button.ib", { type: "button", title: label, "aria-label": label, onclick, ...props }, icon(name));
 
 // The system's own file window. Resolves with the files, or an empty list.

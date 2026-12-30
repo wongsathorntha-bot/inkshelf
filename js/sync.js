@@ -187,6 +187,24 @@ class Sync extends Emitter {
 
   // ---------- Drive -> here ----------
   #news = false; // reading what has changed since the last time: a PDF that is not known yet is a new one, not just an old one that this device has never seen
+  #came = []; // new PDFs that no InkShelf has put there: from the Share menu of another app, or by hand in Google Drive
+  #mydrive = ""; // the id of My Drive itself
+  // Tells about them. "arrived": they are in the library now. "nearby": saved to the top of My Drive a moment ago, where the Share menu puts a PDF when no folder is chosen
+  async #announce(changed) {
+    if (this.#came.length) this.emit("arrived", this.#came.filter(d => lib.docs.has(d.id)));
+    const now = Date.now(), near = changed.filter(f => !f.trashed && f.mimeType === PDF && f.ownedByMe && f.parents?.length && !lib.folders.has(f.parents[0]) && !lib.byDrive(f.id) && now - Date.parse(f.createdTime) < 15 * 60e3 && ![...lib.docs.values()].some(d => d.src === f.id));
+    if (!near.length || near.length > 3) return;
+    this.#mydrive ||= (await drive.get("root")).id;
+    const top = near.filter(f => f.parents[0] === this.#mydrive);
+    if (top.length) this.emit("nearby", top);
+  }
+  // A PDF of the person's own goes into the library as it is, without a copy
+  async takeIn(f, folder) {
+    await this.folders();
+    const to = await this.#real(folder), doc = await this.#file(await drive.patch(f.id, {}, { addParents: to, removeParents: f.parents?.[0] }));
+    if (settings.keepNew && !doc.pin) await lib.save(doc, { pin: "new" });
+    return doc;
+  }
   async pull(full = false) {
     let token = full || (await db.get("kv", "reads")) !== READS ? null : await db.get("kv", "changes");
     if (token) {
@@ -199,8 +217,10 @@ class Sync extends Emitter {
           if (!r.nextPageToken) break;
         }
         this.#news = true;
+        this.#came = [];
         try { await this.#applyAll(changed); } finally { this.#news = false; }
         await db.put("kv", "changes", token);
+        this.#announce(changed).catch(e => console.warn("new in Drive", e));
         if (this.#left) { // another device chose a different app folder
           this.#left = false;
           const [other] = (await drive.findMarked("root")).filter(f => f.id !== lib.root);
@@ -301,6 +321,7 @@ class Sync extends Emitter {
   #read(f, known) {
     const doc = known || { id: "D" + f.id, driveId: f.id, added: Date.parse(f.createdTime) || Date.now(), inkRev: 0, inkPushed: 0, ...(this.#news && settings.keepNew && { pin: "new" }) };
     if (!known) for (const n of [".ink", ".text"]) if (this.sides[f.id + n]?.seen) { this.sides[f.id + n].seen = undefined; this.#saveSides(); } // it was here before, left the folder and came back: read its annotations and text again
+    if (!known && this.#news && !f.appProperties?.src && f.appProperties?.inkshelf !== "pdf") this.#came.push(doc);
     const at = f.parents?.[0], away = doc.moved && doc.parent !== at && lib.folders.has(doc.parent); // put into another folder here, and Drive does not know yet
     const now = { name: doc.rename || f.name, parent: away ? doc.parent : at, moved: away ? at : undefined, size: +f.size, md5: f.md5Checksum, mtime: Date.parse(f.modifiedTime), thumb: f.thumbnailLink, src: f.appProperties?.src, readOnly: f.capabilities?.canEdit === false || undefined };
     const same = known && Object.keys(now).every(k => k === "thumb" || doc[k] === now[k]);
@@ -539,7 +560,7 @@ class Sync extends Emitter {
     try {
       const model = await lib.flush(doc), fp = model.fingerprint(), { name } = doc;
       const body = model.empty ? files.open(doc.base) : await this.build(doc, { keep: p => (own = p) });
-      const f = await drive.upload({ meta: { name, parents: [lib.folders.get(doc.parent)?.up ? lib.root : lib.place(doc.parent) || lib.root] }, body, onProgress: t.step });
+      const f = await drive.upload({ meta: { name, parents: [lib.folders.get(doc.parent)?.up ? lib.root : lib.place(doc.parent) || lib.root], appProperties: { inkshelf: "pdf" } }, body, onProgress: t.step });
       const to = lib.place(doc.parent) || lib.root, at = f.parents?.[0] || lib.root; // it may have got another name or folder while it was on its way
       await lib.save(doc, { driveId: f.id, was: undefined, up: false, local: false, note: undefined, rename: doc.name === name ? undefined : doc.name, parent: to, moved: to === at ? undefined : at, md5: f.md5Checksum, fileMd5: f.md5Checksum, size: +f.size, mtime: Date.parse(f.modifiedTime), pubFp: fp, edited: false, inkRev: (doc.inkRev || 0) + (model.empty ? 0 : 1), textRev: (doc.textRev || 0) + ((await lib.text(doc))?.p ? 1 : 0) });
     } finally { t.end(); own?.close(); }

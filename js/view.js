@@ -1,7 +1,7 @@
 // Shows the pages: layout, zoom, scrolling, drawing PDF pages and the annotations on top of them.
 // Pages run either in one long column ("y") or sideways, one at a time ("x"). Sideways every page has a slot at least as
 // wide as the screen, and the screen always comes to rest inside one slot.
-// In a column the pages join into one long sheet: no gap, no edge, and what is written runs on from one page to the next.
+// In a column the pages join into one long sheet: no gap, only a thin line where the next page begins, and what is written runs on over it.
 // Several pages can be seen at once: two beside each other (1 x 2), or four (2 x 2). Then a column has rows of two pages, and a slot
 // holds two or four. Such a group of pages shares its place along the way (slot, span).
 import { Emitter, h, s, clamp, debounce, idle, isTouch, isIOS, isWebKit } from "./util.js";
@@ -60,6 +60,7 @@ export class Viewer extends Emitter {
     this.settle = debounce(() => { this.#speed = 0; if (!("onscrollend" in window)) this.#snap(); this.#sharpen(); this.#peek(); }, 170);
     this.ro = new ResizeObserver(() => this.#resized());
     this.ro.observe(host);
+    this.#watch();
     this.off = model.on("change", ({ ids }) => this.changed(ids));
   }
   async init({ page = 0, spot } = {}) {
@@ -71,7 +72,6 @@ export class Viewer extends Emitter {
       await Promise.all(Array.from({ length: 40 }, (_, i) => clamp(page - 10 + i, 0, n - 1)).map(load));
       (async () => { for (let i = 0; i < n && !this.closed; i += 50) await Promise.all(Array.from({ length: Math.min(50, n - i) }, (_, k) => load(i + k))); if (!this.closed) this.relist(); })().catch(() => {});
     }
-    this.dpr = Math.min(window.devicePixelRatio || 1, 3);
     this.#measure();
     this.relist();
     this.fit();
@@ -94,7 +94,6 @@ export class Viewer extends Emitter {
     const spot = this.nap;
     this.nap = null;
     if (!spot || this.closed) return;
-    this.dpr = Math.min(window.devicePixelRatio || 1, 3);
     Object.assign(this, { flow, up });
     this.host.classList.toggle("across", flow === "x");
     this.#measure();
@@ -116,6 +115,7 @@ export class Viewer extends Emitter {
     this.pinching = null;
     this.off();
     this.ro.disconnect();
+    if (this.screen) this.screen.onchange = null;
     for (const p of this.pages) this.#unmount(p);
     this.#forget(0);
     this.live.width = this.live.height = 0;
@@ -172,12 +172,13 @@ export class Viewer extends Emitter {
       this.tall = Math.round(this.end * S) + TAIL;
     }
     for (const g of groups) {
-      const slot = across ? way : Math.round(g.from * S), span = across ? Math.max(this.vw, Math.round(g.wide * S) + PAD * 2) : Math.round((g.from + g.high + gap) * S) - slot;
+      const slot = across ? way : this.#whole(g.from * S), span = across ? Math.max(this.vw, Math.round(g.wide * S) + PAD * 2) : this.#whole((g.from + g.high + gap) * S) - slot;
       for (const p of g.all) {
         Object.assign(p, { slot, span, broad: g.wide, high: g.high });
-        p.left = across ? slot + Math.round(span / 2 + p.x0 * S) : Math.round(this.wide / 2 + p.x0 * S);
-        p.top = Math.round((across ? this.tall / 2 : 0) + p.y0 * S);
-        p.ht = joined ? span : Math.round(p.dh * S); // on the screen. Joined pages leave no line of the desk between them
+        p.left = this.#whole((across ? slot + span / 2 : this.wide / 2) + p.x0 * S);
+        p.top = this.#whole((across ? this.tall / 2 : 0) + p.y0 * S);
+        p.wd = this.#whole(p.dw * S);
+        p.ht = joined ? span : this.#whole(p.dh * S); // on the screen. Joined pages leave no line of the desk between them
         if (p.el) this.#place(p);
       }
       if (across) way += span;
@@ -195,9 +196,18 @@ export class Viewer extends Emitter {
     const all = this.pages.slice(this.first(this.pages.length - 1));
     return [Math.min(...all.map(p => p.left)), Math.min(...all.map(p => p.top)), Math.max(...all.map(p => p.left + p.dw * this.S)), Math.max(...all.map(p => p.top + p.dh * this.S))];
   }
-  #place(p) { Object.assign(p.el.style, { top: `${p.top}px`, left: `${p.left}px`, width: `${Math.round(p.dw * this.S)}px`, height: `${p.ht}px` }); }
+  #place(p) { p.el.classList.toggle("first", !p.i); Object.assign(p.el.style, { top: `${p.top}px`, left: `${p.left}px`, width: `${p.wd}px`, height: `${p.ht}px` }); }
+  // Windows often shows everything 125 or 150 percent large. Then a pixel of the page is no whole number of pixels on the screen, and a page
+  // that begins between two of them is blurred. So pages begin and end at whole pixels of the screen, and their pictures have just that size.
+  #whole(v) { return Math.round(v * this.px) / this.px; }
+  #watch() { // the window came to another screen
+    this.screen = matchMedia(`(resolution: ${window.devicePixelRatio || 1}dppx)`);
+    this.screen.onchange = () => { this.#watch(); for (const p of this.pages) p.drawn = 0; this.#resized(); };
+  }
   #measure() {
-    const r = this.host.getBoundingClientRect();
+    const r = this.host.getBoundingClientRect(), real = window.devicePixelRatio || 1;
+    this.dpr = Math.min(real, 3);
+    this.px = Number.isInteger(real) ? 1 : real;
     this.vw = this.scroll.clientWidth || r.width;
     this.vh = this.scroll.clientHeight || r.height;
     const k = Math.min(this.dpr || 1, 2);
@@ -569,7 +579,7 @@ export class Viewer extends Emitter {
     const layer = c => { const g = s("g", { transform: `matrix(${p.M.join(" ")})` }), el = s("svg", { class: `lay ${c}`, viewBox: `0 0 ${p.dw} ${p.dh}`, preserveAspectRatio: "none" }); el.append(g); return { el, g }; };
     p.L = { paper: layer("paper"), under: layer("under"), img: layer("img"), hl: layer("hl"), ink: layer("ink"), find: layer("find") }; // shown when there is something in them, see lit()
     p.nodes = new Map();
-    p.el = h(".page", { dataset: { key: p.key } }, Object.values(p.L).map(l => l.el));
+    p.el = h(".page", { dataset: { key: p.key } }, [p.L.paper, p.L.under, p.L.img].map(l => l.el), h("i.seam"), [p.L.hl, p.L.ink, p.L.find].map(l => l.el)); // the line lies on the paper, below everything that is written
     if (isDark(p.pc)) p.el.classList.add("dusk");
     if (p.tpl) for (const l of paper(p.tpl, p.w, p.h, p.pc)) p.L.paper.g.append(s("path", l.fill ? { d: svgD(l.path), fill: l.fill } : { d: svgD(l.path), stroke: l.color, "stroke-width": l.width, fill: "none", ...(l.dash && { "stroke-linecap": "round", "stroke-dasharray": `0 ${l.dash}` }) }));
     if (this.pinching && this.pinching.p.slot === p.slot) p.el.classList.add("held");
@@ -683,10 +693,10 @@ export class Viewer extends Emitter {
     try {
       const page = await this.pdf.page(p.src);
       if (cancelled || !p.el) return;
-      const viewport = page.getViewport({ scale, rotation: p.rot });
-      canvas.width = Math.round(p.dw * scale);
-      canvas.height = Math.round(p.dh * scale);
-      const task = this.#gently(this.pdf.render(page, canvas, viewport));
+      const viewport = page.getViewport({ scale, rotation: p.rot }), just = !this.pinching && scale === this.S * window.devicePixelRatio; // as many pixels as the page has on the screen, no more and no less
+      canvas.width = Math.round(just ? p.wd * this.dpr : p.dw * scale);
+      canvas.height = Math.round(just ? p.ht * this.dpr : p.dh * scale);
+      const task = this.#gently(this.pdf.render(page, canvas, viewport, just ? [canvas.width / viewport.width, 0, 0, canvas.height / viewport.height, 0, 0] : undefined));
       p.task = { scale, cancel: () => { cancelled = true; task.cancel(); } };
       await task.promise;
       if (cancelled || !p.el) return;
@@ -747,26 +757,29 @@ export class Viewer extends Emitter {
     const small = new Set(this.#small.values());
     requestAnimationFrame(() => requestAnimationFrame(() => { for (const c of old) if (!this.pages.some(p => p.stand === c)) { c.remove(); if (!small.has(c)) c.width = c.height = 0; } }));
   }
-  // Zoomed in further than a whole-page picture allows: draw just the visible part at full sharpness.
+  // Everything rests: pictures that are only a little too large or too small are drawn again in their exact size. And when the pages are larger
+  // than the picture of a whole page may be, the visible part is drawn alone at full sharpness.
   async #sharpen() {
     if (this.closed || this.pinching || this.nap) return;
-    const a = this.scroll.scrollTop, l = this.scroll.scrollLeft, full = this.S * this.dpr;
+    const a = this.scroll.scrollTop, l = this.scroll.scrollLeft, k = this.dpr, full = this.S * k;
+    for (const p of this.pages) if (p.canvas && p.drawn && !p.task && k === window.devicePixelRatio && this.#scaleFor(p) === full && (p.canvas.width !== Math.round(p.wd * k) || p.canvas.height !== Math.round(p.ht * k))) p.drawn = 0;
+    this.#queue();
     for (const p of this.pages) {
       if (!p.el || p.src < 0 || p.failed) continue;
-      const x0 = Math.max(0, l - p.left) / this.S, y0 = Math.max(0, a - p.top) / this.S, x1 = Math.min(p.dw, (l + this.vw - p.left) / this.S), y1 = Math.min(p.dh, (a + this.vh - p.top) / this.S);
+      const w = Math.round(p.wd * k), ht = Math.round(p.ht * k), x0 = Math.max(0, Math.floor((l - p.left) * k)), y0 = Math.max(0, Math.floor((a - p.top) * k)), x1 = Math.min(w, Math.ceil((l + this.vw - p.left) * k)), y1 = Math.min(ht, Math.ceil((a + this.vh - p.top) * k)); // in whole pixels of the screen
       if (full <= this.#scaleFor(p) * 1.08 || x1 <= x0 || y1 <= y0) { p.dtask?.cancel(); if (p.detail && !p.task) this.#dropDetail(p); continue; }
-      const box = [x0, y0, x1, y1].map(v => Math.round(v * 4) / 4).join() + full;
+      const box = [x0, y0, x1, y1, full].join();
       if (p.detail?.box === box || p.dtask?.box === box) continue;
       p.dtask?.cancel();
-      const canvas = h("canvas.detail", { style: { left: `${x0 / p.dw * 100}%`, top: `${y0 / p.dh * 100}%`, width: `${(x1 - x0) / p.dw * 100}%`, height: `${(y1 - y0) / p.dh * 100}%` } });
+      const canvas = h("canvas.detail", { style: { left: `${x0 / w * 100}%`, top: `${y0 / ht * 100}%`, width: `${(x1 - x0) / w * 100}%`, height: `${(y1 - y0) / ht * 100}%` } });
       canvas.box = box;
-      canvas.width = Math.round((x1 - x0) * full);
-      canvas.height = Math.round((y1 - y0) * full);
+      canvas.width = x1 - x0;
+      canvas.height = y1 - y0;
       let mine = null;
       try {
         const page = await this.pdf.page(p.src);
         if (!p.el) return;
-        const task = this.pdf.render(page, canvas, page.getViewport({ scale: full, rotation: p.rot }), [1, 0, 0, 1, -x0 * full, -y0 * full]);
+        const task = this.pdf.render(page, canvas, page.getViewport({ scale: full, rotation: p.rot }), [w / (p.dw * full), 0, 0, ht / (p.dh * full), -x0, -y0]);
         mine = p.dtask = { box, cancel: () => task.cancel() };
         await task.promise;
         if (!p.el || p.dtask !== mine || this.S * this.dpr !== full) { canvas.width = 0; continue; }

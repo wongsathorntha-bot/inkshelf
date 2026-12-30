@@ -1,25 +1,38 @@
 // The library, the Drive browser, search and settings.
 import { h, fill, fmtBytes, fmtAgo, cleanName, debounce, isIOS, isWebKit, isStandalone, isTouch, PREVIEW } from "./util.js";
-import { btn, icon, toast, menu, dialog, ask, askText, chooseFiles } from "./ui.js";
+import { btn, icon, pdfSign, toast, menu, dialog, ask, askText, chooseFiles } from "./ui.js";
 import { db, settings } from "./db.js";
 import { unpacked } from "./files.js";
 import { lib, byName } from "./lib.js";
 import { sync, APP_FOLDER, FULL, TINTS } from "./sync.js";
 import { auth } from "./auth.js";
-import { drive, FOLDER, SHORTCUT } from "./drive.js";
+import { drive, FOLDER, SHORTCUT, PDF } from "./drive.js";
+import { peek, kept } from "./peek.js";
 import { indexer, searchAll, searchNames, hitWords } from "./search.js";
-import { exportDoc } from "./reader.js";
+import { exportDoc, canShare } from "./reader.js";
+import { showWays, waysHint } from "./ways.js";
 import { setupView, connectDevice, siteBox } from "./setup.js";
 import { newNotebook, choosePaper } from "./notebook.js";
 import { renameOne, renameMany, nameAll, wantsName } from "./naming.js";
 import { shrinker, chooseSize, askSmaller } from "./shrink.js";
 import { hasBoxes } from "./paper.js";
 
-export const VERSION = "1.6";
+export const VERSION = "1.7";
 export const HOME = "InkShelf Drive"; // the library, with its folders
 const SHOWN = 200; // search results on one screen
 const urls = new Map(); // cover pictures
 const near = new IntersectionObserver(es => { for (const e of es) if (e.isIntersecting) { near.unobserve(e.target); e.target.load?.(); e.target.load = null; } }, { rootMargin: "500px" });
+
+let refused = 0; // how often Drive's own preview pictures did not load here
+const picture = src => new Promise(ok => { // resolves with the loaded picture, or null
+  const url = typeof src === "string" ? src : URL.createObjectURL(src), im = h("img", { alt: "", decoding: "async", referrerPolicy: "no-referrer" }), late = setTimeout(() => end(null), 9000);
+  const end = r => { clearTimeout(late); if (url !== src) setTimeout(() => URL.revokeObjectURL(url), 5000); ok(r); };
+  im.draggable = false;
+  im.onload = () => end(im);
+  im.onerror = () => end(null);
+  im.src = url;
+});
+const visible = el => { const r = el.isConnected && el.getBoundingClientRect(); return !!r && r.bottom > -700 && r.top < innerHeight + 700; };
 
 const dye = (el, id) => { const c = lib.folders.get(id)?.color; if (c) { el.classList.add("dyed"); el.style.setProperty("--tint", c); } return el; }; // a folder in its colour
 
@@ -45,6 +58,9 @@ export class Shelf {
     sync.on("status", () => { this.#rail(); this.#chip(); });
     sync.on("progress", id => this.#tileStatus(id));
     sync.on("notice", t => toast(t, { ms: 9000 }));
+    const seen = f => { if (!document.hidden) return f(); const on = () => { if (document.hidden) return; document.removeEventListener("visibilitychange", on); f(); }; document.addEventListener("visibilitychange", on); }; // a message waits until somebody looks
+    sync.on("arrived", docs => this.#arrived(docs, seen));
+    sync.on("nearby", files => seen(() => this.#nearby(files)));
     sync.on("folder", ({ old, id }) => { // it is in Drive now and got its lasting id
       if (this.view === `f:${old}`) this.view = `f:${id}`;
       if (this.here === old) this.here = id;
@@ -363,7 +379,8 @@ export class Shelf {
       show(url);
     };
     const preview = () => { if (d.thumb) show(d.thumb, fresh); else fresh(); };
-    const fresh = async () => { if (asked || !d.driveId || !auth.connected || navigator.onLine === false) return; asked = true; const f = await drive.get(d.driveId).catch(() => null); if (f?.thumbnailLink) show((d.thumb = f.thumbnailLink)); };
+    const fresh = async () => { if (asked || !d.driveId || !auth.connected || navigator.onLine === false) return; asked = true; const f = await drive.get(d.driveId).catch(() => null); if (f?.thumbnailLink) show((d.thumb = f.thumbnailLink), first); else first(); };
+    const first = async () => { if (d.has || !d.driveId) return; const b = (await kept(d.driveId, d.md5)) || (await peek({ id: d.driveId, size: d.size, mark: d.md5 }, () => visible(box)).catch(() => null)), im = b && (await picture(b)); if (im) fill(box, im); };
     fill(box, h(".blank", h("span", cleanName(d.name))));
     if (urls.get(d.id)?.at === at) show(urls.get(d.id).url, stored);
     else { box.load = stored; near.observe(box); }
@@ -412,6 +429,7 @@ export class Shelf {
       { icon: "drive", label: "From Google Drive", hint: "My Drive, shared folders, shortcuts", run: () => this.show("drive") },
       { icon: "device", label: "From this device", hint: settings.newIn === "drive" ? "Also uploaded to Google Drive" : "Stays only on this device", run: () => this.pick() },
       !isIOS && "webkitdirectory" in HTMLInputElement.prototype && { icon: "folder", label: "Folder from this device", hint: "With its subfolders", run: () => this.pick(true) },
+      !PREVIEW && { icon: "share", label: "From another app", hint: isIOS ? "With its Share button" : "Drag it here, paste it, or Open with", run: () => this.#ways() },
       { icon: "link", label: "From a Drive link", hint: "Paste the link of a shared PDF", off: !auth.connected, run: () => this.fromLink() },
       "-",
       { icon: "page", label: "New text document", hint: "To type on, like in Word", run: async () => { const name = `Text ${new Date().toLocaleDateString("en-CA")}`, got = (await askText("New text document", { value: name, label: "Name", yes: "Create" }))?.trim(), { w = 595, h: ht = 842 } = settings.doc?.pg || {}; if (got) this.#notebook(got, { tpl: "doc", w, h: ht, unnamed: got === name && settings.autoName !== "off" }, sync.now(this.here)); } },
@@ -458,6 +476,30 @@ export class Shelf {
     await db.put("kv", "warned", Date.now());
     toast(`This exists only here, and Safari may delete what a website stores after 7 days without use. Add InkShelf to the ${isIOS ? "Home Screen" : "Dock"}, or upload it to Google Drive.`, { ms: 14000 });
   }
+  #ways() { showWays(lib.folders.get(lib.root)?.name || APP_FOLDER); }
+  // PDFs that came into the app's folder from outside: from the Share menu of another app, or put there in Google Drive
+  async #arrived(docs, seen) {
+    const n = docs.length;
+    if (!n) return;
+    const odd = n <= 5 ? docs.filter(d => !d.readOnly && wantsName(d.name)) : []; // not a whole folder that somebody keeps in order in Drive
+    for (const d of odd) d.unnamed = true;
+    if (odd.length) await lib.saveMany(odd);
+    seen(() => {
+      toast(n === 1 ? `New from Google Drive: ${cleanName(docs[0].name)}` : `${n} new PDFs from Google Drive`, { ms: 14000, ...(n === 1 ? { action: "Open", run: () => this.openDoc(docs[0]) } : n <= 5 ? { action: "Open them", run: () => this.pdfs.openAll(docs) } : { action: "Show", run: async () => { await this.pdfs.leave(); this.reveal(docs[0]); } }) });
+      if (odd.length) setTimeout(() => nameAll(odd), 7000); // they are downloaded meanwhile
+    });
+  }
+  // Saved to the top of My Drive a moment ago, most likely because the Share menu asked for no folder
+  #nearby(files) {
+    const n = files.length;
+    toast(n === 1 ? `${cleanName(files[0].name)} was just saved to My Drive.` : `${n} PDFs were just saved to My Drive.`, { ms: 16000, action: "Move to InkShelf", run: async () => {
+      try {
+        const docs = [];
+        for (const f of files) { const doc = await sync.takeIn(f, this.here); if (wantsName(doc.name)) await lib.save(doc, { unnamed: true }); docs.push(doc); }
+        if (n === 1) this.openDoc(docs[0]); else this.pdfs.openAll(docs);
+      } catch (e) { toast(`Not moved: ${e.message}`, { kind: "bad", ms: 8000 }); }
+    } });
+  }
   async fromLink(text) {
     text ||= await askText("Open a Drive link", { label: "Google Drive link", hint: "In Google Drive: Share, Copy link", yes: "Open" });
     if (!text) return;
@@ -489,7 +531,9 @@ export class Shelf {
       { icon: "rename", label: "Rename", hint: "Also by its title", run: () => renameOne(d) },
       { icon: "move", label: "Move to folder", hint: `Now in ${lib.folders.get(lib.place(d.parent))?.name || HOME}`, run: () => this.#moveTo([d.id]) },
       { icon: "select", label: "Select several", run: () => this.#pick(d.id) },
-      { icon: "share", label: "Share or save a copy", off: !d.has && !auth.connected, run: () => exportDoc(d) },
+      ...(isTouch || !canShare() ? [{ icon: "share", label: "Share or save a copy", off: !d.has && !auth.connected, run: () => exportDoc(d) }] : [
+        { icon: "share", label: "Share", hint: /Mac/.test(navigator.platform) ? "AirDrop, Mail, Messages and other apps" : "Mail and other apps", off: !d.has && !auth.connected, run: () => exportDoc(d, false, "share") },
+        { icon: "save", label: "Save a copy", off: !d.has && !auth.connected, run: () => exportDoc(d, false, "save") }]),
       "-",
       d.local ? { icon: "cloudup", label: "Upload to Google Drive", hint: d.up ? "Waiting to upload" : auth.connected ? "Then it syncs with your other devices" : "Sign in to Google Drive first", off: !!d.up || !auth.connected, run: () => this.upload([d]) } : { icon: "cloudup", label: "Update the PDF in Drive now", hint: d.err || (d.edited ? "Has annotations that are not in the Drive PDF yet" : "Up to date"), off: !auth.connected || d.readOnly, run: () => { sync.publishSoon(d); toast("Uploading"); } },
       !d.readOnly && { icon: "smaller", label: "Make smaller", hint: d.shrink ? "Waiting to be made smaller" : `Now ${fmtBytes(d.size)}`, off: !!d.shrink || PREVIEW, run: () => askSmaller(d) },
@@ -516,41 +560,75 @@ export class Shelf {
     const into = h(".goes"), whole = h("button.plain.small", { type: "button", hidden: true, onclick: () => this.#copyFolder(st.path.at(-1)) }, icon("folderadd", 18), h("span", "Copy this folder with its subfolders"));
     const goes = () => { const way = lib.path(sync.now(this.here)).map(f => f.name); fill(into, h("span", "New copies go to"), h("button.linky", { type: "button", onclick: async () => { const place = await this.pickPlace("Where should new copies go?", "Use this folder", { at: sync.now(this.here) }); if (place !== null) { this.here = place; goes(); } } }, [HOME, ...way].join(" / "))); };
     goes();
-    let token = null, turn = 0;
-    const rowOf = f => {
-      const target = f.mimeType === SHORTCUT ? f.shortcutDetails?.targetMimeType : f.mimeType, dir = target === FOLDER, id = f.mimeType === SHORTCUT ? f.shortcutDetails?.targetId : f.id;
-      if (!dir && target !== "application/pdf") return null;
-      const mine = !dir && (lib.byDrive(id) || [...lib.docs.values()].find(d => d.src === id && !d.trash));
-      return h("button.drow", { type: "button", onclick: () => (dir ? go({ id, name: f.name }) : mine ? this.openDoc(mine) : this.fromDrive(f)) }, icon(dir ? "folder" : "file", 22), h("span.name", dir ? f.name : cleanName(f.name)), mine && h("span.tag", `In ${APP_FOLDER}`), h("small", dir ? "" : fmtBytes(+f.size)), h("small.when", fmtAgo(Date.parse(f.modifiedTime))));
+    let token = null, turn = 0, shown = []; // shown: what was loaded so far
+    const entry = f => { // a folder or a PDF, maybe through a shortcut
+      const link = f.mimeType === SHORTCUT, kind = link ? f.shortcutDetails?.targetMimeType : f.mimeType, dir = kind === FOLDER, id = link ? f.shortcutDetails?.targetId : f.id;
+      if (!dir && kind !== PDF) return null;
+      const mine = (!dir && (lib.byDrive(id) || [...lib.docs.values()].find(d => d.src === id && !d.trash))) || null;
+      return { f, id, dir, link, mine, name: dir ? f.name : cleanName(f.name), size: dir ? "" : fmtBytes(+f.size), when: f.modifiedTime ? fmtAgo(Date.parse(f.modifiedTime)) : "", run: () => (dir ? go({ id, name: f.name }) : mine ? this.openDoc(mine) : this.fromDrive(f)) };
     };
+    const row = e => h("button.drow", { type: "button", onclick: e.run }, e.dir ? icon("folder", 24) : pdfSign(26), h("span.name", e.name), e.mine && h("span.tag", `In ${APP_FOLDER}`), h("small", e.size), h("small.when", e.when));
+    const card = e => h(".fold", h("button.fopen", { type: "button", onclick: e.run }, icon("folder", 28), h("span", h("b", e.name), h("small", e.when || "Shared drive"))));
+    const tile = e => h(".tile.far", h("button.stand", { type: "button", "aria-label": `Open ${e.name}`, onclick: e.run }, this.#face(e)), h(".cap", h("button.name", { type: "button", tabIndex: -1, title: e.name, onclick: e.run }, e.name), h(".sub", pdfSign(20), h("span.facts", [e.size, e.when].filter(Boolean).join(", ")), e.mine && h("span.st", { title: `In ${APP_FOLDER}` }, icon("shelf", 18)))));
+    const draw = more => {
+      if (settings.driveView !== "grid") return list.append(...more.map(row));
+      const into = (cls, add, make) => { if (!add.length) return; let box = list.querySelector(cls); if (!box) list[cls === ".folders" ? "prepend" : "append"]((box = h(cls))); box.append(...add.map(make)); };
+      into(".folders", more.filter(e => e.dir), card);
+      into(".covers", more.filter(e => !e.dir), tile);
+    };
+    const eye = h("span.eye"), look = () => { const grid = settings.driveView === "grid"; fill(eye, btn(grid ? "list" : "grid", grid ? "Show as a list" : "Show covers", async () => { await settings.set("driveView", grid ? "list" : "grid"); look(); if (shown.length) { fill(list); draw(shown); } })); };
+    look();
     const load = async next => {
       const my = ++turn;
       fill(crumbs, ...(st.path.length && !st.q ? [h("button", { type: "button", onclick: () => { st.path = []; load(); } }, places.find(p => p[0] === st.place)[2]), ...st.path.flatMap((p, i) => [icon("back", 14), h("button", { type: "button", onclick: () => { st.path.length = i + 1; load(); } }, p.name)])] : []));
       for (const b of bar.children) b.classList.toggle("on", b.dataset.p === st.place && !st.q);
       whole.hidden = !st.path.length || !!st.q || lib.folders.has(st.path.at(-1).id) || (st.place === "drives" && st.path.length < 2);
-      if (!next) { token = null; fill(list, h("p.empty", "Loading")); }
+      if (!next) { token = null; shown = []; fill(list, h("p.empty", "Loading")); }
       try {
         if (st.place === "drives" && !st.path.length && !st.q) {
           const ds = await drive.sharedDrives();
           if (my !== turn) return;
-          fill(list, ...ds.map(d => h("button.drow", { type: "button", onclick: () => go(d) }, icon("folder", 22), h("span.name", d.name))), !ds.length ? h("p.empty", "You have no shared drives.") : "");
           more.hidden = true;
+          shown = ds.map(d => entry({ ...d, mimeType: FOLDER }));
+          fill(list, !ds.length && h("p.empty", "You have no shared drives."));
+          draw(shown);
           return;
         }
         const cur = st.path.at(-1), q = st.q ? drive.searchQuery(st.q) : cur ? drive.folderQuery(cur.id) : st.place === "shared" ? drive.sharedQuery() : st.place === "recent" ? drive.recentQuery() : st.place === "starred" ? drive.starredQuery() : drive.folderQuery("root");
         const r = await drive.page(q, token);
         if (my !== turn) return;
-        const rows = r.files.map(rowOf).filter(Boolean);
+        const rows = r.files.map(entry).filter(Boolean);
         if (!next) fill(list);
-        list.append(...rows);
+        shown.push(...rows);
+        draw(rows);
         token = r.nextPageToken;
         more.hidden = !token;
         if (!list.children.length) fill(list, h("p.empty", st.q ? `No PDF in Google Drive matches "${st.q}".` : "No PDFs or folders here."));
       } catch (e) { if (my === turn) fill(list, h("p.empty", e.name === "Offline" ? "You are offline. PDFs already in your library still open." : e.message), h("button.plain", { type: "button", onclick: () => load() }, "Try again")); }
     };
     const bar = h(".places", places.map(([k, ic, label]) => h("button", { type: "button", dataset: { p: k }, onclick: () => { Object.assign(st, { place: k, path: [], q: "" }); input.value = ""; load(); } }, icon(ic, 18), h("span", label))));
-    fill(this.main, this.#top("Google Drive", btn("link", "Open a Drive link", () => this.fromLink())), h(".searchbox", icon("search", 20), input), into, bar, h(".crumbrow", crumbs, whole), list, more);
+    fill(this.main, this.#top("Google Drive", eye, btn("link", "Open a Drive link", () => this.fromLink())), h(".searchbox", icon("search", 20), input), into, bar, h(".crumbrow", crumbs, whole), list, more);
     load();
+  }
+
+  // The first page of a PDF in Drive: the cover of its copy in the library, the picture kept from the last time, Drive's own one, or read from the PDF
+  #face({ f, id, link, mine }) {
+    if (mine) return this.#cover(mine);
+    const box = h(".cover", h(".blank.sign", pdfSign(46)));
+    box.load = async () => {
+      const file = link ? await drive.get(id).catch(() => null) : f, mark = file?.md5Checksum || file?.modifiedTime, thumb = file?.thumbnailLink;
+      if (!file) return;
+      const put = im => { if (im) fill(box, im); return !!im; }, b = await kept(id, mark);
+      if (b && put(await picture(b))) return;
+      if (thumb && refused < 5) {
+        if (put((await picture(thumb.replace(/=s\d+$/, "=s440"))) || (await picture(thumb)))) { refused = -Infinity; return; }
+        refused++;
+      }
+      try { put(await picture(await peek({ id, size: file.size, mark }, () => visible(box)))); } catch (e) { if (e.name === "AbortError" && box.isConnected) { box.load = again; near.observe(box); } } // it was scrolled away: when it comes back
+    };
+    const again = box.load;
+    near.observe(box);
+    return box;
   }
 
   // A folder somewhere in Drive, with everything in it, comes to where new copies go
@@ -646,6 +724,7 @@ export class Shelf {
         !PREVIEW && flip("keepNew", "Keep new PDFs on this device", "They open at once, also without internet, and sync with Google Drive as usual. This is also for new PDFs from your other devices.", () => sync.kick()),
         !PREVIEW && pick("newIn", "What I add on this device", [["drive", "Sync with Drive"], ["device", "Only on this device"]], "New notebooks, text documents and PDFs", () => { if (settings.newIn === "drive" && on && only.length) this.#uploadAll(only); this.#settings(); }),
         only.length > 0 && act("Only on this device", `${only.length} ${only.length === 1 ? "PDF" : "PDFs"}, ${fmtBytes(only.reduce((n, d) => n + (d.size || 0), 0))}. Your other devices do not have ${only.length === 1 ? "it" : "them"}`, on ? "Upload all" : "Show", () => (on ? this.#uploadAll(only) : this.show("device"))),
+        !PREVIEW && act("From other apps", waysHint, "Show how", () => this.#ways()),
         pick("autoName", "Name them by their title", [["code", "Only unclear names"], ["all", "Always"], ["off", "Never"]], "ehab368.pdf becomes 2021 ESC Guidelines for heart failure. For PDFs you have already: Select several, then Rename.")),
       sec("Saving",
         pick("publish", "When I leave a PDF", [["close", "Update it in Drive"], ["manual", "Only when I say so"]], "Handwriting syncs between your devices within seconds either way. This is about the PDF file itself."),

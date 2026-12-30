@@ -100,6 +100,15 @@ async function boot() {
     if (tabs.front && !list.some(f => /\.pdf$/i.test(f.name))) return tabs.reader?.dropped(list, e.clientX, e.clientY); // PDFs open in tabs of their own
     shelf.importFiles(entries.some(x => x.isDirectory) ? await unfold(entries) : list, !!tabs.front);
   });
+  // PDFs copied in Finder or File Explorer, pasted into the library. Or the link of one in Google Drive
+  const typing = e => !!e.target.closest?.("input, textarea, select, [contenteditable]") || !!document.querySelector("dialog, .menu");
+  addEventListener("beforepaste", e => { if (!typing(e)) e.preventDefault(); }); // Safari asks first whether there is anything to paste into
+  addEventListener("paste", e => {
+    if (e.defaultPrevented || typing(e)) return;
+    if (tabs.front) { if (!e.target.closest?.(".rhost")) tabs.reader?.paste(e); return; }
+    const list = [...(e.clipboardData?.files || [])], text = e.clipboardData?.getData("text/plain") || "";
+    if (list.length) { e.preventDefault(); shelf.importFiles(list, true); } else if (/^https:\/\/drive\.google\.com\/\S+$/.test(text.trim()) && auth.connected) { e.preventDefault(); shelf.fromLink(text.trim()); }
+  });
   document.addEventListener("visibilitychange", () => { if (document.hidden && tabs.reader?.model) lib.flush(tabs.reader.doc); }); // the phone may stop the app at any moment
 
   setTimeout(() => files.tidy(new Set([...lib.docs.values()].map(d => d.base?.key))).catch(() => {}), 20000);

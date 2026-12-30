@@ -118,8 +118,8 @@ export const drive = {
   changes: token => json(`${API}/changes?${qs({ ...EVERYWHERE, pageToken: token, pageSize: 1000, includeRemoved: "true", spaces: "drive", fields: `nextPageToken,newStartPageToken,changes(fileId,removed,file(${FILE}))` })}`),
 
   // ----- content -----
-  // The content of a file as a source: small files are fetched at once, big ones in pieces as they are needed.
-  async open(id, size, signal) {
+  // The content of a file as a source: small files (up to whole bytes) are fetched at once, big ones in pieces as they are needed.
+  async open(id, size, signal, whole = WHOLE) {
     const url = `${API}/files/${id}?alt=media&supportsAllDrives=true`;
     size = +size || 0;
     const get = async headers => {
@@ -132,7 +132,7 @@ export const drive = {
         }
       }
     };
-    if (size <= WHOLE) return fromBytes((await get())[1]);
+    if (size <= whole) return fromBytes((await get())[1]);
     return { size, far: true, read: async (a, z) => { const [status, u8] = await get({ Range: `bytes=${a}-${Math.min(z, size) - 1}` }); return status === 200 && u8.length > z - a ? u8.slice(a, z) : u8; } };
   },
   bytes: async (id, size) => readAll(await drive.open(id, Math.min(+size || 0, WHOLE))),

@@ -224,9 +224,18 @@ body.drop::after { content: "Drop PDFs or folders to add them"; position: fixed;
 .tag { font-size: 13px; padding: 1px 8px; background: var(--swipe); color: var(--onswipe); border-radius: 3px 8px 4px 7px; white-space: nowrap; }
 .dlist.tall { height: min(46vh, 380px); overflow-y: auto; border-top: 1px solid var(--rule); }
 .dlist.tall .drow { grid-template-columns: 24px minmax(0, 1fr); }
+.drow .pdfsign { justify-self: center; }
+.pdfsign { display: block; flex: none; }
+.eye { display: contents; }
+/* The Google Drive view with covers */
+.dlist > .folders { margin: 18px 0 26px; }
+.dlist > .covers { margin-top: 14px; }
+.tile.far .sub { gap: 7px; }
+.facts { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.blank.sign { display: grid; place-content: center; padding: 0; background: #fff; }
 .crumbline { font-weight: 500; margin: 12px 0 6px; }
 .more { margin-top: 14px; }
-.more[hidden], .ib[hidden] { display: none; }
+.more[hidden], .ib[hidden], .plain[hidden] { display: none; }
 
 .note { margin: 12px 0 6px; color: var(--pencil); max-width: 70ch; }
 .note .more { display: block; margin-top: 4px; }
@@ -283,6 +292,13 @@ body.drop::after { content: "Drop PDFs or folders to add them"; position: fixed;
 .steps li { counter-increment: s; position: relative; padding-inline-start: 46px; display: grid; gap: 7px; justify-items: start; }
 .steps li::before { content: counter(s); position: absolute; left: 0; top: -4px; width: 30px; height: 30px; display: grid; place-content: center; font-weight: 600; background: var(--swipe); color: var(--onswipe); border-radius: 4px 9px 5px 8px; }
 .steps b { font-weight: 600; }
+.steps p { color: var(--pencil); line-height: 1.45; }
+.ways { margin: 4px 0 0; padding: 0; list-style: none; display: grid; gap: 18px; }
+.steps + .ways { margin-top: 24px; padding-top: 20px; border-top: 1px solid var(--rule); }
+.ways li { display: grid; grid-template-columns: 30px minmax(0, 1fr); gap: 0 16px; }
+.ways b { font-weight: 600; }
+.ways p { margin-top: 3px; color: var(--pencil); line-height: 1.45; }
+.ways + .fine { margin-top: 20px; }
 .field { display: grid; gap: 5px; width: 100%; max-width: 480px; }
 .field > span { font-weight: 500; font-size: 14px; }
 .field input, .field textarea { width: 100%; min-height: 46px; padding: 9px 12px; border: 1.5px solid var(--rule); border-radius: 7px; background: var(--paper); font-size: 16px; }
@@ -455,6 +471,9 @@ body.drop::after { content: "Drop PDFs or folders to add them"; position: fixed;
 .page { position: absolute; background: #fff; isolation: isolate; box-shadow: 0 1px 4px rgba(23, 35, 59, .28); overflow: hidden; }
 /* One long sheet. The line below a page, in the colour of its paper, closes the hair between two pages that a screen with 1.25 or 1.5 pixels would show */
 .joined .page { box-shadow: 0 1px 0 var(--leaf, #fff); }
+/* Where the next page begins: a dark hair and a light one, so that it shows on white paper and on dark slides. What is written goes over it. */
+.seam { display: none; position: absolute; inset: 0 0 auto; border-top: 1px solid rgba(23, 35, 59, .3); border-bottom: 1px solid rgba(255, 255, 255, .3); pointer-events: none; }
+.joined .page:not(.first) .seam { display: block; }
 /* While zooming: only the pages. What has a fixed size of its own comes back when they rest. */
 .zooming .grab, .zooming .grip { visibility: hidden; }
 .zooming ~ .pop, .zooming .adder { opacity: 0; pointer-events: none; }

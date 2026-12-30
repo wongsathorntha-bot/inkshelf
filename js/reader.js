@@ -261,7 +261,7 @@ export class Reader {
     this.keys = e => this.#key(e);
     this.keyup = e => { if (e.key === " ") { pen.space = false; view.host.classList.remove("hand"); } };
     this.#listen(true);
-    this.host.addEventListener("paste", e => this.#pasteEvent(e));
+    this.host.addEventListener("paste", e => this.paste(e));
     this.adder = h("button.adder", { type: "button", hidden: true, onclick: () => this.#chooseLast() }, h("span.halo", { html: '<svg viewBox="0 0 36 36" aria-hidden="true"><circle cx="18" cy="18" r="15.5"/><circle class="part" cx="18" cy="18" r="15.500" pathLength="100"/><path d="M18 11.500v13M11.500 18h13"/></svg>' }), h("span.txt", "Add a page"));
     view.host.append(this.adder);
   }
@@ -489,9 +489,10 @@ export class Reader {
     const bad = await this.pen.fillBoxes(files, this.doc, page, i, p => { const n = view.pages.indexOf(p); this.addPage({ tpl: p.tpl || p.pp, pc: p.pc }, n, false); return view.pages[n + 1]; }).finally(() => t?.close());
     if (bad) toast(bad === 1 ? "One picture could not be read." : `${bad} pictures could not be read.`, { kind: "bad" });
   }
-  #pasteEvent(e) {
+  paste(e) { // called for a paste into this PDF, and for one that Safari sends to the page as a whole (see main.js)
     if (e.defaultPrevented || e.target.closest?.("textarea,input")) return;
-    const f = [...(e.clipboardData?.files || [])].find(x => x.type.startsWith("image/"));
+    const all = [...(e.clipboardData?.files || [])], pdfs = all.filter(x => x.type === "application/pdf" || /\.pdf$/i.test(x.name)), f = all.find(x => x.type.startsWith("image/"));
+    if (pdfs.length) { e.preventDefault(); this.pen.endText(); this.tabs.shelf.importFiles(pdfs, true); return; } // a tab of its own
     if (f) { e.preventDefault(); this.pen.endText(); this.#put([f]); } else if (this.pen.canPaste && !this.pen.editor) this.pen.paste();
   }
 
@@ -851,7 +852,7 @@ export class Reader {
     dialog({
       title: "Share or save a copy",
       body: h("div", h("label.pick", h("input", { type: "radio", name: "what", checked: true, onchange: () => (plain.v = false) }), h("span", "With my annotations", h("small", "Every PDF program shows them"))), h("label.pick", h("input", { type: "radio", name: "what", onchange: () => (plain.v = true) }), h("span", "Original, without annotations"))),
-      actions: [{ label: "Cancel" }, { label: isIOS ? "Share" : "Save", kind: "primary", run: () => { exportDoc(this.doc, plain.v); } }],
+      actions: [{ label: "Cancel" }, !isTouch && canShare() && { label: "Share", run: () => { exportDoc(this.doc, plain.v, "share"); } }, { label: isIOS ? "Share" : "Save", kind: "primary", run: () => { exportDoc(this.doc, plain.v); } }].filter(Boolean),
     });
   }
 
@@ -896,13 +897,16 @@ async function paintPage(ctx, objs, picture) {
   }
 }
 
-export async function exportDoc(doc, plain) {
+let shares;
+export const canShare = () => { try { return (shares ??= !!navigator.canShare?.({ files: [new File(["%PDF-"], "a.pdf", { type: "application/pdf" })] })); } catch { return (shares = false); } }; // does the system's share window take PDFs?
+// how: "share" opens the system's share window (AirDrop, Mail, other apps), "save" stores a file
+export async function exportDoc(doc, plain, how = isTouch ? "share" : "save") {
   if (PREVIEW) return toast("Saving a copy works in your own copy of the app, not in this preview.");
   const t = toast("Preparing the PDF", { ms: 60000 });
   try {
     const src = plain && doc.has ? files.open(doc.base) : await sync.build(doc), file = await toFile(src, doc.name);
     t.close();
-    if (isTouch && navigator.canShare?.({ files: [file] })) { try { await navigator.share({ files: [file] }); return; } catch (e) { if (e.name === "AbortError") return; if (e.name === "NotAllowedError") { toast("The PDF is ready.", { action: "Share", ms: 20000, run: () => navigator.share({ files: [file] }).catch(() => {}) }); return; } } }
+    if (how === "share" && navigator.canShare?.({ files: [file] })) { try { await navigator.share({ files: [file] }); return; } catch (e) { if (e.name === "AbortError") return; if (e.name === "NotAllowedError") { toast("The PDF is ready.", { action: "Share", ms: 20000, run: () => navigator.share({ files: [file] }).catch(() => {}) }); return; } } }
     if (self.showSaveFilePicker) {
       try { const f = await showSaveFilePicker({ suggestedName: doc.name, types: [{ description: "PDF", accept: { "application/pdf": [".pdf"] } }] }), w = await f.createWritable(); await w.write(file); await w.close(); toast("Saved"); return; } catch (e) { if (e.name === "AbortError") return; }
     }

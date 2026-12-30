@@ -72,6 +72,7 @@ const DEFAULTS = {
   fit: "ask",            // PDFs saved to Drive: "keep" their size, "small", "tiny", or "ask" for large ones
   offlineAll: false,     // keep every library PDF on this device, also the older ones
   flow: "y",             // pages scroll "y" up and down, or "x" sideways one by one
+  driveView: "grid",     // PDFs in the Google Drive view as covers ("grid") or as a "list"
   up: 1,                 // pages seen at once: 1, 2 (1 x 2, side by side), 3 (2 x 1, one above the other) or 4 (2 x 2)
   paper: "blank",        // the template used last for a note page
   paperTone: "",         // and its colour: "" white, "y" yellow, "d" dark

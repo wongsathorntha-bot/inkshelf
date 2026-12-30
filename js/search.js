@@ -32,16 +32,19 @@ export async function readText(doc, pdf, signal) {
   return lib.text(doc);
 }
 
-// A small cover picture, kept with the text so other devices get it without downloading the PDF.
-// first: the page to show as the reader knows it, draw(canvas, scale): what lies on it
-export async function makeCover(doc, pdf, first, draw) {
+// The first page as a small picture. first: the page to show as the reader knows it, draw(canvas, scale): what lies on it
+export async function drawCover(pdf, first, draw) {
   const c = document.createElement("canvas"), page = first && first.src < 0 ? null : await pdf.page(first?.src ?? 0), v1 = page?.getViewport({ scale: 1, ...(first && { rotation: first.rot }) }) || { width: first.dw, height: first.dh }, k = 360 / Math.max(v1.width, v1.height * 0.72);
   c.width = Math.round(v1.width * k);
   c.height = Math.round(v1.height * k);
   if (page) await pdf.render(page, c, page.getViewport({ scale: k, ...(first && { rotation: first.rot }) })).promise;
   else { const x = c.getContext("2d"); x.fillStyle = "#fff"; x.fillRect(0, 0, c.width, c.height); }
   await draw?.(c, k);
-  const blob = await new Promise(ok => c.toBlob(ok, "image/jpeg", 0.72));
+  return new Promise(ok => c.toBlob(ok, "image/jpeg", 0.72));
+}
+// The cover of a library PDF, kept with its text so that other devices get it without downloading the PDF
+export async function makeCover(doc, pdf, first, draw) { return keepCover(doc, await drawCover(pdf, first, draw)); }
+export async function keepCover(doc, blob) {
   await db.put("thumbs", doc.id, await packed(blob));
   const small = await toDataUrl(blob);
   await db.update("text", doc.id, t => (t ? { ...t, c: small } : undefined));

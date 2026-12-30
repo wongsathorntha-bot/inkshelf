@@ -71,15 +71,17 @@ export async function split(src) {
 }
 
 // ---------- an open PDF ----------
-export async function openPdf(src, { password, askPassword, onlost } = {}) {
-  if (!new TextDecoder("latin1").decode(await src.read(0, Math.min(1024, src.size))).includes("%PDF-")) throw new Error("This file is not a PDF.");
-  const big = src.size > 24e6;
+// lean: only a page or two are needed, so nothing more than that is read
+export async function openPdf(src, { password, askPassword, onlost, lean, signal } = {}) {
+  if (!lean && !new TextDecoder("latin1").decode(await src.read(0, Math.min(1024, src.size))).includes("%PDF-")) throw new Error("This file is not a PDF.");
+  const big = src.size > 24e6 || (lean && src.far);
   const task = pdfjs.getDocument({
-    ...(big ? { range: new Pieces(src, onlost), rangeChunkSize: 1 << 19, disableAutoFetch: true, disableStream: true } : { data: await readAll(src) }),
+    ...(big ? { range: new Pieces(src, onlost), rangeChunkSize: lean ? 1 << 16 : 1 << 19, disableAutoFetch: true, disableStream: true } : { data: await readAll(src) }),
     // Drawing pages in a second thread is new in PDF.js and untested in Safari: there the proven way is used
     disableWorkerRendering: isWebKit,
     password, BinaryDataFactory: PackedData, useWorkerFetch: false, cMapUrl: "x/", standardFontDataUrl: "x/", wasmUrl: VENDOR, cMapPacked: true, verbosity: 0,
   });
+  signal?.addEventListener("abort", () => task.destroy(), { once: true });
   let locked = false;
   task.onPassword = (give, reason) => {
     locked = true;
