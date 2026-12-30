@@ -4,7 +4,7 @@ import { lib } from "./lib.js";
 import { sync } from "./sync.js";
 import { indexer } from "./search.js";
 import { Shelf, applyTheme } from "./shelf.js";
-import { Reader } from "./reader.js";
+import { Tabs } from "./tabs.js";
 import { toast } from "./ui.js";
 import { h, idle, sleep, isWebKit, cleanName, fmtBytes } from "./util.js";
 import { drive } from "./drive.js";
@@ -13,44 +13,17 @@ import { shareSite, strayView, driveOff } from "./setup.js";
 import { files } from "./files.js";
 import { shrinker } from "./shrink.js";
 
-const shelfHost = document.getElementById("shelf"), readerHost = document.getElementById("reader");
-let shelf = null, reader = null;
-let leaving = null; // going back one step in the browser's history takes a moment
-
-async function openDoc(doc, at = {}) {
-  if (reader) await reader.close();
-  await leaving;
-  indexer.stop();
-  shrinker.stop(doc);
-  document.body.classList.add("reading");
-  shelfHost.inert = true;
-  if (!history.state?.reader) history.pushState({ reader: true }, "");
-  const r = (reader = new Reader(readerHost, {
-    onclose: () => {
-      if (reader !== r) return;
-      reader = null;
-      document.body.classList.remove("reading");
-      shelfHost.inert = false;
-      if (history.state?.reader) {
-        leaving = new Promise(ok => { addEventListener("popstate", ok, { once: true }); setTimeout(ok, 600); });
-        history.back();
-      }
-      shelf.show();
-      setTimeout(() => shrinker.run().then(() => indexer.run()), 3000);
-    },
-    onsearch: async (q, reopen) => {
-      await reader?.close();
-      if (reopen) return openDoc(reopen);
-      if (q === "settings") shelf.show("settings"); else shelf.show("search", q);
-    },
-  }));
-  if (at.key && at.page === undefined) { const { pageList } = await import("./model.js"); at.page = Math.max(0, pageList(await lib.model(doc), doc.pages || 1).findIndex(p => p.key === at.key)); }
-  else if (at.page !== undefined) { const { pageList } = await import("./model.js"); const i = pageList(await lib.model(doc), doc.pages || at.page + 1).findIndex(p => p.src === at.page); if (i >= 0) at.page = i; } // the page may have moved
-  await r.open(doc, at);
-}
-addEventListener("popstate", () => { // the browser's Back, or a swipe: out of the PDF, or to the folder before
-  if (history.state?.reader) return;
-  if (reader) reader.close(); else shelf?.back(history.state?.view || "all");
+const shelfHost = document.getElementById("shelf");
+let shelf = null;
+const tabs = new Tabs({
+  host: document.getElementById("reader"), shelfHost,
+  onopen: doc => { indexer.stop(); shrinker.stop(doc); },
+  onshelf: () => { shelf.show(); setTimeout(() => shrinker.run().then(() => indexer.run()), 3000); },
+});
+addEventListener("popstate", () => { // the browser's Back, or a swipe: out of the PDF, or to the folder before. And Forward: into the PDF again
+  if (history.state?.reader) tabs.forward();
+  else if (tabs.front) tabs.leave(true);
+  else shelf?.back(history.state?.view || "all");
 });
 addEventListener("pageshow", e => { if (e.persisted) location.reload(); }); // Back to a page the browser had frozen, from before the sign-in for example: what it shows is outdated
 // What was dropped, with folders unfolded: every file knows the path it had
@@ -72,6 +45,8 @@ async function welcomeBack(quiet) {
   if (!auth.inSite && auth.cfg.secret && !(await db.get("kv", "told"))) { await db.put("kv", "told", true); shareSite(); } // once; Settings has it too
 }
 async function boot() {
+  const splash = document.getElementById("splash"); // when another window holds the storage, waiting forever helps nobody
+  const slow = setTimeout(() => splash?.replaceChildren(h("p", "InkShelf is waiting for another window of the app. Close its other windows and tabs, then try again."), h("button.primary", { type: "button", onclick: () => location.reload() }, "Try again")), 9000);
   await settings.load().catch(e => { throw new Error(`This browser does not allow the app to store anything (${e.message}). Private windows usually cause this.`); });
   applyTheme();
   matchMedia("(prefers-color-scheme: dark)").addEventListener("change", applyTheme);
@@ -85,28 +60,31 @@ async function boot() {
   } catch {}
   const back = await auth.finish(); // did Google just send us back here?
   if (!back.ok && !back.stray && isWebKit && (await auth.trip())) return; // Safari: the hour is over, renew it before showing anything
-  shelf = new Shelf(shelfHost, openDoc);
+  shelf = tabs.shelf = new Shelf(shelfHost, tabs);
   shelf.show(!back.ok && history.state?.view?.startsWith("f:") ? history.state.view : "all", undefined, true); // after reloading the page: the same folder
-  document.getElementById("splash")?.remove();
+  clearTimeout(slow);
+  splash?.remove();
   if (back.stray) { shelf.main.replaceChildren(await strayView(back.stray)); return; }
   if (back.error) toast(back.error, { kind: "bad", ms: 12000 });
   const hello = () => welcomeBack(back.quiet).catch(e => { console.warn("after signing in", e); if (e.reason === "accessNotConfigured" || e.reason === "SERVICE_DISABLED") driveOff(e, () => { hello().then(() => sync.kick()); }); });
   if (back.ok) await hello();
   sync.start();
   // Without a lasting key: renew the hour, unnoticed or with a short trip to Google when nothing is open
-  const again = async () => { if (!document.hidden && auth.expired && !(await auth.quietly()) && !reader && !document.querySelector("dialog, .menu")) await auth.trip(); };
+  const again = async () => { if (!document.hidden && auth.expired && !(await auth.quietly()) && !tabs.front && !document.querySelector("dialog, .menu")) await auth.trip(); };
   if (!isWebKit) again();
   document.addEventListener("visibilitychange", again);
 
   if (wanted) {
     if (auth.connected) { sessionStorage.removeItem("inkshelf.open"); shelf.fromDrive(wanted); } else toast("Sign in with Google, then the PDF opens here.");
   }
+  // The tabs of the last time, with the PDF that was in front
+  tabs.load().then(id => { if (id && !wanted && !tabs.front && (!back.ok || back.quiet)) return tabs.again(id); }).catch(e => console.warn("tabs", e));
   // PDFs opened with the installed app from Finder or Windows Explorer
-  self.launchQueue?.setConsumer(async p => { const files = await Promise.all((p.files || []).map(f => f.getFile())); if (files.length) shelf.importFiles(files); });
+  self.launchQueue?.setConsumer(async p => { const files = await Promise.all((p.files || []).map(f => f.getFile())); if (files.length) shelf.importFiles(files, true); });
 
   // Drop PDFs anywhere on the library
   let over = 0;
-  addEventListener("dragenter", e => { if (!reader && [...(e.dataTransfer?.types || [])].includes("Files")) { over++; document.body.classList.add("drop"); } });
+  addEventListener("dragenter", e => { if (!tabs.front && [...(e.dataTransfer?.types || [])].includes("Files")) { over++; document.body.classList.add("drop"); } });
   addEventListener("dragleave", () => { if (--over <= 0) { over = 0; document.body.classList.remove("drop"); } });
   addEventListener("dragover", e => { if (!shelf.dragging) e.preventDefault(); }); // PDFs of the library can only be put into folders
   addEventListener("drop", async e => {
@@ -115,10 +93,10 @@ async function boot() {
     document.body.classList.remove("drop");
     const list = [...(e.dataTransfer?.files || [])], entries = [...(e.dataTransfer?.items || [])].map(i => i.webkitGetAsEntry?.()).filter(Boolean);
     if (shelf.dragging || !list.length) return;
-    if (reader) return reader.dropped(list, e.clientX, e.clientY);
-    shelf.importFiles(entries.some(x => x.isDirectory) ? await unfold(entries) : list);
+    if (tabs.front && !list.some(f => /\.pdf$/i.test(f.name))) return tabs.reader?.dropped(list, e.clientX, e.clientY); // PDFs open in tabs of their own
+    shelf.importFiles(entries.some(x => x.isDirectory) ? await unfold(entries) : list, !!tabs.front);
   });
-  document.addEventListener("visibilitychange", () => { if (document.hidden && reader?.model) lib.flush(reader.doc); }); // the phone may stop the app at any moment
+  document.addEventListener("visibilitychange", () => { if (document.hidden && tabs.reader?.model) lib.flush(tabs.reader.doc); }); // the phone may stop the app at any moment
 
   setTimeout(() => files.tidy(new Set([...lib.docs.values()].map(d => d.base?.key))).catch(() => {}), 20000);
   shrinker.on("done", ({ doc, before, after, kept, asked }) => { if (after) toast(`${cleanName(doc.name)} is smaller now: ${fmtBytes(before)} before, ${fmtBytes(after)} now.`, { ms: 7000 }); else if (asked) toast(`${cleanName(doc.name)} keeps its size: ${kept}.`, { ms: 8000 }); });
@@ -149,4 +127,4 @@ addEventListener("unhandledrejection", e => { if (e.reason?.name === "AuthNeeded
 boot().catch(e => { console.error(e); document.getElementById("splash")?.replaceChildren(h("p", e.message), h("button.primary", { type: "button", onclick: () => location.reload() }, "Try again")); });
 
 // For looking into problems from the console
-self.inkshelf = { db, settings, auth, lib, sync, indexer, shrinker, get reader() { return reader; }, get shelf() { return shelf; } };
+self.inkshelf = { db, settings, auth, lib, sync, indexer, shrinker, tabs, get reader() { return tabs.reader; }, get shelf() { return shelf; } };

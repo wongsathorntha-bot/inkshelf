@@ -59,6 +59,7 @@ class Library extends Emitter {
   byDrive(driveId) { for (const d of this.docs.values()) if (d.driveId === driveId) return d; return null; }
   async save(doc, props) {
     Object.assign(doc, props);
+    if (doc.gone) return doc; // deleted while something was still being finished for it
     this.docs.set(doc.id, doc);
     await db.put("docs", doc.id, doc);
     this.emit("change", doc.id);
@@ -66,6 +67,7 @@ class Library extends Emitter {
     return doc;
   }
   async saveMany(docs) { // a whole library at once
+    docs = docs.filter(d => !d.gone);
     for (const d of docs) this.docs.set(d.id, d);
     await db.putMany("docs", docs.map(d => [d.id, d]));
     this.emit("change");
@@ -102,6 +104,7 @@ class Library extends Emitter {
   path(id) { const way = []; for (let f = this.folders.get(this.place(id)); f && !way.includes(f); f = this.folders.get(this.place(f.parent))) way.unshift(f); return way; }
 
   async forget(doc) {
+    doc.gone = true;
     this.docs.delete(doc.id);
     this.#models.delete(doc.id);
     await Promise.all([files.remove(doc.base?.key), db.del("ink", under(doc.id)), ...["docs", "text", "thumbs"].map(s => db.del(s, doc.id))]);

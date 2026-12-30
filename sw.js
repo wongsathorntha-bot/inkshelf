@@ -1,9 +1,9 @@
 // Keeps a copy of the app on the device, so it opens without internet.
 // Raise CORE after changing files in js/, css/, icons/ or index.html. Raise the others only when vendor/ changes.
-const CORE = "inkshelf-core-6", PDF = "inkshelf-pdf-6.5.438a", OCR = "inkshelf-ocr-7.0.0";
+const CORE = "inkshelf-core-7", PDF = "inkshelf-pdf-6.5.438a", OCR = "inkshelf-ocr-7.0.0";
 const FILES = {
   [CORE]: ["./", "config.js", "manifest.webmanifest", "css/app.css", "icons/icon.svg", "icons/icon-192.png", "icons/apple-touch-icon.png",
-    ...["main", "util", "db", "files", "auth", "connection", "frame", "drive", "lib", "sync", "model", "objects", "text", "pdfdoc", "view", "pen", "reader", "shelf", "setup", "search", "ocr", "notebook", "camera", "shrink", "ui"].map(f => `js/${f}.js`),
+    ...["main", "util", "db", "files", "auth", "connection", "frame", "drive", "lib", "sync", "model", "objects", "text", "pdfdoc", "view", "pen", "reader", "tabs", "shelf", "setup", "search", "ocr", "notebook", "camera", "shrink", "ui"].map(f => `js/${f}.js`),
     ...["ui-latin-400", "ui-latin-500", "ui-latin-600", "ui-thai-400", "ui-thai-500", "ui-thai-600", "ui-extra-400", "note-latin-400", "note-thai-400", "note-extra-400"].map(f => `vendor/fonts/${f}.woff2`), "vendor/freehand.js", "vendor/qr.js"],
   [PDF]: ["pdf.min.mjs", "pdf.worker.min.mjs", "pdf.renderer.min.mjs", "cmaps.pack", "fonts.pack"].map(f => `vendor/pdfjs/${f}`),
   [OCR]: ["tesseract.esm.min.js", "worker.min.js", "tesseract-core-simd-lstm.wasm.js", "eng.traineddata.gz", "tha.traineddata.gz"].map(f => `vendor/ocr/${f}`),

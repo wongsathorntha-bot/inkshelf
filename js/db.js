@@ -20,8 +20,10 @@ function open() {
   }));
 }
 // One transaction. iOS drops the database connection when the app sleeps: then open it again and repeat once.
+// done: nothing follows after these requests, so they are finished right away. Otherwise a page that Safari freezes in this very
+// moment (on the way to the sign-in) would keep the store locked, and the next page could not start.
 const LOST = new Set(["InvalidStateError", "UnknownError", "AbortError", "TransactionInactiveError"]);
-async function run(name, mode, work) {
+async function run(name, mode, work, done) {
   for (let again = false; ; again = true) {
     try {
       const t = (await open()).transaction(name, mode);
@@ -31,6 +33,7 @@ async function run(name, mode, work) {
         t.oncomplete = () => ok(out);
         t.onabort = () => no(bad || t.error || new DOMException("storage write was aborted", "AbortError"));
         work(t.objectStore(name), box);
+        if (done) t.commit?.();
       });
     } catch (e) {
       if (again || !LOST.has(e?.name)) throw e;
@@ -43,12 +46,12 @@ const ask = (rq, box) => { rq.onsuccess = () => box.set(rq.result); };
 export const under = id => IDBKeyRange.bound([id], [id, []]); // every record whose key is [id, something]
 export const db = {
   work: run,
-  get: (n, k) => run(n, "readonly", (st, box) => ask(st.get(k), box)),
-  keys: n => run(n, "readonly", (st, box) => ask(st.getAllKeys(), box)),
-  all: (n, range) => run(n, "readonly", (st, box) => ask(st.getAll(range), box)),
-  put: (n, k, v) => run(n, "readwrite", st => { st.put(v, k); }),
-  putMany: (n, list) => run(n, "readwrite", st => { for (const [k, v] of list) st.put(v, k); }),
-  del: (n, k) => run(n, "readwrite", st => { st.delete(k); }),
+  get: (n, k) => run(n, "readonly", (st, box) => ask(st.get(k), box), true),
+  keys: n => run(n, "readonly", (st, box) => ask(st.getAllKeys(), box), true),
+  all: (n, range) => run(n, "readonly", (st, box) => ask(st.getAll(range), box), true),
+  put: (n, k, v) => run(n, "readwrite", st => { st.put(v, k); }, true),
+  putMany: (n, list) => run(n, "readwrite", st => { for (const [k, v] of list) st.put(v, k); }, true),
+  del: (n, k) => run(n, "readwrite", st => { st.delete(k); }, true),
   // Read-change-write in one transaction, so two open windows cannot overwrite each other.
   update: (n, k, fn) => run(n, "readwrite", (st, box) => {
     const rq = st.get(k);

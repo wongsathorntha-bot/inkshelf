@@ -25,7 +25,9 @@ const online = () => navigator.onLine !== false;
 class Sync extends Emitter {
   status = { state: "off", text: "", pending: 0, last: 0 };
   sides = {};        // helper files: name -> { id, md5, seen, size }
-  active = null;     // the open PDF: { doc, pdf } - set by the reader
+  active = null;     // the PDF in front: { doc, pdf } - set by the reader
+  open = new Map();  // the PDFs that are open in memory: doc id -> PdfDoc
+  waits = () => false; // is this doc id open in a tab beside the PDF in front? - set by the tabs
   progress = new Map(); // doc id -> { kind: "up" | "down", part }
   #timer = 0;
   #running = false;
@@ -460,9 +462,9 @@ class Sync extends Emitter {
   #canPublish(doc) {
     if (doc.readOnly || !doc.has || doc.stale) return false;
     if (this.#uploadNow.has(doc.id)) return true;
-    if (this.active?.doc !== doc) return true;
-    // Still open: only after a quiet minute, and only when it is small enough not to matter
-    return Date.now() - (doc.touched || 0) > 75000 && doc.size < 25e6;
+    // Still open: only after a quiet minute. The one in front also only when it is small enough not to matter
+    const front = this.active?.doc === doc;
+    return !(front || this.waits(doc.id)) || (Date.now() - (doc.touched || 0) > 75000 && (!front || doc.size < 25e6));
   }
   publishSoon(doc) { this.#uploadNow.add(doc.id); this.kick(); }
   // Rewrites the PDF on Drive as: original + current annotations.
@@ -504,11 +506,12 @@ class Sync extends Emitter {
     if (text === undefined && settings.ocrInPdf) { text = await lib.text(doc); ocr = text?.id === doc.base?.id ? text?.o : null; }
     if (!doc.has) await this.download(doc);
     const base = files.open(doc.base);
-    let pdf = this.active?.doc === doc ? this.active.pdf : null;
-    if (!pdf) { pdf = await openPdf(base); if (keep) keep(pdf); await pdf.adopt?.(model); }
+    let pdf = this.open.get(doc.id);
+    const own = !pdf;
+    if (own) { pdf = await openPdf(base); if (keep) keep(pdf); await pdf.adopt?.(model); }
     const pages = ocr && Object.fromEntries(Object.entries(ocr).map(([i, o]) => [i, { ...o, t: text.p[i] }]));
     const tail = await pdf.tail({ base, id: doc.base.id, model, list: pageList(model, pdf.count), ocr: pages, name: doc.name, asset: a => this.picture(doc, a) });
-    if (!keep && this.active?.doc !== doc) pdf.close();
+    if (own && !keep) pdf.close();
     return tail.length ? join(base, fromBytes(tail)) : base;
   }
   async #firstUpload(doc) {

@@ -1,4 +1,4 @@
-// The reading and writing screen.
+// The reading and writing screen of one PDF. It lives in a tab (see tabs.js): it can rest while another PDF is in front.
 import { h, fill, clamp, debounce, fmtBytes, cleanName, isTouch, isIOS, sleep, PREVIEW } from "./util.js";
 import { btn, icon, toast, menu, dialog, ask, askText, chooseFiles } from "./ui.js";
 import { takePhoto } from "./camera.js";
@@ -21,18 +21,23 @@ import { uid } from "./util.js";
 const TOOLS = [["read", "read", "Read and select text (V)"], ["pen", "pen", "Pen (P)"], ["hl", "marker", "Highlighter (H)"], ["erase", "eraser", "Eraser (E)"], ["lasso", "lasso", "Select drawings (L)"], ["shape", "shape", "Shapes (S)"], ["text", "text", "Text box (T)"]];
 
 export class Reader {
-  constructor(host, { onclose, onsearch }) {
-    this.host = host;
-    this.onclose = onclose;
-    this.onsearch = onsearch;
+  ready = false;   // the PDF is open and shown
+  resting = false; // another PDF or the library is in front
+  closed = false;
+  busy = false;    // recognizing text: its PDF is needed until that is done
+  #notes = new Set(); // messages that make no sense without this PDF on the screen
+  constructor(host, tabs, doc) {
+    Object.assign(this, { tabs, doc });
     this.stop = new AbortController();
+    lib.held.add(doc.id);
+    this.host = host.appendChild(h(".rhost.on"));
+    this.#frame();
   }
+  close() { return this.tabs.close(this.doc.id); }
 
   // ---------- open ----------
-  async open(doc, { page, query, tool } = {}) {
-    this.doc = doc;
-    lib.held.add(doc.id);
-    this.#frame();
+  async open({ page, query, tool, spot } = {}) {
+    const { doc } = this;
     try {
       const online = auth.connected && navigator.onLine !== false;
       if (!doc.has || (doc.stale && online)) {
@@ -49,14 +54,18 @@ export class Reader {
       this.pdf = await openPdf(files.open(doc.base), { onlost: () => { lost(); this.#say("The copy of this PDF on this device was removed by the system.", { action: "Download again", ms: 60000, run: () => this.#reload() }); }, askPassword: wrong => askText("This PDF is locked", { type: "password", label: wrong ? "That password was not right. Try again." : "Password", yes: "Open" }) }).catch(e => { if (e.name === "MissingFile" && doc.driveId) lost(); throw e; });
       if (this.closed) return this.pdf.close();
       this.model = model;
+      this.key = doc.base.key; // which file this is: a newer version has another one
       sync.active = { doc, pdf: this.pdf };
+      sync.open.set(doc.id, this.pdf);
       if (!doc.pubFp && !model.empty) await this.pdf.adopt(model).catch(() => {});
       this.view = new Viewer(this.stage, { pdf: this.pdf, model, flow: settings.flow, picture: id => sync.picture(doc, id), text: () => lib.text(doc) });
       this.pen = new Pen(this.view, model);
       await this.pen.load();
       this.#wire();
-      await this.view.init({ page: page ?? doc.last ?? 0 });
+      await this.view.init({ page: page ?? doc.last ?? 0, spot: page === undefined ? spot : null });
+      if (this.closed) return;
       this.wait.remove();
+      this.ready = true;
       this.#bars();
       if (tool) this.pen.setTool(tool);
       await lib.save(doc, { opened: Date.now(), pages: this.pdf.count, note: undefined });
@@ -65,8 +74,13 @@ export class Reader {
     } catch (e) {
       if (this.closed) return;
       console.warn(e);
-      fill(this.wait, h("p", e.message || "This PDF could not be opened."), h(".actions", h("button.primary", { type: "button", onclick: () => this.onsearch(null, doc) }, e.needsPassword ? "Enter the password" : "Try again"), h("button.plain", { type: "button", onclick: () => this.close() }, "Back to the library")));
+      fill(this.wait, h("p", e.message || "This PDF could not be opened."), h(".actions", h("button.primary", { type: "button", onclick: () => this.#reload() }, e.needsPassword ? "Enter the password" : "Try again"), h("button.plain", { type: "button", onclick: () => this.close() }, "Close")));
     }
+  }
+  go({ page, query, tool } = {}) { // it is in front already, or again
+    if (tool) this.pen.setTool(tool);
+    if (page !== undefined) this.view.goTo(page);
+    if (query) this.find(query, page);
   }
   // A smaller copy was chosen for Drive: make it before the first look, or later when somebody is in a hurry
   async #smallerFirst() {
@@ -81,7 +95,8 @@ export class Reader {
   }
   // After the first page is on screen: read the text, make a cover, offer OCR for scans
   async #prepare() {
-    const { doc, pdf } = this, signal = this.stop.signal;
+    this.quiet?.abort();
+    const { doc, pdf } = this, { signal } = (this.quiet = new AbortController());
     await sleep(900);
     if (signal.aborted) return;
     const t = await readText(doc, pdf, signal).catch(e => console.warn("text", e));
@@ -97,36 +112,84 @@ export class Reader {
     }
   }
 
-  async close() {
+  // ---------- resting, waking up, ending ----------
+  get spot() { return this.view.spot; }
+  // Another PDF comes to the front, or the library (done: then the PDF in Drive is brought up to date right away)
+  rest(done) {
+    if (this.closed || this.resting) return;
+    const { doc, view, pen } = this;
+    this.resting = true;
+    this.quiet?.abort();
+    pen.endText();
+    pen.select(null);
+    pen.clearText();
+    this.#hidePop();
+    for (const t of this.#notes) t.close();
+    this.#notes.clear();
+    this.#listen(false);
+    this.savePos.cancel();
+    const last = view.current;
+    view.sleep();
+    this.host.classList.remove("on");
+    if (sync.active?.pdf === this.pdf) sync.active = null;
+    lib.save(doc, { last });
+    this.tidy = (async () => {
+      await lib.flush(doc);
+      if (!done) await sleep(1500); // first the PDF that is wanted now
+      if (!this.resting && !this.closed) return;
+      if (doc.edited || !(await db.get("thumbs", doc.id))) await this.#cover();
+      if (done) await this.#send();
+    })().catch(e => console.warn("resting", e));
+  }
+  async wake(at = {}) {
+    if (this.closed || !this.resting) return;
+    const { doc, view, pen } = this, tool = at.tool || pen.opts.tool, my = (this.woken = {});
+    this.resting = false;
+    this.host.classList.add("on");
+    this.root.classList.remove("bare");
+    this.root.classList.toggle("night", settings.night);
+    sync.active = { doc, pdf: this.pdf };
+    view.wake(settings.flow);
+    this.#listen(true);
+    lib.save(doc, { opened: Date.now() });
+    await pen.load(); // colours may have been changed in another PDF
+    if (this.closed || this.resting || my !== this.woken) return;
+    this.go({ ...at, tool });
+    this.#pageNo();
+    this.#status();
+    this.#prepare();
+  }
+  // Writes the annotations into the PDF in Drive, while it is still open here (so it is not opened twice)
+  async #send() {
+    const { doc } = this;
+    if (doc.driveId && doc.edited && settings.publish === "close" && auth.connected && navigator.onLine !== false && !doc.readOnly) await sync.publish(doc).catch(e => console.warn("will upload later:", e.message));
+  }
+  // The end. keep: the tab stays, only its memory is given back, and it is opened again when it is tapped
+  end({ keep = false } = {}) {
     if (this.closed) return;
+    if (this.resting) { if (!keep) this.tidy = this.tidy.then(() => this.#send()); } else if (this.ready) this.rest(!keep);
     this.closed = true;
-    this.pen?.endText();
     this.stop.abort();
-    const { doc, view, pdf, pen } = this;
-    document.removeEventListener("keydown", this.keys, true);
-    document.removeEventListener("keyup", this.keyup, true);
+    this.quiet?.abort();
+    this.watch?.disconnect();
     for (const off of this.offs || []) off();
-    if (view) {
-      pen.clearText();
-      const last = view.current;
-      if (this.model) await lib.flush(doc);
-      if (doc.edited || !(await db.get("thumbs", doc.id))) await this.#cover().catch(() => {});
-      view.close();
-      await lib.save(doc, { last });
-    }
-    lib.held.delete(doc.id);
-    fill(this.host);
-    this.onclose();
-    // Write the annotations into the PDF on Drive while it is still open here (so it is not opened twice), without making anyone wait
-    this.finished = (async () => {
-      if (pdf) {
-        if (doc.driveId && doc.edited && settings.publish === "close" && auth.connected && navigator.onLine !== false && !doc.readOnly) await sync.publish(doc).catch(e => console.warn("will upload later:", e.message));
-        if (sync.active?.pdf === pdf) sync.active = null;
-        pdf.close();
-      }
-      if (sync.active?.doc !== doc) lib.release(doc);
-      sync.kick();
-    })();
+    this.#listen(false);
+    this.view?.close();
+    lib.held.delete(this.doc.id);
+    this.host.remove();
+    this.tabs.ended(this);
+    if (!this.pdf) return;
+    if (sync.active?.pdf === this.pdf) sync.active = null;
+    this.#away();
+  }
+  async #away() { // nobody waits for this
+    const { doc, pdf } = this;
+    await this.tidy;
+    await sync.still(doc);
+    if (sync.open.get(doc.id) === pdf) sync.open.delete(doc.id);
+    pdf.close();
+    lib.release(doc);
+    sync.kick();
   }
   #cover() { // the first page with its ink
     const p = this.view.pages[0];
@@ -144,10 +207,11 @@ export class Reader {
   // ---------- the frame around the page ----------
   #frame() {
     const { doc } = this;
-    this.title = h("button.rtitle", { type: "button", title: "Rename", onclick: () => this.#rename() }, cleanName(doc.name));
+    this.title = h("button.rtitle", { type: "button", title: "Rename", onclick: () => this.tabs.rename(doc) }, cleanName(doc.name)); // on a phone, as long as there are no other tabs
+    this.slot = h(".tabslot");
     this.chip = h("button.chip", { type: "button", onclick: e => this.#syncMenu(e.currentTarget) });
     this.pageNo = h("button.pageno", { type: "button", title: "Go to page", onclick: () => this.#goto() });
-    this.head = h("header.rbar", btn("back", "Library", () => this.close()), this.title, this.chip, h(".grow"), this.pageNo, btn("search", "Find in this PDF (Ctrl+F)", () => this.find()), (this.panelBtn = btn("panel", "Pages, contents, notes", () => this.panel())), btn("more", "More", e => this.#more(e.currentTarget)));
+    this.head = h("header.rbar", h(".rtop", btn("back", "Library", () => this.tabs.leave()), this.title, h(".grow"), this.chip, this.pageNo, btn("search", "Find in this PDF (Ctrl+F)", () => this.find()), (this.panelBtn = btn("panel", "Pages, contents, notes", () => this.panel())), btn("more", "More", e => this.#more(e.currentTarget))), this.slot);
     this.toolRow = h(".tools", { role: "toolbar", "aria-label": "Tools" });
     this.optRow = h(".opts");
     this.dock = h(".dock.quiet", this.toolRow, this.optRow);
@@ -169,18 +233,18 @@ export class Reader {
       pen.on("add", () => this.#addLast()), view.on("pulled", () => this.#addLast()), ...["pull", "scroll", "layout", "zoom"].map(k => view.on(k, () => this.#placeAdder())),
       view.on("page", () => { this.#pageNo(); this.savePos(); }), view.on("pages", () => { this.#pageNo(); this.#panelSoon(); }), view.on("scroll", () => this.#placePop()), view.on("zoom", () => this.#placePop()), view.on("ink", () => { this.#undoState(); this.#panelSoon(); if (pen.boxed && pen.boxed.fit !== this.popFit) this.#popup(); }),
       model.on("change", ({ local }) => { if (local) doc.touched = Date.now(); this.#undoState(); }),
-      sync.on("status", () => this.#status()), sync.on("progress", id => id === doc.id && this.#status()), lib.on("change", id => id === doc.id && this.#status()),
+      sync.on("status", () => this.#status()), sync.on("progress", id => id === doc.id && this.#status()), lib.on("change", id => { if (id !== doc.id) return; this.#status(); const name = cleanName(doc.name); if (this.title.textContent !== name) this.title.textContent = name; }),
       lib.on("picture", id => view.pictureArrived(id)), lib.on("text", id => { if (id === doc.id) { this.text = null; view.textChanged(); for (const p of view.pages) if (p.el) view.geo(p).then(g => { p.g = g; }, () => {}); } }),
       sync.on("replaced", d => { if (d === doc) this.#say("This PDF was changed in Google Drive by another program.", { action: "Load it", ms: 60000, run: () => this.#reload() }); }),
     ];
     this.keys = e => this.#key(e);
     this.keyup = e => { if (e.key === " ") { pen.space = false; view.host.classList.remove("hand"); } };
-    document.addEventListener("keydown", this.keys, true);
-    document.addEventListener("keyup", this.keyup, true);
+    this.#listen(true);
     this.host.addEventListener("paste", e => this.#pasteEvent(e));
     this.adder = h("button.adder", { type: "button", hidden: true, onclick: () => this.#addLast() }, h("span.halo", { html: '<svg viewBox="0 0 36 36" aria-hidden="true"><circle cx="18" cy="18" r="15.5"/><circle class="part" cx="18" cy="18" r="15.500" pathLength="100"/><path d="M18 11.500v13M11.500 18h13"/></svg>' }), h("span.txt", "Add a page"));
     view.host.append(this.adder);
   }
+  #listen(on) { for (const [t, f] of [["keydown", this.keys], ["keyup", this.keyup]]) if (f) document[on ? "addEventListener" : "removeEventListener"](t, f, true); }
   // The button after the last page. Pulling past the end fills its ring, and letting go then adds a page.
   #placeAdder() {
     const v = this.view, p = v.pages.at(-1), el = this.adder;
@@ -214,9 +278,9 @@ export class Reader {
     this.addedNote?.close();
     this.addedNote = this.#say(`Page ${n + 1} added`, { action: "Undo", run: () => this.model.remove(`pg:${key}`) });
   }
-  #say(text, opt) { const t = toast(text, opt); this.stop.signal.addEventListener("abort", () => t.close()); return t; } // a message that makes no sense once the PDF is closed
+  #say(text, opt) { const t = toast(text, opt); this.#notes.add(t); return t; }
   savePos = debounce(() => { if (!this.closed && this.view) lib.save(this.doc, { last: this.view.current }); }, 1500);
-  #reload() { this.onsearch(null, this.doc); }
+  #reload() { this.tabs.reload(this.doc.id); }
 
   #status() {
     if (!this.chip) return;
@@ -239,7 +303,7 @@ export class Reader {
     const d = this.doc;
     if (d.local) return menu(a, [{ icon: "cloudup", label: "Upload to Google Drive", hint: "Then it syncs with your other devices", off: !auth.connected, run: () => sync.toDrive(d) }, { icon: "save", label: "Save a copy to this device", run: () => this.export() }], { title: "On this device only" });
     menu(a, [
-      sync.status.state === "auth" && { icon: "cloud", label: "Sign in to Google Drive", run: () => this.onsearch?.("settings") },
+      sync.status.state === "auth" && { icon: "cloud", label: "Sign in to Google Drive", run: () => this.tabs.library("settings") },
       { icon: "sync", label: "Sync now", hint: d.err || `Annotations sync by themselves within seconds`, run: () => sync.kick() },
       { icon: "cloudup", label: "Update the PDF in Drive now", hint: d.edited ? "Your latest annotations are not inside the PDF yet" : "The PDF in Drive has all your annotations", off: d.readOnly, run: () => this.#publish() },
       { icon: "pin", label: "Keep on this device", hint: d.pin ? "Always available offline" : "May be removed when you free up space", on: !!d.pin, run: () => lib.save(d, { pin: !d.pin }) },
@@ -303,7 +367,7 @@ export class Reader {
   }
   dropped(files, x, y) {
     const pics = files.filter(f => f.type.startsWith("image/"));
-    if (!pics.length || !this.view) return;
+    if (!pics.length || !this.ready) return;
     const at = this.view.at(x, y), b = at.inside && this.view.boxAt(at.page, at.x, at.y);
     b ? this.#fill(pics, at.page, b.i) : this.#put(pics);
   }
@@ -334,7 +398,7 @@ export class Reader {
     const sw = (list, run) => list.map(c => h("button.dot", { type: "button", "aria-label": `Colour ${c}`, style: { "--c": c }, onclick: () => run(c) }));
     if (pen.textSel) {
       const t = pen.textSel;
-      fill(pop, ...sw(MARKERS, c => pen.markText("hl", c)), h("i.sep"), act("underline", "Underline", () => pen.markText("ul", pen.opts.hl.line)), act("strike", "Strike through", () => pen.markText("st", pen.opts.hl.line)), act("copy", "Copy", () => { this.#copy(t.geo.slice(t.a, t.b)); pen.clearText(); }), act("search", "Search all PDFs for this", () => { const q = t.geo.slice(t.a, t.b); pen.clearText(); this.onsearch(q); }));
+      fill(pop, ...sw(MARKERS, c => pen.markText("hl", c)), h("i.sep"), act("underline", "Underline", () => pen.markText("ul", pen.opts.hl.line)), act("strike", "Strike through", () => pen.markText("st", pen.opts.hl.line)), act("copy", "Copy", () => { this.#copy(t.geo.slice(t.a, t.b)); pen.clearText(); }), act("search", "Search all PDFs for this", () => { const q = t.geo.slice(t.a, t.b); pen.clearText(); this.tabs.library("search", q); }));
       this.popAt = () => { const b = t.quads.map(q => this.view.boxOnSheet(t.page, [Math.min(q[0], q[6], q[2], q[4]), Math.min(q[1], q[3], q[5], q[7]), Math.max(q[0], q[2], q[4], q[6]), Math.max(q[1], q[3], q[5], q[7])])); return b.reduce((a, c) => [Math.min(a[0], c[0]), Math.min(a[1], c[1]), Math.max(a[2], c[2]), Math.max(a[3], c[3])]); };
       this.#grabs(t);
     } else if (pen.boxed) {
@@ -476,10 +540,6 @@ export class Reader {
       { icon: "fit", label: settings.flow === "x" ? "Fit the whole page" : "Fit page width", run: () => this.view.fit() },
     ]);
   }
-  async #rename() {
-    const v = await askText("Rename PDF", { value: cleanName(this.doc.name), yes: "Rename" });
-    if (v?.trim()) { await sync.rename(this.doc, v.trim()); this.title.textContent = cleanName(this.doc.name); }
-  }
 
   // ---------- side panel ----------
   #panelSoon = debounce(() => { if (!this.side.hidden && this.tab !== "pages") this.panel(this.tab); else if (!this.side.hidden) this.#thumbs(); }, 500);
@@ -615,15 +675,17 @@ export class Reader {
     const box = h(".job", h("div", text, h(".bar", bar)), h("button.plain.small", { type: "button", onclick: () => stop.abort() }, "Stop"));
     this.stop.signal.addEventListener("abort", () => stop.abort());
     this.stage.parentNode.append(box);
+    this.busy = true;
+    const say = (t, opt) => toast(this.resting ? `${cleanName(this.doc.name)}: ${t}` : t, opt);
     try {
       const turn = src => this.view.pages.find(p => p.src === src)?.turn || 0;
       const n = await recognize(this.doc, this.pdf, list, { turn, signal: stop.signal, onProgress: (d, all) => { bar.style.width = `${(d / all) * 100}%`; text.textContent = d < all ? `Reading page ${d + 1} of ${all}` : "Finishing"; } });
       this.scans = (this.scans || []).filter(i => !list.includes(i));
       if (settings.ocrInPdf) await lib.save(this.doc, { edited: true });
       const t = await lib.text(this.doc), found = list.slice(0, n).filter(i => t?.p?.[i]?.trim()).length, more = found < n ? ` No text was found on ${n - found === 1 ? "1 page" : `${n - found} pages`}.` : "";
-      toast(!found && n ? (n === 1 ? "No text was found on this page." : `No text was found on these ${n} pages.`) : (stop.signal.aborted ? "Stopped. " : "") + (n === 1 && list.length === 1 ? "The text on this page is searchable now." : `${found} ${found === 1 ? "page is" : "pages are"} searchable now.${more}`));
+      say(!found && n ? (n === 1 ? "No text was found on this page." : `No text was found on these ${n} pages.`) : (stop.signal.aborted ? "Stopped. " : "") + (n === 1 && list.length === 1 ? "The text on this page is searchable now." : `${found} ${found === 1 ? "page is" : "pages are"} searchable now.${more}`));
       sync.kick();
-    } catch (e) { console.warn(e); toast(`Text recognition stopped: ${e.message || e}`, { kind: "bad", ms: 8000 }); } finally { box.remove(); }
+    } catch (e) { console.warn(e); if (!this.closed) say(`Text recognition stopped: ${e.message || e}`, { kind: "bad", ms: 8000 }); } finally { box.remove(); this.busy = false; }
   }
 
   // ---------- out of the app ----------

@@ -22,6 +22,7 @@ export class Viewer extends Emitter {
   flow = "y";
   over = 0;         // pixels pulled past the last page (or, negative, the first)
   slack = 0;        // the same on the screen, where it follows less and less
+  nap = null;       // while another PDF is in front: where this one was
   #carry = 0;
   #hold = null;     // a drag in progress: { x, y, page }
   #frame = 0;       // the animation after letting go
@@ -44,7 +45,7 @@ export class Viewer extends Emitter {
     this.ro.observe(host);
     this.off = model.on("change", ({ ids }) => this.changed(ids));
   }
-  async init({ page = 0 } = {}) {
+  async init({ page = 0, spot } = {}) {
     const n = this.pdf.count, first = await this.pdf.info(0);
     this.infos = Array(n).fill(first);
     const load = async i => { this.infos[i] = await this.pdf.info(i); };
@@ -58,6 +59,35 @@ export class Viewer extends Emitter {
     this.relist();
     this.fit();
     this.goTo(clamp(page, 0, this.pages.length - 1));
+    if (spot) this.#spotTo(spot);
+  }
+  // Another PDF comes to the front: the pages leave the screen, and their pictures give the memory back. wake() puts everything where it was.
+  get spot() { return this.nap || { at: this.rest || this.#anchor(), S: this.S, fitted: this.fitted, flow: this.flow }; }
+  sleep() {
+    this.halt();
+    this.settle.cancel();
+    if (this.pinching) this.pinchEnd();
+    this.nap = this.spot;
+    for (const p of this.pages) this.#unmount(p);
+    this.live.width = this.live.height = 0;
+  }
+  wake(flow = this.flow) {
+    const spot = this.nap;
+    this.nap = null;
+    if (!spot || this.closed) return;
+    this.dpr = Math.min(window.devicePixelRatio || 1, 3);
+    this.flow = flow;
+    this.host.classList.toggle("across", flow === "x");
+    this.#measure();
+    this.#spotTo(spot);
+    this.emit("zoom");
+  }
+  #spotTo({ at, S, fitted, flow }) {
+    const same = flow === this.flow;
+    this.S = fitted || !same ? this.#fitScale() : clamp(S, 0.18, 8);
+    this.layout();
+    const i = at ? this.pages.findIndex(p => p.key === at.key) : -1;
+    if (i < 0) this.goTo(clamp(this.current, 0, this.pages.length - 1)); else if (same) { this.#restore(at); this.#visible(); } else this.goTo(i);
   }
   close() {
     this.closed = true;
@@ -126,7 +156,7 @@ export class Viewer extends Emitter {
     this.liveK = k;
   }
   #resized() {
-    if (!this.pages.length || this.closed) return;
+    if (!this.pages.length || this.closed || this.nap) return;
     const keep = this.rest || this.#anchor(), fitted = Math.abs(this.S - this.#fitScale()) < 0.002; // where it was before: the browser may already have moved the pages
     this.halt();
     this.#measure();
@@ -340,7 +370,7 @@ export class Viewer extends Emitter {
     requestAnimationFrame(() => { this.#ticking = false; if (!this.closed && !this.pinching) this.#visible(); this.emit("scroll"); });
   }
   #visible() {
-    if (!this.pages.length || !this.vh) return;
+    if (!this.pages.length || !this.vh || this.nap) return;
     const a = this.along, room = this.room, b = a + room, margin = room * 0.6;
     const from = this.indexAt(a - margin), want = new Set();
     for (let i = from; i < this.pages.length && this.pages[i].slot < b + margin; i++) want.add(this.pages[i]);
