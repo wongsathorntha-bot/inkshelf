@@ -262,7 +262,7 @@ export class Pen extends Emitter {
     const quiet = now - w.at, side = Math.abs(dx) > Math.abs(dy), d = side ? dx : dy, size = Math.abs(d), p = v.pages[v.current];
     w.at = now;
     if (quiet > 160) { w.sum = 0; w.low = Infinity; w.free = true; }
-    const from = side ? sc.scrollLeft : sc.scrollTop, to = side ? clamp(from + d, p.slot, p.slot + p.span - v.vw) : clamp(from + d, 0, Math.max(0, v.tall - v.vh));
+    const from = side ? sc.scrollLeft : sc.scrollTop, to = side ? clamp(from + d, p.slot, p.slot + p.span - v.vw) : clamp(from + d, ...v.rise(p));
     if (Math.abs(to - from) > 0.5 && now - w.turned > 400) { if (side) sc.scrollLeft = to; else sc.scrollTop = to; w.free = false; w.low = size; w.sum = 0; w.inside = now; return; }
     // One flick of a trackpad goes on for a second with ever smaller steps: it turns one page. A stronger step is a new flick.
     const notch = size >= 90 && quiet > 24, fresh = w.free || notch || size > w.low * 1.5 + 10;

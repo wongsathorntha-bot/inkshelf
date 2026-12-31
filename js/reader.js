@@ -30,10 +30,12 @@ import { tagPdfs } from "./tagging.js";
 import { nameByItself, tell } from "./naming.js";
 import { uid } from "./util.js";
 
+const WORK = { pen: "pen", shape: "pen", hl: "marker", mark: "marker", text: "text", img: "image" }; // what was added to a page, and its sign in the tab Annotated
 const UPS = [[1, "One page"], [2, "1 × 2", "Two pages side by side"], [3, "2 × 1", "Two pages, one above the other"], [4, "2 × 2", "Four pages"]]; // seen at once, see GRID in view.js
 const TOOLS = [["read", "hand", "Hand: move the page, select text (V)"], ["pen", "pen", "Pen (P)"], ["hl", "marker", "Highlight text (H)"], ["free", "freehl", "Highlight freely, anywhere on the page (F)"], ["erase", "eraser", "Eraser (E)"], ["lasso", "lasso", "Select drawings (L)"], ["shape", "shape", "Shapes (S)"], ["text", "text", "Text box (T)"]];
 
-const looks = () => ({ flow: settings.flow, up: settings.up, full: settings.wide, lock: settings.stopWide }); // how pages are shown, see Viewer
+const looks = () => ({ flow: settings.flow, up: settings.up, full: settings.wide, lock: settings.stopWide, fits: settings.fits }); // how pages are shown, see Viewer
+const FITS = [["page", "whole", "Whole page", "It fits the width or the height"], ["wide", "fit", "Fit to width", "As wide as the screen, move up and down"], ["high", "fithigh", "Fit to height", "As high as the screen"]]; // scrolling sideways
 
 export class Reader {
   ready = false;   // the PDF is open and shown
@@ -41,6 +43,8 @@ export class Reader {
   closed = false;
   busy = false;    // recognizing text: its PDF is needed until that is done
   #notes = new Set(); // messages that make no sense without this PDF on the screen
+  #cards = new Map(); // the pages as small pictures in the side panel: page key -> { el, look, ... }
+  #stale = new Set(); // pages that have changed since their small picture was drawn
   constructor(host, tabs, doc) {
     Object.assign(this, { tabs, doc });
     this.stop = new AbortController();
@@ -241,7 +245,7 @@ export class Reader {
     this.slot = h(".tabslot");
     this.chip = h("button.chip", { type: "button", onclick: e => this.#syncMenu(e.currentTarget) });
     this.pageNo = h("button.pageno", { type: "button", title: "Go to page", onclick: () => this.#goto() });
-    this.head = h("header.rbar", h(".rtop", btn("back", "Library", () => this.tabs.leave()), this.title, h(".grow"), ...(this.steps = [btn("undo", "Undo", () => this.#undo(false), { className: "ib stepbtn", onpointerdown: e => e.preventDefault() }), btn("redo", "Redo", () => this.#undo(true), { className: "ib stepbtn", onpointerdown: e => e.preventDefault() })]), this.chip, this.pageNo, btn("search", "Find in this PDF (Ctrl+F)", () => this.find()), (this.viewBtn = btn(`up${settings.up}`, "View: pages at once, fit to width", e => menu(e.currentTarget, this.#viewItems(), { title: "View" }), { className: "ib roomy" })), !isPhone && btn("split", "Two PDFs side by side", e => this.tabs.beside(e.currentTarget), { className: "ib splitbtn" }), (this.panelBtn = btn("panel", "Pages, contents, notes", () => this.panel())), btn("more", "More", e => this.#more(e.currentTarget)), btn("close", "Close this side", () => this.tabs.single(this.tabs.pair?.find(x => x !== doc.id)), { className: "ib leaveside" })), this.slot);
+    this.head = h("header.rbar", h(".rtop", btn("back", "Library", () => this.tabs.leave()), this.title, h(".grow"), ...(this.steps = [btn("undo", "Undo", () => this.#undo(false), { className: "ib stepbtn", onpointerdown: e => e.preventDefault() }), btn("redo", "Redo", () => this.#undo(true), { className: "ib stepbtn", onpointerdown: e => e.preventDefault() })]), this.chip, this.pageNo, btn("search", "Find in this PDF (Ctrl+F)", () => this.find()), (this.viewBtn = btn(`up${settings.up}`, "View: pages at once, fit to width", e => menu(e.currentTarget, this.#viewItems(), { title: "View" }), { className: "ib roomy" })), !isPhone && btn("split", "Two PDFs side by side", e => this.tabs.beside(e.currentTarget), { className: "ib splitbtn" }), (this.panelBtn = btn("panel", "Pages, contents, bookmarks", () => this.panel())), btn("more", "More", e => this.#more(e.currentTarget)), btn("close", "Close this side", () => this.tabs.single(this.tabs.pair?.find(x => x !== doc.id)), { className: "ib leaveside" })), this.slot);
     this.toolRow = h(".tools", { role: "toolbar", "aria-label": "Tools" });
     this.optRow = h(".opts");
     this.doneSlot = h(".donecell");
@@ -264,7 +268,7 @@ export class Reader {
       pen.on("pencil", () => { if (isTouch && !pen.fingerDraws) this.fingerNote = this.say("Pencil found. Your finger now moves the page.", { action: "Let it draw", run: () => this.#finger(), ms: 7000 }); }),
       pen.on("box", b => this.#boxMenu(b)), view.on("slot", b => this.#boxMenu(b)), view.on("note", n => pen.editNote(n.page, n.i)),
       pen.on("add", () => this.#chooseLast()), view.on("pulled", () => this.#addLast()), ...["pull", "scroll", "layout", "zoom"].map(k => view.on(k, () => this.#placeAdder())),
-      view.on("page", () => { this.#pageNo(); this.savePos(); this.#light(); }), view.on("scroll", () => { if (this.tab === "outline" && !this.side.hidden) this.contents.here(); }), view.on("pages", () => { this.#pageNo(); this.#panelSoon(); this.#light(); }), view.on("scroll", () => this.#placePop()), view.on("zoom", () => this.#placePop()), view.on("stop", on => this.#halted(on)), view.on("ink", ids => { this.#undoState(); if (this.tab !== "outline") this.#panelSoon(); else if (!this.side.hidden) { if (ids.includes("toc")) this.contents.refresh(); else if (ids.some(i => i.startsWith("fl:"))) this.#tocSoon(); } if (pen.boxed && pen.boxed.fit !== this.popFit) this.#popup(); }),
+      view.on("page", () => { this.#pageNo(); this.savePos(); this.#light(); }), view.on("scroll", () => { if (this.tab === "outline" && !this.side.hidden) this.contents.here(); }), view.on("pages", () => { this.#pageNo(); this.#panelSoon(); this.#light(); }), view.on("scroll", () => this.#placePop()), view.on("zoom", () => this.#placePop()), view.on("stop", on => this.#halted(on)), view.on("ink", ids => { this.#undoState(); this.#inked(ids); if (this.tab !== "outline") this.#panelSoon(); else if (!this.side.hidden) { if (ids.includes("toc")) this.contents.refresh(); else if (ids.some(i => i.startsWith("fl:"))) this.#tocSoon(); } if (pen.boxed && pen.boxed.fit !== this.popFit) this.#popup(); }),
       model.on("change", ({ local }) => { if (local) doc.touched = Date.now(); this.#undoState(); }),
       sync.on("status", () => this.#status()), sync.on("progress", id => id === doc.id && this.#status()), lib.on("change", id => { if (id !== doc.id) return; this.#status(); const name = cleanName(doc.name); if (this.title.textContent !== name) this.title.textContent = name; }),
       lib.on("picture", id => view.pictureArrived(id)), lib.on("text", id => { if (id === doc.id) { this.text = null; view.textChanged(); for (const p of view.pages) if (p.el) view.geo(p).then(g => { p.g = g; }, () => {}); } }),
@@ -686,9 +690,10 @@ export class Reader {
     await pen.reflow(next, { changes, pages: all.map(p => ({ ...p, pc, fresh: true })) });
     if (!this.closed && !pen.editor) view.fit();
   }
-  mark(at = this.view.current) {
-    const p = this.view.pages[at], id = `bm:${p.key}`;
-    if (this.model.get(id)) { this.model.remove(id); toast("Bookmark removed"); } else { this.model.put(id, "bm", { p: p.key, t: "" }); toast(`Page ${at + 1} bookmarked`); }
+  mark(at = this.view.current, quiet) { // quiet: the sign on the page shows it
+    const p = this.view.pages[at], id = `bm:${p.key}`, on = !this.model.get(id);
+    if (on) this.model.put(id, "bm", { p: p.key, t: "" }); else this.model.remove(id);
+    if (!quiet) toast(on ? `Page ${at + 1} bookmarked` : "Bookmark removed");
   }
   #pageItems(at) {
     const p = this.view.pages[at], merged = this.model.onPage(p.key).filter(o => o.fx), this_ = this.view.up > 1 ? `page ${at + 1}` : "this page"; // several on the screen: say which one
@@ -716,8 +721,8 @@ export class Reader {
       { icon: "moon", label: "Dark pages", on: settings.night, run: async () => { await settings.set("night", !settings.night); for (const r of this.tabs.awake) r.root.classList.toggle("night", settings.night); } },
       isTouch && { icon: "finger", label: "Draw with finger", hint: this.pen.fingerDraws ? "Two fingers move the page" : "Your finger moves the page", on: this.pen.fingerDraws, run: () => this.#finger() },
       { icon: view.flow === "x" ? "sideways" : "updown", label: "Scroll", hint: view.flow === "x" ? "Sideways, page by page" : "Up and down", items: [["y", "updown", "Up and down, one long sheet"], ["x", "sideways", "Sideways, page by page"]].map(([v, ic, label]) => ({ icon: ic, label, on: view.flow === v, run: () => { settings.set("flow", v); view.setFlow(v); this.pen.mode(); } })) },
-      { icon: `up${view.up}`, label: "View", hint: `${UPS.find(x => x[0] === view.up)?.[1]}${view.flow === "y" ? ", fit to width" : ""}`, items: this.#viewItems() },
-      view.flow === "y" && view.up === 1 ? this.#wideItem() : { icon: "fit", label: view.up > 1 ? "Fit whole pages" : "Fit the whole page", run: () => view.fitSoft() },
+      { icon: `up${view.up}`, label: "View", hint: `${UPS.find(x => x[0] === view.up)?.[1]}, ${view.flow === "y" ? "fit to width" : FITS.find(x => x[0] === view.fits)[2].toLowerCase()}`, items: this.#viewItems() },
+      view.flow === "y" && (view.up === 1 ? this.#wideItem() : { icon: "fit", label: "Fit whole pages", run: () => view.fitSoft() }),
       canPair() && (this.tabs.pair ? { icon: "whole", label: "Only this PDF", hint: "The other one keeps its tab", run: () => this.tabs.single(d.id) } : { icon: "split", label: "Two PDFs side by side", run: () => this.tabs.beside(a) }),
     ]);
   }
@@ -727,6 +732,7 @@ export class Reader {
     return { icon: "fit", label: "Fit to width", hint: "The page is as wide as the screen", on: view.isWide, run: () => { if (view.up === 1) { view.full = on; settings.set("wide", on); } view.fitSoft(on ? "wide" : "fit"); } };
   }
   #viewItems() {
+    if (this.view.flow === "x") return [...this.#upItems(), "-", ...FITS.map(([v, ic, label, hint]) => ({ icon: ic, label: v === "page" && this.view.up > 1 ? "Whole pages" : label, hint, on: this.view.fits === v, run: () => { settings.set("fits", v); this.view.setFits(v); } }))];
     return [...this.#upItems(), ...(this.view.flow === "y" ? ["-", this.#wideItem(),
       { icon: "lock", label: "Lock at page width", hint: "Zooming stops there first", on: settings.stopWide, run: () => { const on = !settings.stopWide; settings.set("stopWide", on); this.view.lock = on; toast(on ? "Zooming stops at page width. Zoom further to go on." : "Zooming no longer stops at page width."); } }] : [])];
   }
@@ -735,37 +741,63 @@ export class Reader {
 
   // ---------- side panel ----------
   #tocSoon = debounce(() => { if (!this.side.hidden && this.tab === "outline" && !this.closed) this.contents.refresh(); }, 400);
-  #panelSoon = debounce(() => { if (!this.side.hidden && this.tab !== "pages") this.panel(this.tab); else if (!this.side.hidden) this.#thumbs(); }, 500);
+  #panelSoon = debounce(() => { if (this.side.hidden || this.closed) return; if (this.tab === "pages" || this.tab === "inked") this.#thumbs(); else this.panel(this.tab); }, 500);
   panel(tab) {
     if (!tab && !this.side.hidden) { this.side.hidden = true; this.panelBtn.classList.remove("on"); return; }
     const keep = !this.side.hidden && tab === this.tab ? this.list?.scrollTop : 0; // the same list, drawn again
     this.tab = tab ||= this.tab || "pages";
     this.side.hidden = false;
     this.panelBtn.classList.add("on");
-    const tabs = [["pages", "Pages"], ["outline", "Contents"], ["marks", "Bookmarks"], ["notes", "Notes"]];
+    const tabs = [["pages", "Pages"], ["outline", "Contents"], ["marks", "Bookmarks"], ["inked", "Annotated"]];
     this.list = h(".slist");
     fill(this.side, h("nav.stabs", { role: "tablist" }, tabs.map(([k, l]) => h(`button${k === tab ? ".on" : ""}`, { type: "button", role: "tab", "aria-selected": k === tab, onclick: () => this.panel(k) }, l)), btn("close", "Close", () => this.panel())), this.list);
     const go = i => { this.view.goTo(i); if (this.host.clientWidth < 760) this.panel(); };
-    if (tab === "pages") this.#thumbs();
+    if (tab === "pages" || tab === "inked") this.#thumbs(true);
     if (tab === "outline") this.contents.show(this.list, keep);
     if (tab === "marks") {
       const items = this.view.pages.map((p, i) => [p, i]).filter(([p]) => this.model.get(`bm:${p.key}`));
-      fill(this.list, ...items.map(([, i]) => h("button.row", { type: "button", onclick: () => go(i) }, icon("bookmark", 18), h("span", `Page ${i + 1}`))), !items.length && h("p.empty", "No bookmarks yet. Bookmark a page from the More menu to find it here."));
-    }
-    if (tab === "notes") {
-      const rows = this.view.pages.flatMap((p, i) => this.model.onPage(p.key).filter(o => (o.k === "mark" && o.t) || (o.k === "text" && !o.fl)).map(o => [o, i])), sort = ([o]) => (o.k === "text" ? o.y : o.q[0][1]);
-      rows.sort((a, b) => a[1] - b[1] || sort(a) - sort(b));
-      fill(this.list, rows.length ? h("button.plain.small.copyall", { type: "button", onclick: () => this.#copy(this.#notesText(rows)) }, "Copy all notes") : "", ...rows.map(([o, i]) => h("button.row.quote", { type: "button", style: { "--c": o.k === "text" ? o.bg || "transparent" : o.c }, onclick: () => { this.view.goTo(i, { y: Math.max(1, this.view.toDisplay(this.view.pages[i], ...(o.k === "text" ? [o.x, o.y] : [o.q[0][0], o.q[0][1]]))[1]) }); if (this.host.clientWidth < 760) this.panel(); } }, h("span", o.t), h("small", `Page ${i + 1}`))), !rows.length && h("p.empty", "Text you highlight and notes you type are listed here."));
+      fill(this.list, ...items.map(([, i]) => h("button.row", { type: "button", onclick: () => go(i) }, icon("bookmark", 18), h("span", `Page ${i + 1}`))), !items.length && h("p.empty", "No bookmarks yet. Tap the bookmark on a page in the tab Pages."));
     }
   }
-  #notesText(rows) {
+  // Highlighted text and typed notes, in the order of the pages: [object, page]
+  #quotes() {
+    const at = ([o]) => (o.k === "text" ? o.y : o.q[0][1]);
+    return this.view.pages.flatMap((p, i) => this.model.onPage(p.key).filter(o => (o.k === "mark" && o.t) || (o.k === "text" && !o.fl && o.t)).map(o => [o, i])).sort((a, b) => a[1] - b[1] || at(a) - at(b));
+  }
+  #quotesText(rows) {
     let out = `${cleanName(this.doc.name)}\n`, page = -1;
     for (const [o, i] of rows) { if (i !== page) { out += `\nPage ${i + 1}\n`; page = i; } out += `- ${o.t.replace(/\s*\n\s*/g, " ")}\n`; }
     return out;
   }
-  #thumbs() {
-    const { list, view } = this;
-    this.watch?.disconnect();
+  // The pages as small pictures: all of them, or in the tab Annotated only those that somebody has written on, highlighted or added something to.
+  // Afterwards only what has changed is exchanged, so the list stays where it is. fresh: the tab was just opened
+  #thumbs(fresh) {
+    const { view, model } = this, some = this.tab === "inked", cur = view.current, work = new Map(), cards = new Map();
+    if (fresh) this.#gallery();
+    if (some) for (const o of model.objs.values()) if (!o.gone && WORK[o.k] && !o.fx && (o.k !== "text" || o.t?.trim())) work.has(o.p) ? work.get(o.p).add(WORK[o.k]) : work.set(o.p, new Set([WORK[o.k]])); // not a picture that was made the page itself
+    let before = null;
+    view.pages.forEach((p, i) => {
+      const signs = work.get(p.key), look = [p.src, p.dw, p.dh, p.rot, p.tpl, p.pp, p.pc].join();
+      if (some && !signs) return;
+      let c = this.#cards.get(p.key);
+      if (c?.look !== look) { c = this.#card(p, look); this.watch.observe(c.el); } else if (this.#stale.has(p.key)) { this.watch.unobserve(c.el); this.watch.observe(c.el); } // drawn again as soon as it is in sight
+      const { el } = c, now = some ? ["pen", "marker", "text", "image"].filter(k => signs.has(k)).join() : "";
+      el.dataset.i = i;
+      el.classList.toggle("on", i === cur);
+      if (c.no.textContent !== `${i + 1}`) { c.no.textContent = i + 1; el.firstChild.setAttribute("aria-label", `Page ${i + 1}`); }
+      if (c.now !== now) { c.now = now; fill(c.signs, now && now.split(",").map(k => icon(k, 15))); }
+      if (el.parentNode !== this.grid || el.previousElementSibling !== before) before ? before.after(el) : this.grid.prepend(el);
+      before = el;
+      cards.set(p.key, c);
+    });
+    for (const [k, c] of this.#cards) if (cards.get(k) !== c) { this.watch.unobserve(c.el); c.el.remove(); }
+    this.#cards = cards;
+    this.#stale.clear();
+    this.#bookmarks();
+    this.nothing.hidden = cards.size > 0;
+    if (fresh) this.list.querySelector(".on")?.scrollIntoView({ block: "center" });
+  }
+  #gallery() { // an empty one. Pictures are drawn one after the other, those in sight first
     const queue = new Set();
     let busy = false;
     const next = async () => {
@@ -774,15 +806,34 @@ export class Reader {
       if (!el) return;
       queue.delete(el);
       busy = true;
-      try { await this.#thumb(el, view.pages[+el.dataset.i]); } catch {}
+      try { await this.#thumb(el, this.view.pages.find(p => p.key === el.dataset.key)); } catch {}
       busy = false;
       next();
     };
-    this.watch = new IntersectionObserver(es => { for (const e of es) e.isIntersecting ? queue.add(e.target) : queue.delete(e.target); next(); }, { root: list, rootMargin: "300px" });
-    const cur = view.current;
-    fill(list, h(".thumbs", view.pages.map((p, i) => h(`.thumb${i === cur ? ".on" : ""}`, { dataset: { i } }, h("button.tp", { type: "button", "aria-label": `Page ${i + 1}`, style: { aspectRatio: `${p.dw} / ${p.dh}` }, onclick: () => { view.goTo(i); if (this.host.clientWidth < 760) this.panel(); } }), h("div", h("span", `${i + 1}`), this.model.get(`bm:${p.key}`) && icon("bookmark", 14), btn("more", `Page ${i + 1} options`, e => menu(e.currentTarget, this.#pageItems(i))))))));
-    for (const t of list.querySelectorAll(".thumb")) this.watch.observe(t);
-    list.querySelector(".on")?.scrollIntoView({ block: "center" });
+    this.watch?.disconnect();
+    this.watch = new IntersectionObserver(es => { for (const e of es) e.isIntersecting ? queue.add(e.target) : queue.delete(e.target); next(); }, { root: this.list, rootMargin: "300px" });
+    this.#cards = new Map();
+    this.#stale.clear();
+    fill(this.list, (this.grid = h(".thumbs")), (this.nothing = h("p.empty", "Pages that you write on, highlight or add something to are shown here.")));
+  }
+  #card(p, look) {
+    const at = () => this.view.pages.findIndex(q => q.key === p.key), no = h("span"), signs = h("span.signs"), sign = h("button.bmk", { type: "button", onclick: () => this.mark(at(), true) }, icon("bookmark", 22));
+    return { look, no, signs, sign, now: "", el: h(".thumb", { dataset: { key: p.key } }, h("button.tp", { type: "button", style: { aspectRatio: `${p.dw} / ${p.dh}` }, onclick: () => { this.view.goTo(at()); if (this.host.clientWidth < 760) this.panel(); } }), sign, h("div", no, signs, btn("more", "Page options", e => menu(e.currentTarget, this.#pageItems(at()))))) };
+  }
+  #bookmarks() { // the sign on each page
+    for (const [k, c] of this.#cards) {
+      const on = !!this.model.get(`bm:${k}`), t = on ? "Remove the bookmark" : "Bookmark this page";
+      if (c.sign.title === t) continue;
+      c.sign.classList.toggle("on", on);
+      c.sign.title = t;
+      c.sign.setAttribute("aria-label", t);
+      c.sign.setAttribute("aria-pressed", String(on));
+    }
+  }
+  #inked(ids) { // something was written or taken away
+    let signs = false;
+    for (const id of ids) { const o = this.model.objs.get(id); if (o?.k === "bm" || id.startsWith("bm:")) signs = true; else if (o?.p) this.#stale.add(o.p); }
+    if (signs && !this.side.hidden) this.#bookmarks();
   }
   async #thumb(el, p) {
     if (!p) return;
@@ -880,10 +931,10 @@ export class Reader {
   // ---------- out of the app ----------
   async export() {
     this.pen.endText();
-    const plain = { v: false };
+    const plain = { v: false }, quotes = this.#quotes();
     dialog({
       title: "Share or save a copy",
-      body: h("div", h("label.pick", h("input", { type: "radio", name: "what", checked: true, onchange: () => (plain.v = false) }), h("span", "With my annotations", h("small", "Every PDF program shows them"))), h("label.pick", h("input", { type: "radio", name: "what", onchange: () => (plain.v = true) }), h("span", "Original, without annotations"))),
+      body: h("div", h("label.pick", h("input", { type: "radio", name: "what", checked: true, onchange: () => (plain.v = false) }), h("span", "With my annotations", h("small", "Every PDF program shows them"))), h("label.pick", h("input", { type: "radio", name: "what", onchange: () => (plain.v = true) }), h("span", "Original, without annotations")), quotes.length > 0 && h("button.linky", { type: "button", onclick: () => this.#copy(this.#quotesText(quotes)) }, icon("copy", 18), "Copy the text I highlighted and typed")),
       actions: [{ label: "Cancel" }, !isTouch && canShare() && { label: "Share", run: () => { exportDoc(this.doc, plain.v, "share"); } }, { label: isIOS ? "Share" : "Save", kind: "primary", run: () => { exportDoc(this.doc, plain.v); } }].filter(Boolean),
     });
   }
@@ -909,8 +960,9 @@ export class Reader {
     else if (e.key === "Enter" && pen.crop) { did(); pen.endCrop(); }
     else if ((e.key === "Delete" || e.key === "Backspace") && pen.sel) { did(); if (!pen.picture?.fx) pen.deleteSel(); }
     else if (e.key === " ") { did(); pen.space = true; view.host.classList.add("hand"); }
+    else if (view.flow === "x" && /^(PageDown|PageUp|ArrowDown|ArrowUp)$/.test(e.key)) { did(); const d = e.key.endsWith("Down") ? 1 : -1; if (!view.climb(d * (e.key[0] === "P" ? view.vh * 0.9 : 80))) view.turn(d, d < 0); } // inside a page that is higher than the screen first
     else if (e.key === "PageDown" || e.key === "ArrowRight") { did(); view.step(1); } else if (e.key === "PageUp" || e.key === "ArrowLeft") { did(); view.step(-1); }
-    else if (e.key === "ArrowDown" || e.key === "ArrowUp") { did(); const d = e.key === "ArrowDown" ? 1 : -1, was = sc.scrollTop; sc.scrollBy(0, 80 * d); if (view.flow === "x" && sc.scrollTop === was) view.step(d); }
+    else if (e.key === "ArrowDown" || e.key === "ArrowUp") { did(); sc.scrollBy(0, e.key === "ArrowDown" ? 80 : -80); }
     else if (e.key === "Home") { did(); view.goTo(0); } else if (e.key === "End") { did(); view.goTo(1e9); if (view.flow === "y") sc.scrollTop = 1e9; } // to the very end of the last page
   }
 }
