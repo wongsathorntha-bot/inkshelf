@@ -15,7 +15,7 @@ export const NAMES = {
   doc: "Text page", blank: "Blank", ruled: "Ruled", lined: "Ruled with margin", narrow: "Ruled, narrow", wide: "Ruled, wide", dots5: "Dotted", dotsw: "Dotted, wide", grid5: "Grid", grid10: "Grid, 1 cm", iso: "Isometric", mm: "Millimetre (ECG)",
   cornell: "Cornell", cols2: "Two columns", cols3: "Three columns", legal: "Legal pad", todo: "Checklist", meeting: "Meeting", table: "Table",
   day: "Day", week: "Week", month: "Month", music: "Music", tab: "Guitar tab",
-  box12: "2 pictures, 1 × 2", box12n: "2 pictures with text, 1 × 2", box22: "4 pictures, 2 × 2", box23: "6 pictures, 2 × 3",
+  box12: "2 pictures, 1 × 2", box12n: "2 pictures with text, 1 × 2", box13n: "3 pictures with text, 1 × 3", box22: "4 pictures, 2 × 2", box23: "6 pictures, 2 × 3",
   dots: "Dotted", grid: "Grid", // of the first versions: their pattern breaks off at the end of a page. Pages made with them stay as they are
   box12t: "2 pictures with text, 1 × 2", // until version 1.7: upright boxes for the pictures, no lines for the text
 };
@@ -27,14 +27,14 @@ export const GROUPS = [
   ["Notes", ["cornell", "cols2", "cols3", "legal", "todo", "meeting", "table"]],
   ["Planner", ["day", "week", "month"]],
   ["Music", ["music", "tab"]],
-  ["Pictures", ["box12", "box12n", "box22", "box23"]],
+  ["Pictures", ["box12", "box12n", "box13n", "box22", "box23"]],
 ];
 export const isDark = pc => pc === "d" || (!!DYES[pc] && isDeep(pc)); // the colour of a cover counts too
 export const toneOf = pc => TONES[pc || ""] || (DYES[pc] ? { ...TONES[isDeep(pc) ? "d" : ""], bg: dyeOf(pc) } : TONES[""]);
 export const hasBoxes = tpl => !!GRID[tpl];
 
 // ---------- pages with picture boxes ----------
-const GRID = { box12: [1, 2], box12n: [1, 2], box22: [2, 2], box23: [2, 3], box12t: [1, 2], box13: [1, 3], box14: [1, 4] }; // columns and rows of an upright page. The last three are not offered any more, pages made with them stay as they are
+const GRID = { box12: [1, 2], box12n: [1, 2], box13n: [1, 3], box22: [2, 2], box23: [2, 3], box12t: [1, 2], box13: [1, 3], box14: [1, 4] }; // columns and rows of an upright page. The last three are not offered any more, pages made with them stay as they are
 const TEXT = 0.3; // beside a picture: this much of the width is for text
 const texts = tpl => tpl === "box12n" || tpl === "box12t";
 function cells(tpl, w, ht) { // [left, top, right, bottom] of each. On a wide page there are as many columns as there were rows, except with text
@@ -51,10 +51,19 @@ function noted(w, ht) {
   const top = under ? Math.round(high / step) : rows, x = m + wide * (1 - TEXT), r = w - m;
   return { step, all: [0, 1].map(i => { const y = m + i * (rows * step + (under ? 2 : 1) * g), z = y + top * step; return { box: [m, y, x - g / 2, z], side: [x + g / 2, y, r, z], low: under && [m, z + g, r, z + g + (rows - top) * step] }; }) };
 }
-const parts = (tpl, w, ht) => (tpl === "box12n" ? noted(w, ht).all : cells(tpl, w, ht).map(([a, b, c, d, g]) => { if (!texts(tpl)) return { box: [a, b, c, d] }; const x = a + (c - a) * (1 - TEXT); return { box: [a, b, x - g / 2, d], side: [x + g / 2, b, c, d] }; }));
+// Three wide pictures below each other, with text only beside them: from 4:3 to 16:9, and what is not needed for them goes to the text
+function noted3(w, ht) {
+  const m = Math.min(28, Math.min(w, ht) * 0.05), g0 = m * 0.72, all = ht - 2 * m, wide = w - 2 * m, most = wide * (1 - TEXT) - g0 / 2;
+  const [step, rows] = [20, 18, 22].map(st => { const n = Math.max(4, Math.min(Math.floor((all - 20) / 3 / st), Math.round(most * 0.75 / st))); return [st, n, (all - 3 * n * st) / 2]; }).reduce((a, b) => (Math.abs(b[2] - g0) + 2 < Math.abs(a[2] - g0) ? b : a));
+  const high = rows * step, g = (all - 3 * high) / 2, x = m + Math.min(most, high * 16 / 9), r = w - m;
+  return { step, all: [0, 1, 2].map(i => { const y = m + i * (high + g); return { box: [m, y, x, y + high], side: [x + g0, y, r, y + high] }; }) };
+}
+const LINED = { box12n: noted, box13n: noted3 };
+export const whole = tpl => tpl === "box13n"; // pictures are put in there as they are, with nothing cut off
+const parts = (tpl, w, ht) => (LINED[tpl] ? LINED[tpl](w, ht).all : cells(tpl, w, ht).map(([a, b, c, d, g]) => { if (!texts(tpl)) return { box: [a, b, c, d] }; const x = a + (c - a) * (1 - TEXT); return { box: [a, b, x - g / 2, d], side: [x + g / 2, b, c, d] }; }));
 export const boxes = (tpl, w, ht) => parts(tpl, w, ht).map(p => p.box.map(r2)); // for the pictures
 export const notes = (tpl, w, ht) => { const all = parts(tpl, w, ht); return [...all.map(p => p.side), ...all.map(p => p.low)].filter(Boolean).map(r => r.map(r2)); }; // for text: first the places beside the pictures, then those under them
-export const ruled = (tpl, w, ht) => (tpl === "box12n" ? noted(w, ht).step : 0); // how far apart the lines are there. The last one is the lower edge of the place
+export const ruled = (tpl, w, ht) => (LINED[tpl] ? LINED[tpl](w, ht).step : 0); // how far apart the lines are there. The last one is the lower edge of the place
 
 // ---------- drawing ----------
 // Lists what is printed: { path, color, width, dash } is a line (dash: dots at this distance), { path, fill } an area or letters

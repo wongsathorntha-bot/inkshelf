@@ -394,7 +394,7 @@ class Sync extends Emitter {
     let side = this.sides[name];
     if (side && side.md5 !== side.seen) await this.#pullInk(doc, side);
     const model = await lib.flush(doc), rev = doc.inkRev || 0;
-    for (const o of model.living("img")) await this.#pushPicture(doc, o.a);
+    for (const o of model.living("img")) { await this.#pushPicture(doc, o.a); if (o.of) await this.#pushPicture(doc, o.of.a); } // of: the whole picture, when it was cropped in its box
     await lib.prune(doc, model);
     const body = fromBytes(await gzJSON(model.toJSON()));
     let r;

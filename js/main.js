@@ -132,7 +132,7 @@ async function boot() {
   db.get("kv", "version").then(was => { // the first start after an update says which version this is now
     if (was === VERSION) return;
     db.put("kv", "version", VERSION).catch(() => {});
-    if (was || lib.docs.size) toast(`This is InkShelf V${VERSION} ${NAME} now.`, { ms: 7000 });
+    if (was || lib.docs.size) toast(`This is InkShelf V${VERSION}${NAME && ` ${NAME}`} now.`, { ms: 7000 });
   }, () => {});
   sync.on("status", s => { if (s.state === "ok") setTimeout(() => indexer.run(), 2500); });
   worker();

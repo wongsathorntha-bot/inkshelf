@@ -6,6 +6,7 @@ import { bounds, union, hit, inLasso, moved, eraseAt, simplify, recognize, strai
 import { PENS, MARKERS, inkOn } from "./inks.js";
 import { kit, PLAIN, tidy, alike } from "./kit.js";
 import { posAfter, spotsAfter } from "./model.js";
+import { whole } from "./paper.js";
 import { Crop } from "./crop.js";
 import { BoxEditor, finish, settle, placeFor, fontsOf } from "./textbox.js";
 import { FlowEditor, pagesOf, layOut, dressPages, lettersBefore, placesFor, markIn } from "./flow.js";
@@ -738,8 +739,19 @@ export class Pen extends Emitter {
     if (!this.sel) return;
     clipboard = this.#taken; latest = true; wiped = false;
     // Other apps get the words of text boxes. And with a picture copied earlier out of the way, one that is there later is newer than this (a screenshot, for one)
+    if (clipboard.length === 1 && clipboard[0].k === "img" && navigator.clipboard?.write && self.ClipboardItem) return void navigator.clipboard.write([new ClipboardItem({ "image/png": this.#seen(clipboard[0]) })]).catch(e => console.info("copy", e.name));
     navigator.clipboard?.writeText?.(clipboard.filter(o => o.k === "text").map(o => o.t).join("\n") || " ").then(() => { wiped = true; }, () => {});
   }
+  async #seen(o) { // a picture as it is seen on the page, for other apps
+    const bmp = await createImageBitmap(await this.view.picture(o.a)), [x, y, w, ht] = o.cr || [0, 0, o.wd, o.ht], [a, b] = [Math.max(0, x), Math.max(0, y)], [c, d] = [Math.min(o.wd, x + w), Math.min(o.ht, y + ht)], k = bmp.width / w, r = (o.r || 0) % 360, W = Math.max(1, Math.round((c - a) * k)), H = Math.max(1, Math.round((d - b) * k)), side = r % 180 !== 0;
+    const cv = document.createElement("canvas"), ctx = cv.getContext("2d");
+    cv.width = side ? H : W; cv.height = side ? W : H;
+    ctx.translate(cv.width / 2, cv.height / 2); ctx.rotate(r * Math.PI / 180);
+    ctx.drawImage(bmp, (a - x) * k, (b - y) * k, W, H, -W / 2, -H / 2, W, H);
+    bmp.close();
+    return new Promise(ok => cv.toBlob(ok, "image/png"));
+  }
+  cutSel() { if (!this.sel || this.picture?.fx) return false; this.copySel(); this.deleteSel(); return true; }
   get canPaste() { return !!clipboard; }
   get copiedHere() { return latest && !!clipboard; }
   get wiped() { return wiped; }
@@ -757,6 +769,7 @@ export class Pen extends Emitter {
     for (const [i, o] of list.entries()) {
       const n = { ...moved(o, dx, dy), id: uid(), p: at.page.key, z: now + i / 100 };
       delete n.bx; // a copy is a picture of its own, cut out as it was
+      delete n.of;
       delete n.tx;
       delete n.fx;
       delete n.bl;
@@ -822,14 +835,33 @@ export class Pen extends Emitter {
   zoomPicture(k) { this.#zoomTo(k); this.#keepFrame(); }
   fitPicture(mode) { const o = this.boxed; if (o) this.model.update(o.id, { fit: mode, cr: fitIn(o.wd, o.ht, o.ar, mode) }); }
   async turnPicture(doc) { // a quarter turn to the right
-    const o = this.boxed, src = o && (await this.view.picture(o.a));
+    const o = this.boxed, src = o && (await this.view.picture(o.a)), all = o?.of && (await this.view.picture(o.of.a).catch(() => null));
     if (!src) return;
-    const bmp = await createImageBitmap(src), c = document.createElement("canvas"), ctx = c.getContext("2d");
-    c.width = bmp.height; c.height = bmp.width;
-    ctx.translate(c.width, 0); ctx.rotate(Math.PI / 2); ctx.drawImage(bmp, 0, 0);
-    bmp.close();
-    const { a, ar } = await this.#store(c, doc, 0.92), fit = o.fit === "all" ? "all" : fillMode(o.wd, o.ht, ar);
-    this.model.update(o.id, { a, ar, fit, cr: fitIn(o.wd, o.ht, ar, fit) });
+    const turn = async blob => {
+      const bmp = await createImageBitmap(blob), c = document.createElement("canvas"), ctx = c.getContext("2d");
+      c.width = bmp.height; c.height = bmp.width;
+      ctx.translate(c.width, 0); ctx.rotate(Math.PI / 2); ctx.drawImage(bmp, 0, 0);
+      bmp.close();
+      return this.#store(c, doc, 0.92);
+    };
+    const { a, ar } = await turn(src), fit = o.fit === "all" ? "all" : fillMode(o.wd, o.ht, ar);
+    let of;
+    if (all) { const t = await turn(all), [l, tp, r, b] = o.of.k; of = { a: t.a, ar: t.ar, k: [1 - b, l, 1 - tp, r] }; }
+    this.model.update(o.id, { a, ar, of, fit, cr: fitIn(o.wd, o.ht, ar, fit) });
+  }
+  // Cropped in its box: what is left is a picture of its own there, so that it fits, moves and zooms like any other. "of" is the whole one, to crop it differently later
+  async #cropBoxed(c) {
+    const { id, whole: w, doc } = c, part = c.part, all = part.every((v, i) => Math.abs(v - (i < 2 ? 0 : 1)) < 0.004), o = this.model.get(id);
+    let got = { a: w.a, ar: w.ar };
+    if (!all) {
+      const bmp = await createImageBitmap(c.blob), [l, t, r, b] = part, cv = document.createElement("canvas"), x = Math.round(l * bmp.width), y = Math.round(t * bmp.height), W = Math.max(1, Math.round((r - l) * bmp.width)), H = Math.max(1, Math.round((b - t) * bmp.height));
+      cv.width = W; cv.height = H;
+      cv.getContext("2d").drawImage(bmp, x, y, W, H, 0, 0, W, H);
+      bmp.close();
+      got = await this.#store(cv, doc, 0.92);
+    }
+    const near = Math.abs(Math.log(got.ar / (o.wd / o.ht))) < 0.05, fit = near ? fillMode(o.wd, o.ht, got.ar) : "all"; // all that was left of it is seen, but no narrow gap
+    if (this.model.get(id)) this.model.update(id, { a: got.a, ar: got.ar, of: all ? undefined : { a: w.a, ar: w.ar, k: part }, fit, cr: fitIn(o.wd, o.ht, got.ar, fit) });
   }
   async #store(c, doc, quality) {
     const blob = await new Promise(ok => c.toBlob(ok, "image/jpeg", quality)), a = uid(12), size = { ar: c.width / c.height, w: c.width, ht: c.height };
@@ -855,7 +887,7 @@ export class Pen extends Emitter {
       const free = () => this.view.boxes(page).filter(b => (b.i === i && !list.some(o => o.p === page.key && o.bx === i)) || (!b.o && !list.some(o => o.p === page.key && o.bx === b.i)));
       let slot = free().find(b => b.i === i) || free().find(b => b.i > i) || free()[0];
       if (!slot) { page = more(page); i = 0; slot = this.view.boxes(page)[0]; }
-      const f = frameOf(slot.rect, (360 - page.rot) % 360), fit = fillMode(f.wd, f.ht, got.ar), old = slot.o;
+      const f = frameOf(slot.rect, (360 - page.rot) % 360), fit = whole(page.tpl || page.pp) ? "all" : fillMode(f.wd, f.ht, got.ar), old = slot.o;
       list.push({ id: old?.id || uid(), z: old?.z || Date.now() + list.length / 100, k: "img", p: page.key, ...f, bx: slot.i, a: got.a, ar: got.ar, fit, cr: fitIn(f.wd, f.ht, got.ar, fit) });
       first ||= { page, id: list[0].id };
     }
@@ -866,11 +898,17 @@ export class Pen extends Emitter {
 
   // ---------- pictures ----------
   get picture() { const o = this.sel?.ids.length === 1 ? this.model.get(this.sel.ids[0]) : null; return o?.k === "img" && o.bx === undefined ? o : null; } // the chosen one, when it is not in a box
-  async startCrop() {
-    const o = this.picture, { page } = this.sel || {}, b = o && (await this.view.picture(o.a));
-    if (!b || this.picture?.id !== o.id) return;
+  async startCrop(doc) {
+    const o = this.picture || this.boxed, { page } = this.sel || {}, boxed = o?.bx !== undefined;
+    let w = boxed && o.of, b = w && (await this.view.picture(w.a).catch(() => null)); // the whole one, if it was cropped before
+    if (o && !b) { w = { a: o.a, ar: o.ar, k: [0, 0, 1, 1] }; b = await this.view.picture(o.a); }
+    if (!b || (this.picture || this.boxed)?.id !== o.id) return;
     this.select(null);
-    this.crop = new Crop(this.view, page, o, this.view.url(o.a, b), () => this.emit("moved"));
+    if (boxed) {
+      const cr = fitIn(o.wd, o.ht, w.ar, "all"), [x, y, wd, ht] = cr;
+      this.crop = new Crop(this.view, page, { ...o, cr }, this.view.url(w.a, b), () => this.emit("moved"), w.k.map((v, i) => (i % 2 ? y + v * ht : x + v * wd)));
+      Object.assign(this.crop, { boxed, id: o.id, whole: w, blob: b, doc });
+    } else this.crop = new Crop(this.view, page, o, this.view.url(o.a, b), () => this.emit("moved"));
     this.view.ghost([o.id], true);
     this.emit("select", null);
   }
@@ -878,6 +916,11 @@ export class Pen extends Emitter {
     const c = this.crop;
     if (!c) return;
     this.crop = null;
+    if (c.boxed && keep && c.changed && this.model.get(c.id)) {
+      this.emit("select", null);
+      this.#cropBoxed(c).catch(e => console.warn("crop", e)).finally(() => { c.close(); this.view.ghost([c.id], false); if (choose && this.model.get(c.id) && !this.sel && !this.crop) this.select({ page: c.page, ids: [c.id] }); });
+      return;
+    }
     c.close();
     this.view.ghost([c.o.id], false);
     const now = this.model.get(c.o.id);

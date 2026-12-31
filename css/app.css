@@ -540,6 +540,8 @@ button.st { height: 34px; padding-inline: 2px; border-radius: 7px; }
 .pop.rows .seg button { flex: auto; justify-content: center; padding: 0 11px; white-space: nowrap; }
 .poprow { display: flex; align-items: center; justify-content: center; align-self: stretch; }
 .poprow .ib { flex: 1; }
+.poprow.tools { padding-top: 5px; }
+.pop .tools .say { flex: 1 1 0; flex-direction: column; gap: 2px; min-width: 58px; min-height: 50px; padding: 5px 3px; font-size: 12.5px; }
 .poprow.left { justify-content: flex-start; padding: 0 9px; }
 .pop .say { display: flex; align-items: center; justify-content: center; gap: 7px; flex: auto; min-height: 42px; padding: 0 10px; border-radius: 7px; font-size: 14px; font-weight: 500; white-space: nowrap; }
 @media (hover: hover) { .pop .say:hover { background: var(--wash); } }

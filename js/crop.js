@@ -4,9 +4,10 @@ import { h, clamp } from "./util.js";
 import { boxPoint, boxInner } from "./objects.js";
 
 export class Crop {
-  constructor(view, page, o, url, onmove) {
+  constructor(view, page, o, url, onmove, keep) { // keep: what was left of it the last time
     const [x, y, w, ht] = (this.all = o.cr || [0, 0, o.wd, o.ht]); // where the whole picture lies, seen from the frame it has now
     this.first = this.keep = [Math.max(0, x), Math.max(0, y), Math.min(o.wd, x + w), Math.min(o.ht, y + ht)]; // left, top, right, bottom
+    if (keep) this.first = this.keep = keep;
     Object.assign(this, { view, page, o, onmove });
     this.hole = h("i");
     this.frame = h(".cropframe", { dataset: { d: "move" } }, ["nw", "n", "ne", "e", "se", "s", "sw", "w"].map(d => h("i", { dataset: { d } })));
@@ -20,6 +21,7 @@ export class Crop {
     const { o, all: [x, y, w, ht], keep: [a, b, c, d] } = this, [nx, ny] = boxPoint(o, a, b), whole = Math.max(Math.abs(a - x), Math.abs(b - y), Math.abs(c - x - w), Math.abs(d - y - ht)) < 0.3;
     return { x: nx, y: ny, wd: c - a, ht: d - b, cr: whole ? undefined : [x - a, y - b, w, ht] };
   }
+  get part() { const { all: [x, y, w, ht], keep: [a, b, c, d] } = this; return [(a - x) / w, (b - y) / ht, (c - x) / w, (d - y) / ht].map(v => clamp(v, 0, 1)); } // the same, as parts of the whole picture
   reset() { const [x, y, w, ht] = this.all; this.keep = [x, y, x + w, y + ht]; this.place(); }
   place() {
     const v = this.view, page = (this.page = v.pages.find(p => p.key === this.page.key) || this.page), { o, all: [x, y, w, ht], keep: [a, b, c, d] } = this, turn = ((o.r || 0) + page.rot) % 360, [left, top] = v.toSheet(page, ...boxPoint(o, x, y)), px = n => `${n * v.S}px`;
