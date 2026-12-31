@@ -28,7 +28,7 @@ import { drawn, inWords, says } from "./signs.js";
 import { FACES, family } from "./type.js";
 import { flag, editTag, tagPdfs, choosePdfs } from "./tagging.js";
 
-export const VERSION = "2.7.4", NAME = "";
+export const VERSION = "2.7.5", NAME = "";
 export const HOME = "InkShelf Drive"; // the library, with its folders
 const LOOSE = "Not in a folder"; // with all folders at the left: the PDFs beside the folders
 const narrow = () => innerWidth <= 700; // a phone: no sidebar
@@ -904,7 +904,7 @@ export class Shelf {
         on && !auth.stays && !auth.guest && h("p.warnline", icon("warn", 18), "Google ends this sign-in every hour. Add the client secret once and all your devices stay signed in.", h("button.linky", { type: "button", onclick: () => this.show("setup") }, "Add it")),
         on && act("App folder", `PDFs you open are copied into "${folder}"`, "Change", () => this.#pickFolder()),
         on && act("Sign out", "PDFs already on this device stay here", "Sign out", async () => { if (await ask("Sign out of Google Drive?", "What you write after this stays on this device until you sign in again.", "Sign out")) { await sync.disconnect(); await backup.forget(); this.show("s:drive"); } }),
-        on && !auth.guest && !auth.apart && !PREVIEW && act("Let friends sign in", self.INKSHELF_CONFIG?.friendsId ? "With their own Google Drive. Add new friends on Google's page first" : "With their own Google Drive. Send them an address", "Show", friendsDialog),
+        on && !auth.guest && !auth.apart && !PREVIEW && act("Let friends sign in", self.INKSHELF_CONFIG?.friendsId ? "With their own Google Drive. Send them the address of this site" : "With their own Google Drive. Send them an address", "Show", friendsDialog),
         auth.guest && act("Stay signed in", "Google asks again from time to time. With a registration of your own it does not", "Show how", () => this.show("setup")),
         !PREVIEW && !auth.guest && act("App registration", auth.apart ? "Your own, for your Google Drive" : auth.fresh ? "Not your copy? Register it for your own Google Drive" : auth.configured ? "The Google client this copy uses" : "Needed once before anyone can sign in", auth.configured && !auth.fresh ? "Edit" : "Set up", () => this.show("setup"))];
     }

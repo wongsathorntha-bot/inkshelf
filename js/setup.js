@@ -83,19 +83,19 @@ export async function friendsDialog() {
   };
   dialog({
     title: "Let friends sign in", wide: true, actions: [{ label: "Done", kind: "primary" }],
-    body: h(".setup", h("p.lead", "Your registration lets only your own Google account in. Send your friends this address instead. It shows each of them how to register InkShelf for their own account and their own Google Drive. You have nothing to do, and yours stays as it is."),
-      copyable(auth.redirectUri + FRIEND),
-      h("section.join", h("h2", "Put a friend's name on the sign-in page"), h("p", "For a friend who has registered InkShelf already. On every new device they press Sign in with Google and choose their name. They find their Client ID in Settings, Your other devices. The name and the Client ID can be seen by anybody who looks at your site, so take a nickname. Never ask for the client secret."),
-        auth.people.length > 0 && h("p", "On the page now: ", h("b", auth.people.map(p => p.name).join(", "))),
-        h("label.field", h("span", "Name"), name), h("label.field", h("span", "Client ID of your friend"), theirs), line),
-      h("section.join", h("h2", "Or do it for them, up to 100 people"), h("p", "Your friends then only press Sign in with Google, but Google asks them to agree again every 7 days. This is easiest on a computer.")),
+    body: h(".setup", h("p.lead", "Your registration lets only your own Google account in. Make a second one, once. Then your friends only press Sign in with Google and approve. It is for up to 100 people, each with their own Google Drive, and yours stays as it is. This is easiest on a computer."),
+      now && h("div", h("p", h("b", "This is ready."), " Send your friends this address:"), copyable(auth.redirectUri + "?openExternalBrowser=1")),
       h("ol.steps",
         step("Create a project", h("p", "Open ", link("https://console.cloud.google.com/projectcreate", "Google Cloud: new project"), ", name it InkShelf friends and create it.")),
         step("Turn on Google Drive", h("p", "Open ", link("https://console.cloud.google.com/apis/library/drive.googleapis.com", "Google Drive API"), ". Check that the new project is selected at the top, then press Enable.")),
         step("Describe the app", h("p", "Open ", link("https://console.cloud.google.com/auth/overview", "Google Auth Platform"), " and press Get started. App name InkShelf, your own email address twice, audience External.")),
-        step("Add your friends", h("p", "Open ", link("https://console.cloud.google.com/auth/audience", "Audience"), ". Under Test users press Add users, and enter the Gmail address of every friend.")),
+        step("Open it for your friends", h("p", "Open ", link("https://console.cloud.google.com/auth/audience", "Audience"), ", press Publish app and confirm. You do not need to have it verified: Google then shows your friends a warning first, and lets in 100 people at most.")),
         step("Create the client", h("p", "Open ", link("https://console.cloud.google.com/auth/clients", "Clients"), ", Create client, type Web application. Under Authorized redirect URIs add this address, exactly as it is:"), copyable(auth.redirectUri)),
-        step("Paste the new Client ID", h("p", "The client secret is not needed here. Do not send it to anybody."), h("label.field", h("span", "Client ID for friends"), id), out))),
+        step("Paste the new Client ID", h("p", "The client secret is not needed here. Do not send it to anybody."), h("label.field", h("span", "Client ID for friends"), id), out)),
+      h("section.join", h("h2", "Or a friend registers alone"), h("p", "Nothing to do for you, but a few minutes of work for your friend. Send this address:"), copyable(auth.redirectUri + FRIEND),
+        h("p", "On a new device they then use a code from the first one. Or put their name on the sign-in page here. They find their Client ID in Settings, Your other devices. The name and the Client ID can be seen by anybody who looks at your site, so take a nickname. Never ask for the client secret."),
+        auth.people.length > 0 && h("p", "On the page now: ", h("b", auth.people.map(p => p.name).join(", "))),
+        h("label.field", h("span", "Name"), name), h("label.field", h("span", "Client ID of your friend"), theirs), line)),
   });
   show();
 }
@@ -139,11 +139,11 @@ const outside = () => h(".outside", h("p.warnline", icon("warn", 18), "This is t
 export function outsideDialog() { dialog({ title: "Open InkShelf in Safari or Chrome", body: h(".whoask", outside()), actions: [{ label: "Close", kind: "primary" }] }); }
 // The first sign-in on a device, when this copy is also open to other people
 export function whoDialog() {
-  const go = owner => auth.as(owner).then(() => auth.signIn()).catch(e => toast(e.message, { kind: "bad" }));
+  const off = e => toast(e.message, { kind: "bad" }), go = owner => auth.as(owner).then(() => auth.signIn()).catch(off);
   const d = dialog({
     title: "Sign in with Google",
     body: h(".whoask", h("p", "InkShelf is a private app that Google has not checked, so Google shows a warning first. Press Continue there. If you do not see it, press Advanced, then Go to InkShelf."), h("p", "On the next page tick every box, or InkShelf cannot open your PDFs."),
-      h("p", "Your PDFs stay in your own Google Drive. The owner of this app cannot see them."), h("p.fine", "Does Google say Access blocked? Then ask the owner to add your Gmail address first."),
+      h("p", "Your PDFs stay in your own Google Drive. The owner of this app cannot see them."), auth.people.length > 0 && h("div", h("p", "Is your name here? Then choose it instead:"), h(".names", auth.people.map(p => h("button.plain", { type: "button", onclick: () => { d.close(""); auth.configure(p.id, "").then(() => auth.signIn()).catch(off); } }, p.name)))),
       h("button.linky", { type: "button", onclick: () => { d.close(""); go(true); } }, "This copy of InkShelf is mine")),
     actions: [{ label: "Cancel" }, { label: "Continue", kind: "primary", run: () => { go(false); } }],
   });
