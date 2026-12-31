@@ -206,6 +206,7 @@ export class TextGeo {
     while (k < r.n && (xs[k] + xs[k + 1]) / 2 < along) k++;
     return r.i + k;
   }
+  line(pos) { const end = this.text.indexOf("\n", pos); return [this.text.lastIndexOf("\n", pos - 1) + 1, end < 0 ? this.text.length : end]; }
   word(pos) {
     const from = Math.max(0, this.text.lastIndexOf("\n", pos - 1) + 1), end = this.text.indexOf("\n", pos), line = this.text.slice(from, end < 0 ? undefined : end);
     if (self.Intl?.Segmenter) {

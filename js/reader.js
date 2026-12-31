@@ -10,7 +10,9 @@ import { openPdf } from "./pdfdoc.js";
 import { files, toFile } from "./files.js";
 import { Viewer, PULL } from "./view.js";
 import { Pen } from "./pen.js";
-import { PENS, MARKERS, inkOn } from "./inks.js";
+import { inkOn } from "./inks.js";
+import { kit } from "./kit.js";
+import { colourCase } from "./palette.js";
 import { posAfter } from "./model.js";
 import { choosePaper } from "./notebook.js";
 import { askCover, titleBox, titleOf } from "./covers.js";
@@ -35,7 +37,7 @@ import { uid } from "./util.js";
 
 const WORK = { pen: "pen", shape: "pen", hl: "marker", mark: "marker", text: "text", img: "image" }; // what was added to a page, and its sign in the tab Annotated
 const UPS = [[1, "One page"], [2, "1 × 2", "Two pages side by side"], [3, "2 × 1", "Two pages, one above the other"], [4, "2 × 2", "Four pages"]]; // seen at once, see GRID in view.js
-const TOOLS = [["read", "hand", "Hand: move the page, select text (V)"], ["pen", "pen", "Pen (P)"], ["hl", "marker", "Highlight text (H)"], ["free", "freehl", "Highlight freely, anywhere on the page (F)"], ["erase", "eraser", "Eraser (E)"], ["lasso", "lasso", "Select drawings (L)"], ["shape", "shape", "Shapes (S)"], ["text", "text", "Text box (T)"]];
+const TOOLS = [["read", "hand", "Hand: move the page (V)"], ["cursor", "cursor", "Select text (I)"], ["pen", "pen", "Pen (P)"], ["hl", "marker", "Highlight text (H)"], ["free", "freehl", "Highlight freely, anywhere on the page (F)"], ["erase", "eraser", "Eraser (E)"], ["lasso", "lasso", "Select drawings (L)"], ["shape", "shape", "Shapes (S)"], ["text", "text", "Text box (T)"]];
 
 const looks = () => ({ flow: settings.flow, up: settings.up, full: settings.wide, lock: settings.stopWide, fits: settings.fits }); // how pages are shown, see Viewer
 const FITS = [["page", "whole", "Whole page", "It fits the width or the height"], ["wide", "fit", "Fit to width", "As wide as the screen, move up and down"], ["high", "fithigh", "Fit to height", "As high as the screen"]]; // scrolling sideways
@@ -268,6 +270,8 @@ export class Reader {
     this.offs = [
       pen.on("opts", () => this.#bars()), pen.on("typing", () => this.#typing()), model.on("change", ({ ids, local }) => { if (!local && ids.some(i => i.startsWith("fl:"))) pen.mend(); }), pen.on("select", () => this.#popup()), pen.on("text", () => this.#popup()), pen.on("moved", () => this.#placePop()),
       pen.on("object", x => this.#objectMenu(x)), pen.on("link", l => this.#follow(l)), pen.on("tap", () => { if (isTouch && this.host.clientWidth < 1100) this.root.classList.toggle("bare"); }),
+      kit.on("change", ({ kind }) => { pen.refresh(kind); if (!this.pop.hidden) this.#popup(); }),
+      pen.on("notext", p => this.#noText(p)),
       pen.on("pencil", () => { if (isTouch && !pen.fingerDraws) this.fingerNote = this.say("Pencil found. Your finger now moves the page.", { action: "Let it draw", run: () => this.#finger(), ms: 7000 }); }),
       pen.on("box", b => this.#boxMenu(b)), view.on("slot", b => this.#boxMenu(b)), view.on("note", n => pen.editNote(n.page, n.i)),
       pen.on("add", () => this.#chooseLast()), view.on("pulled", () => this.#addLast()), view.on("zoom", () => this.#upBtn()), ...["pull", "scroll", "layout", "zoom"].map(k => view.on(k, () => this.#placeAdder())),
@@ -297,8 +301,19 @@ export class Reader {
     const { pen } = this, ed = pen.editor;
     if (!ed || this.closed) return;
     const now = ed.rich.state();
-    this.bar.show(ed.kind, ed.kind === "flow" ? { ...now, own: ed.flow?.sp || 1, auto: autoInk(ed.pc), c: now.c === autoInk(ed.pc) ? "" : now.c } : { ...now, bg: ed.o.bg }, ed.page);
+    this.bar.show(ed.kind, ed.kind === "flow" ? { ...now, own: ed.flow?.sp || 1, auto: autoInk(ed.pc), c: now.c === autoInk(ed.pc) ? "" : now.c } : { ...now, bg: ed.o.bg, std: pen.isStandard }, ed.page);
     this.#undoState();
+  }
+  #noText(p) { // somebody wanted to select text where there is none
+    this.pickNote?.close();
+    this.pickNote = this.scans?.includes(p.src) ? this.say("This page is a picture, so it has no text to select yet.", { action: "Recognize text", run: () => this.ocr(), ms: 8000 }) : this.say("There is no text to select on this page. For handwriting, use the lasso.");
+  }
+  // The look of this text box is the one that all new ones begin with, or not any more
+  #standard() {
+    const was = kit.text, on = this.pen.isStandard, put = v => { kit.put("text", v); this.pen.editor?.rich.focus(); }; // and typing goes on
+    put(on ? null : this.pen.textLook);
+    this.lookNote?.close();
+    this.lookNote = toast(on ? "New text boxes look like the one you used last" : "New text boxes look like this from now on", { action: "Undo", run: () => put(was) });
   }
   #listen(on) { this.heard = on; for (const [t, f] of [["keydown", this.keys], ["keyup", this.keyup]]) if (f) document[on ? "addEventListener" : "removeEventListener"](t, f, true); }
   // The button after the last page. Pulling past the end fills its ring, and letting go then adds a page.
@@ -407,14 +422,16 @@ export class Reader {
 
   // ---------- tools ----------
   #light() { if (this.dusk !== isDark(this.view.pages[this.view.current]?.pc)) this.#bars(); } // from white to dark paper, or back: the pens have other colours there
-  #bars() {
+  #steady(change) { const top = () => this.stage.getBoundingClientRect().top, was = top(); change(); this.view.slide(top() - was); } // held upright, the toolbar has one row or two
+  #bars() { this.#steady(() => this.#draw()); }
+  #draw() {
     const { pen } = this, o = pen.opts, tool = pen.editor ? "text" : o.tool, ed = pen.editor;
     if (!this.toolRow.firstChild) {
-      this.toolRow.append(...TOOLS.map(([id, ic, label]) => btn(ic, label, () => { if (id !== "read" && pen.opts.tool === id) this.dock.classList.toggle("shut"); else { this.dock.classList.remove("shut"); pen.setTool(id); } }, { dataset: { tool: id } })),
+      this.toolRow.append(...TOOLS.map(([id, ic, label]) => btn(ic, label, () => { if (id !== "read" && pen.opts.tool === id) this.#steady(() => this.dock.classList.toggle("shut")); else { this.#steady(() => this.dock.classList.remove("shut")); pen.setTool(id); } }, { dataset: { tool: id } })),
         btn("image", "Insert a picture", e => this.#picture(e.currentTarget)), h("i.sep"), (this.undoBtn = btn("undo", "Undo (Ctrl+Z)", () => this.#undo(false), { className: "ib keep", onpointerdown: e => e.preventDefault() })), (this.redoBtn = btn("redo", "Redo (Ctrl+Y)", () => this.#undo(true), { className: "ib keep", onpointerdown: e => e.preventDefault() })), isTouch && (this.fingerBtn = btn("finger", "", () => this.#finger(), { className: "ib roomy fingers" })) || "");
     }
     if (this.fingerBtn) { // what a finger does in this tool: draw, or move the page while the pencil draws
-      const draws = pen.fingerDraws, t = draws ? "Your finger draws. Tap to let it move the page" : "Your finger moves the page. Tap to let it draw";
+      const draws = pen.fingerDraws, what = tool === "cursor" ? ["selects text", "select text"] : ["draws", "draw"], t = draws ? `Your finger ${what[0]}. Tap to let it move the page` : `Your finger moves the page. Tap to let it ${what[1]}`;
       if (this.fingerBtn.title !== t) { this.fingerBtn.replaceChildren(icon(draws ? "finger" : "fingeroff")); this.fingerBtn.title = t; this.fingerBtn.setAttribute("aria-label", t); }
       this.fingerBtn.hidden = tool === "read" || tool === "text";
     }
@@ -427,19 +444,24 @@ export class Reader {
     const seg = (list, now, pick) => h(".seg", { role: "group" }, list.map(([v, ic, label]) => h(`button${v === now ? ".on" : ""}`, { type: "button", title: label, "aria-label": label, "aria-pressed": v === now, onpointerdown: e => e.preventDefault(), onclick: () => pick(v) }, icon(ic, 20), h("span", label))));
     const dots = (list, now, pick, c) => h(".dots", list.map(([w, label]) => h(`button${Math.abs(w - now) < 0.05 ? ".on" : ""}`, { type: "button", title: label, "aria-label": label, onclick: () => pick(w) }, h("i", { style: { width: `${clamp(w * 3.2, 4, 20)}px`, height: `${clamp(w * 3.2, 4, 20)}px`, background: c } }))));
     const bars = (list, now, pick, c) => h(".dots.bars", list.map(([w, label]) => h(`button${w === now ? ".on" : ""}`, { type: "button", title: label, "aria-label": label, onclick: () => pick(w) }, h("i", { style: { height: `${clamp(w * 0.62, 5, 20)}px`, background: c } }))));
-    const colours = (base, now, pick) => h(".swatches", [...new Set([...base, ...o.colors])].map(c => h(`button${c === now ? ".on" : ""}`, { type: "button", title: c, "aria-label": `Colour ${c}`, style: { "--c": ink(c) }, onpointerdown: e => e.preventDefault(), onclick: () => pick(c), oncontextmenu: e => { e.preventDefault(); if (o.colors.includes(c)) pen.set("colors", o.colors.filter(x => x !== c)); } })), this.#mixer(c => { if (!o.colors.includes(c) && !base.includes(c)) pen.set("colors", [...o.colors, c].slice(-4)); pick(c); }));
+    // The five of the pens or of the highlighters. A second tap on the one in use changes it
+    const colours = (kind, now, pick) => {
+      const shown = kind === "pens" ? ink : c => c, open = (e, at) => { e.preventDefault(); colourCase(e.currentTarget, kind, { at, use: pick, shown }); };
+      return h(".swatches", kit[kind].map((c, i) => h(`button${c === now ? ".on" : ""}`, { type: "button", title: c === now ? "Tap again to change this colour" : `Colour ${c}`, "aria-label": `Colour ${c}`, "aria-pressed": String(c === now), style: { "--c": shown(c) }, onpointerdown: e => e.preventDefault(), onclick: e => (c === now ? open(e, i) : pick(c)), oncontextmenu: e => open(e, i) })), h("button.mix", { type: "button", title: "Change the colours", "aria-label": "Change the colours", onclick: e => open(e) }));
+    };
     let row = [];
-    if (tool === "pen") row = [seg([["ball", "ball", "Ballpoint"], ["fountain", "fountain", "Fountain"]], o.pen.s, s => pen.set("pen", { s })), dots([[0.8, "Fine"], [1.4, "Medium"], [2.4, "Bold"], [4, "Extra bold"]], o.pen.w, w => pen.set("pen", { w }), o.pen.c), colours(PENS, o.pen.c, c => pen.set("pen", { c }))];
-    if (tool === "hl") row = [seg([["text", "marker", "Highlight"], ["ul", "underline", "Underline"], ["st", "strike", "Strike"]], o.hl.mode, mode => pen.set("hl", { mode })), o.hl.mode === "text" ? colours(MARKERS, o.hl.c, c => pen.set("hl", { c })) : colours(PENS, o.hl.line, c => pen.set("hl", { line: c }))];
-    if (tool === "free") row = [seg([["hand", "free", "Freehand"], ["line", "line", "Straight"], ["box", "rect", "Box"]], o.free.s, s => pen.set("free", { s })), o.free.s !== "box" && bars([[8, "Narrow"], [12, "Medium"], [20, "Wide"], [32, "Extra wide"]], o.free.w, w => pen.set("free", { w }), o.free.c), colours(MARKERS, o.free.c, c => pen.set("free", { c }))];
+    if (tool === "pen") row = [seg([["ball", "ball", "Ballpoint"], ["fountain", "fountain", "Fountain"]], o.pen.s, s => pen.set("pen", { s })), dots([[0.8, "Fine"], [1.4, "Medium"], [2.4, "Bold"], [4, "Extra bold"]], o.pen.w, w => pen.set("pen", { w }), o.pen.c), colours("pens", o.pen.c, c => pen.set("pen", { c }))];
+    if (tool === "hl") row = [seg([["text", "marker", "Highlight"], ["ul", "underline", "Underline"], ["st", "strike", "Strike"]], o.hl.mode, mode => pen.set("hl", { mode })), o.hl.mode === "text" ? colours("marks", o.hl.c, c => pen.set("hl", { c })) : colours("pens", o.hl.line, c => pen.set("hl", { line: c }))];
+    if (tool === "free") row = [seg([["hand", "free", "Freehand"], ["line", "line", "Straight"], ["box", "rect", "Box"]], o.free.s, s => pen.set("free", { s })), o.free.s !== "box" && bars([[8, "Narrow"], [12, "Medium"], [20, "Wide"], [32, "Extra wide"]], o.free.w, w => pen.set("free", { w }), o.free.c), colours("marks", o.free.c, c => pen.set("free", { c }))];
     if (tool === "erase") row = [seg([["whole", "eraser", "Whole stroke"], ["part", "free", "Only where I rub"]], o.erase.part ? "part" : "whole", v => pen.set("erase", { part: v === "part" })), dots([[5, "Small"], [9, "Medium"], [18, "Large"]], o.erase.r, r => pen.set("erase", { r }), "currentColor"), this.#check("Highlighter only", o.erase.only, v => pen.set("erase", { only: v }))];
-    if (tool === "shape") row = [seg([["rect", "rect", "Box"], ["oval", "oval", "Circle"], ["line", "line", "Line"], ["arrow", "arrow", "Arrow"]], o.shape.s, s => pen.set("shape", { s })), dots([[0.8, "Fine"], [1.6, "Medium"], [3, "Bold"]], o.shape.w, w => pen.set("shape", { w }), o.shape.c), colours(PENS, o.shape.c, c => pen.set("shape", { c })), (o.shape.s === "rect" || o.shape.s === "oval") && this.#check("Fill", o.shape.f, f => pen.set("shape", { f }))];
+    if (tool === "shape") row = [seg([["rect", "rect", "Box"], ["oval", "oval", "Circle"], ["line", "line", "Line"], ["arrow", "arrow", "Arrow"]], o.shape.s, s => pen.set("shape", { s })), dots([[0.8, "Fine"], [1.6, "Medium"], [3, "Bold"]], o.shape.w, w => pen.set("shape", { w }), o.shape.c), colours("pens", o.shape.c, c => pen.set("shape", { c })), (o.shape.s === "rect" || o.shape.s === "oval") && this.#check("Fill", o.shape.f, f => pen.set("shape", { f }))];
     if (tool === "text") {
       this.bar ||= new TextBar({
         rich: () => pen.editor?.rich, look: x => pen.look(x), para: x => (pen.editor?.para ? pen.editor.para(x) : pen.editor?.rich.para(x)), done: () => pen.endText(), setup: () => this.pageSetup(this.view.pages.indexOf(pen.editor?.page)),
-        colours: () => o.colors, addColour: c => { if (!o.colors.includes(c) && !PENS.includes(c)) pen.set("colors", [...o.colors, c].slice(-4)); },
+        colours: () => o.colors, addColour: c => { if (!o.colors.includes(c) && !kit.pens.includes(c)) pen.set("colors", [...o.colors, c].slice(-4)); },
+        standard: () => this.#standard(),
       });
-      if (!ed) this.bar.show("", { b: o.text.b, i: o.text.i, u: o.text.u, ff: o.text.ff || FIRST, fs: o.text.fs, c: o.text.bg ? o.text.c : ink(o.text.c), bg: o.text.bg, a: "" }, page);
+      if (!ed) this.bar.show("", { b: o.text.b, i: o.text.i, u: o.text.u, ff: o.text.ff || FIRST, fs: o.text.fs, c: o.text.bg ? o.text.c : ink(o.text.c), bg: o.text.bg, a: "", std: pen.isStandard }, page);
       if (this.optRow.firstChild !== this.bar.el) fill(this.optRow, this.bar.el); // else its place stays as it is
     }
     this.dock.classList.toggle("typing", !!ed);
@@ -447,6 +469,7 @@ export class Reader {
     fill(this.doneSlot, ed && [this.bar.more, this.bar.done]);
     if (ed) this.#typing();
     if (tool === "text") { this.dock.classList.remove("quiet"); this.root.dataset.tool = tool; return; }
+    if (tool === "cursor") row = [h("span.hint", "Drag over the words you want to select")];
     if (tool === "lasso") row = [h("span.hint", "Circle drawings to move, resize, recolour or copy them"), pen.canPaste && h("button.plain.small", { type: "button", onclick: () => pen.paste() }, "Paste")];
     fill(this.optRow, ...row.filter(Boolean));
     this.dock.classList.toggle("quiet", !row.length);
@@ -461,7 +484,6 @@ export class Reader {
     this.fingerNote = this.say(pen.fingerDraws ? "Your finger draws. Two fingers move the page." : pen.penSeen ? "Your finger moves the page. The pencil draws." : "Your finger moves the page. A pencil draws.");
   }
   #check(label, on, set) { return h("label.check", h("input", { type: "checkbox", checked: on, onchange: e => set(e.target.checked) }), h("span", label)); }
-  #mixer(pick) { return h("label.mix", { title: "Another colour" }, h("input", { type: "color", "aria-label": "Another colour", onchange: e => pick(e.target.value.toUpperCase()) })); }
   #undoState() { if (!this.undoBtn) return; const ed = this.pen.editor; this.undoBtn.disabled = this.steps[0].disabled = !(this.model.canUndo || ed?.canUndo); this.redoBtn.disabled = this.steps[1].disabled = !(ed ? ed.canRedo : this.model.canRedo); }
   #undo(redo) {
     if (this.pen.editor?.undo(redo)) return this.#undoState(); // step by step while somebody types
@@ -529,7 +551,7 @@ export class Reader {
     const sw = (list, run) => list.map(c => h("button.dot", { type: "button", "aria-label": `Colour ${c}`, style: { "--c": inkOn(pen.sel?.page, c) }, onclick: () => run(c) }));
     if (pen.textSel) {
       const t = pen.textSel;
-      fill(pop, ...sw(MARKERS, c => pen.markText("hl", c)), h("i.sep"), act("underline", "Underline", () => pen.markText("ul", pen.opts.hl.line)), act("strike", "Strike through", () => pen.markText("st", pen.opts.hl.line)), act("copy", "Copy", () => { this.#copy(t.geo.slice(t.a, t.b)); pen.clearText(); }), act("search", "Search all PDFs for this", () => { const q = t.geo.slice(t.a, t.b); pen.clearText(); this.tabs.library("search", q); }));
+      fill(pop, ...sw(kit.marks, c => pen.markText("hl", c)), h("i.sep"), act("underline", "Underline", () => pen.markText("ul", pen.opts.hl.line)), act("strike", "Strike through", () => pen.markText("st", pen.opts.hl.line)), act("copy", "Copy", () => { this.#copy(t.geo.slice(t.a, t.b)); pen.clearText(); }), act("search", "Search all PDFs for this", () => { const q = t.geo.slice(t.a, t.b); pen.clearText(); this.tabs.library("search", q); }));
       this.popAt = () => { const b = t.quads.map(q => this.view.boxOnSheet(t.page, [Math.min(q[0], q[6], q[2], q[4]), Math.min(q[1], q[3], q[5], q[7]), Math.max(q[0], q[2], q[4], q[6]), Math.max(q[1], q[3], q[5], q[7])])); return b.reduce((a, c) => [Math.min(a[0], c[0]), Math.min(a[1], c[1]), Math.max(a[2], c[2]), Math.max(a[3], c[3])]); };
       this.#grabs(t);
     } else if (pen.crop) {
@@ -547,7 +569,7 @@ export class Reader {
       this.#grabs(null);
     } else if (pen.sel) {
       const objs = pen.sel.ids.map(i => this.model.get(i)), hl = objs.every(o => o.k === "hl" || (o.k === "mark" && o.m === "hl"));
-      fill(pop, ...(objs.some(o => o.c) ? [...sw(hl ? MARKERS : PENS, c => pen.recolor(c)), h("i.sep")] : []), act("duplicate", "Duplicate", () => pen.duplicate()), act("copy", "Copy", () => { pen.copySel(); toast("Copied. Paste it on any page or in another PDF."); this.#bars(); }), act("trash", "Delete", () => pen.deleteSel()));
+      fill(pop, ...(objs.some(o => o.c) ? [...sw(hl ? kit.marks : kit.pens, c => pen.recolor(c)), h("i.sep")] : []), act("duplicate", "Duplicate", () => pen.duplicate()), act("copy", "Copy", () => { pen.copySel(); toast("Copied. Paste it on any page or in another PDF."); this.#bars(); }), act("trash", "Delete", () => pen.deleteSel()));
       this.popAt = () => { const s = pen.box?.style; return s ? [parseFloat(s.left), parseFloat(s.top), parseFloat(s.left) + parseFloat(s.width), parseFloat(s.top) + parseFloat(s.height)] : null; };
       this.#grabs(null);
     } else { this.popAt = null; this.#grabs(null); }
@@ -592,7 +614,7 @@ export class Reader {
   #objectMenu({ page, o }) {
     const { pen, pop } = this, act = (name, label, run) => btn(name, label, () => { this.#hidePop(); run(); });
     if (o.k === "text") { pen.setTool("lasso"); pen.select({ page, ids: [o.id] }); return; }
-    fill(pop, ...(o.m === "hl" || (o.k === "hl" && o.w > 3) ? MARKERS : PENS).map(c => h("button.dot", { type: "button", "aria-label": `Colour ${c}`, style: { "--c": inkOn(page, c) }, onclick: () => { this.#hidePop(); this.model.apply(pen.kin(o).map(x => ({ id: x.id, to: { ...x, c: inkOn(page, c) } }))); } })), h("i.sep"), o.t && act("copy", "Copy text", () => this.#copy(o.t)), act("trash", "Remove", () => this.model.remove(...pen.kin(o).map(x => x.id))));
+    fill(pop, ...(o.m === "hl" || (o.k === "hl" && o.w > 3) ? kit.marks : kit.pens).map(c => h("button.dot", { type: "button", "aria-label": `Colour ${c}`, style: { "--c": inkOn(page, c) }, onclick: () => { this.#hidePop(); this.model.apply(pen.kin(o).map(x => ({ id: x.id, to: { ...x, c: inkOn(page, c) } }))); } })), h("i.sep"), o.t && act("copy", "Copy text", () => this.#copy(o.t)), act("trash", "Remove", () => this.model.remove(...pen.kin(o).map(x => x.id))));
     this.popAt = () => this.view.boxOnSheet(page, bounds(o));
     pop.hidden = false;
     this.#placePop();
@@ -631,7 +653,7 @@ export class Reader {
     this.model.apply([...(text ? [{ id: text.id, to: text }] : []), { id: `pg:${key}`, to: { k: "pg", p: key, tpl, ...(pc && { pc }), ...(text && { fl: text.id }), wd, ht: high, pos: posAfter(pages, at) } }]);
     this.view.goTo(at + 1, { smooth: true });
     if (text) { if (write && !isTouch) this.pen.editFlow(this.view.pages[at + 1]); return key; }
-    if (write && this.pen.opts.tool === "read") this.pen.setTool("pen");
+    if (write && this.pen.reads) this.pen.setTool("pen");
     return key;
   }
   async #askPaper(at) {
@@ -976,9 +998,9 @@ export class Reader {
       else if (k === "d" && pen.sel) { did(); pen.duplicate(); }
       return;
     }
-    const tool = { v: "read", p: "pen", h: "hl", f: "free", e: "erase", l: "lasso", s: "shape", t: "text" }[k];
+    const tool = { v: "read", i: "cursor", p: "pen", h: "hl", f: "free", e: "erase", l: "lasso", s: "shape", t: "text" }[k];
     if (tool && !e.altKey) { did(); pen.setTool(tool); }
-    else if (e.key === "Escape") { did(); if (!this.finder.hidden) this.#endFind(); else if (pen.crop) pen.endCrop(false); else if (pen.sel || pen.textSel) { pen.select(null); pen.clearText(); } else if (pen.opts.tool !== "read") pen.setTool("read"); }
+    else if (e.key === "Escape") { did(); if (!this.finder.hidden) this.#endFind(); else if (pen.crop) pen.endCrop(false); else if (pen.sel || pen.textSel) { pen.select(null); pen.clearText(); } else if (!this.pop.hidden) this.#hidePop(); else if (pen.opts.tool !== "read") pen.setTool("read"); }
     else if (e.key === "Enter" && pen.crop) { did(); pen.endCrop(); }
     else if ((e.key === "Delete" || e.key === "Backspace") && pen.sel) { did(); if (!pen.picture?.fx) pen.deleteSel(); }
     else if (e.key === " ") { did(); pen.space = true; view.host.classList.add("hand"); }

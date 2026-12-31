@@ -292,6 +292,7 @@ body.drop::after { content: "Drop PDFs or folders to add them"; position: fixed;
 .set > span { flex: 1; }
 .set b, .set small { display: block; font-weight: 500; }
 .set small { font-weight: 400; max-width: 56ch; }
+.set .sample { display: inline-block; margin-top: 5px; padding: 3px 10px; border-radius: 5px; box-shadow: 0 0 0 1px var(--rule); }
 .set select { max-width: 210px; min-height: 42px; padding: 0 10px; border: 1.5px solid var(--rule); border-radius: 7px; background: var(--paper); }
 .switch { appearance: none; flex: none; width: 50px; height: 30px; margin: 0; border-radius: 15px; background: var(--rule); position: relative; cursor: pointer; transition: background .15s; }
 .switch::after { content: ""; position: absolute; top: 3px; left: 3px; width: 24px; height: 24px; border-radius: 50%; background: #fff; box-shadow: 0 1px 3px rgba(0, 0, 0, .3); transition: transform .15s; }
@@ -395,6 +396,25 @@ body.drop::after { content: "Drop PDFs or folders to add them"; position: fixed;
 .mix { position: relative; width: 34px; height: 38px; display: grid; place-content: center; cursor: pointer; }
 .mix::before { content: ""; width: 23px; height: 23px; border-radius: 50%; background: conic-gradient(#f44, #fd3, #4c4, #3cf, #44f, #f4c, #f44); }
 .mix input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
+.swatches .mix::before { background: conic-gradient(#f44, #fd3, #4c4, #3cf, #44f, #f4c, #f44); box-shadow: none; }
+.mix.off { opacity: .3; pointer-events: none; }
+/* The five places for colours, and what can be put there */
+.case { padding: 0 8px 6px; }
+.five { display: flex; justify-content: space-between; }
+.five .dot { width: 50px; height: 50px; border-radius: 11px; color: var(--pencil); }
+.five .dot::before { width: 34px; height: 34px; }
+.five .free::before { grid-area: 1 / 1; background: none; box-shadow: none; border: 1.5px dashed var(--pencil); opacity: .55; }
+.five .free .ic { grid-area: 1 / 1; place-self: center; }
+.five .on { background: var(--wash); box-shadow: inset 0 0 0 2px var(--act); }
+.casehint { margin: 9px 2px 10px; min-height: 42px; font-size: 14px; line-height: 1.5; color: var(--pencil); }
+.casemore { display: grid; grid-template-columns: repeat(auto-fill, minmax(42px, 1fr)); padding-top: 6px; border-top: 1px solid var(--rule); }
+.casemore :is(.dot, .mix) { width: auto; height: 42px; border-radius: 9px; }
+.casemore :is(.dot, .mix)::before { width: 27px; height: 27px; }
+.casemore .dot.on { box-shadow: inset 0 0 0 2px var(--act); }
+.casemore .dot:disabled { opacity: .22; }
+.casefoot { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 44px; margin-top: 6px; }
+.casefoot .plain { display: flex; align-items: center; gap: 7px; }
+.casefoot .linky { min-height: 44px; margin-inline-start: auto; font-size: 14px; }
 .step { display: flex; align-items: center; }
 .step b { min-width: 26px; text-align: center; font-variant-numeric: tabular-nums; }
 .step .ib { width: 38px; }
@@ -405,7 +425,9 @@ body.drop::after { content: "Drop PDFs or folders to add them"; position: fixed;
 .textbar .ib.on { color: var(--onswipe); }
 .textbar .ib.on::before { content: ""; position: absolute; z-index: -1; inset: 5px 3px; background: var(--swipe); border-radius: 3px 9px 4px 8px / 9px 4px 8px 3px; transform: skewX(-5deg) rotate(-.5deg); }
 .textbar .tinted::after { content: ""; position: absolute; bottom: 6px; left: 50%; width: 18px; height: 3.5px; margin-left: -9px; border-radius: 2px; background: var(--tip); box-shadow: 0 0 0 .5px var(--shade); }
-.textbar .check, .textbar .hint { margin-inline: 8px; }
+.textbar .hint { margin-inline: 8px; }
+.std { display: flex; align-items: center; gap: 6px; height: 36px; margin-inline: 6px; padding: 0 11px 0 8px; border: 1.5px solid var(--rule); border-radius: 7px; font-size: 14px; font-weight: 500; white-space: nowrap; }
+.std.on { color: var(--onswipe); background: var(--swipe); border-color: transparent; }
 .combo { display: flex; align-items: center; justify-content: space-between; gap: 5px; height: 36px; padding: 0 8px 0 11px; border: 1.5px solid var(--rule); border-radius: 7px; font-size: 14px; white-space: nowrap; margin-inline-end: 4px; }
 .combo span { overflow: hidden; text-overflow: ellipsis; }
 .combo.style { width: 106px; }
@@ -745,6 +767,22 @@ legend { padding: 0; margin-bottom: 2px; font-weight: 600; font-size: 14px; }
 /* ---------- tablet ---------- */
 @media (max-width: 1180px) { .seg span { display: none; } .seg button { padding: 0 11px; } }
 @container reader (max-width: 1180px) { .seg span { display: none; } .seg button { padding: 0 11px; } }
+/* Held upright there is no room for the colours beside the tools: what a tool can do gets a row of its own */
+@container reader (min-width: 1001px) and (max-width: 1120px) { .tools .ib { width: 39px; } }
+@container reader (min-width: 701px) and (max-width: 1000px) {
+  .dock { flex-wrap: wrap; overflow-x: hidden; padding: 0 env(safe-area-inset-right) 0 env(safe-area-inset-left); }
+  .tools, .opts, .dock.typing .opts { flex: 1 0 100%; }
+  .tools { padding-inline: 8px; }
+  .opts { min-height: 48px; margin: 0; padding: 0 16px; border: 0; border-top: 1px solid var(--rule); overflow-x: auto; scrollbar-width: none; }
+  .opts::-webkit-scrollbar { display: none; }
+  .dock.typing .tools { flex: 1 1 0; }
+  .dock.typing .opts { order: 1; margin: 0; padding: 0 26px 0 10px; }
+  .dock.typing .textbar .ib { width: 38px; }
+  /* one PDF above the other, and a keyboard on the screen: one row has to do */
+  .overkeys .stacked .dock.typing { flex-wrap: nowrap; }
+  .overkeys .stacked .dock.typing .tools { flex: none; }
+  .overkeys .stacked .dock.typing .opts { order: 0; flex: 1 1 0; border: 0; }
+}
 @media (max-width: 1080px) { .newfold { width: 44px; padding: 0; } .newfold span { display: none; } }
 /* The bar for selected PDFs has no room beside its title: what can be done with them goes into a second row, with the words below the signs */
 @media (max-width: 1080px) {
@@ -844,6 +882,9 @@ body.paired #reader.stacked { grid-template: auto minmax(0, var(--one, 1fr)) 13p
   .roomy, .selects { display: none; }
   .newfold { border: 0; margin: 0; }
   .topbar h1 { font-size: clamp(18px, 5.6vw, 23px); }
+  .topbar:has(.lockbtn) { gap: 0; } /* one more button, and still the title in one line */
+  .topbar:has(.lockbtn) :is(.ib, .state, .newfold) { width: 40px; min-width: 40px; padding: 0; }
+  .topbar:has(.lockbtn) h1 { font-size: clamp(17px, 5.1vw, 23px); }
   .topbar:not(.picks) h1 { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; white-space: normal; overflow-wrap: anywhere; line-height: 1.15; }
   .folders { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px 10px; }
   .fopen { padding-inline-start: 12px; }
@@ -887,7 +928,7 @@ body.paired #reader.stacked { grid-template: auto minmax(0, var(--one, 1fr)) 13p
   .desk { grid-row: 3; }
   .dock { grid-row: 4; flex-direction: column-reverse; align-items: stretch; overflow: visible; padding: 0 0 env(safe-area-inset-bottom); border-bottom: 0; }
   .tools { justify-content: space-between; padding: 0 4px; overflow-x: auto; scrollbar-width: none; }
-  .tools .ib { width: 38px; flex: 1 0 32px; }
+  .tools .ib { width: 38px; flex: 1 0 30px; }
   .tools .sep { display: none; }
   .opts { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; margin: 0; padding: 4px 12px; min-height: 48px; border: 0; border-bottom: 1px solid var(--rule); }
   .opts > * { flex: none; }

@@ -21,9 +21,11 @@ import { renameOne, renameMany, nameAll, wantsName } from "./naming.js";
 import { shrinker, chooseSize, askSmaller } from "./shrink.js";
 import { hasBoxes } from "./paper.js";
 import { tags } from "./tags.js";
+import { kit } from "./kit.js";
+import { FACES, family } from "./type.js";
 import { flag, editTag, tagPdfs, choosePdfs } from "./tagging.js";
 
-export const VERSION = "2.2";
+export const VERSION = "2.3";
 export const HOME = "InkShelf Drive"; // the library, with its folders
 const SHOWN = 200; // search results on one screen
 const urls = new Map(); // cover pictures
@@ -38,6 +40,7 @@ const picture = src => new Promise(ok => { // resolves with the loaded picture, 
   im.onerror = () => end(null);
   im.src = url;
 });
+const sample = t => { document.fonts.load(`12px ${family(t.ff)}`, "A").catch(() => {}); return h("span.sample", { style: { fontFamily: family(t.ff), fontSize: `${Math.min(22, Math.max(12, t.fs))}px`, color: t.c, background: t.bg || "#fff", fontWeight: t.b ? 700 : 400, fontStyle: t.i ? "italic" : "", textDecoration: `${t.u ? "underline " : ""}${t.s ? "line-through" : ""}` } }, `${FACES[t.ff].name} ${t.fs}`); }; // how new text boxes begin
 const visible = el => { const r = el.isConnected && el.getBoundingClientRect(); return !!r && r.bottom > -700 && r.top < innerHeight + 700; };
 
 const dyed = (el, c) => { if (c) { el.classList.add("dyed"); el.style.setProperty("--tint", c); } return el; }, dye = (el, id) => dyed(el, lib.folders.get(id)?.color); // a folder in its colour
@@ -70,7 +73,7 @@ export class Shelf {
     lib.on("change", soon); lib.on("text", soon); tags.on("change", soon);
     const side = () => { if (due) return; due = true; calm(() => { due = false; this.#rail(); this.#chip(); }); };
     sync.on("status", side); indexer.on("change", side);
-    for (const x of [backup, lock]) x.on("change", () => { side(); if (this.view === "settings") soon(); });
+    for (const x of [backup, lock, kit]) x.on("change", () => { side(); if (this.view === "settings") soon(); });
     let warned = 0; // a backup that runs by itself and fails must not fail quietly
     for (const x of [backup, lock]) x.on("change", () => { if (!backup.error || !backup.alone || backup.busy || lock.locked || Date.now() - warned < 20 * 36e5) return; warned = Date.now(); seen(() => { if (backup.error && this.view !== "settings") toast(`Backup: ${backup.error}`, { kind: "bad", ms: 20000, action: "Settings", run: () => this.pdfs.library("settings") }); }); });
     sync.on("progress", id => this.#tileStatus(id));
@@ -815,7 +818,8 @@ export class Shelf {
         flip("wide", "Fit to width", "When you scroll up and down, a page is as wide as the screen"),
         flip("stopWide", "Lock at page width", "Zooming in or out stops there first. Zoom further to go on"),
         flip("autoToc", "Make contents by itself", "For every PDF you open that has no table of contents, from its headings or slide titles")),
-      sec("Writing", pick("finger", "Draw with finger", [["auto", "Until I use a pencil"], ["both", "Also with a pencil"], ["off", "Never"]], "When it does not draw, your finger moves the page")),
+      sec("Writing", pick("finger", "Draw with finger", [["auto", "Until I use a pencil"], ["both", "Also with a pencil"], ["off", "Never"]], "When it does not draw, your finger moves the page"),
+        kit.text ? act("New text boxes", ["They all begin like this", h("br"), sample(kit.text)], "Remove", () => { const was = kit.text; kit.put("text", null); toast("New text boxes look like the one you used last", { action: "Undo", run: () => kit.put("text", was) }); }) : h(".set", h("span", h("b", "New text boxes"), h("small", "They look like the one you used last. To have them always begin the same way, tap Set as default in the bar for text")))),
       sec("Text recognition and search",
         pick("ocrLang", "Language of scans", [["tha+eng", "Thai and English"], ["eng", "English only"]]),
         pick("ocrEngine", "Method", [["device", "On this device"], ["drive", "Google Drive OCR"]], "Drive is better for Thai but needs internet and only finds the page"),

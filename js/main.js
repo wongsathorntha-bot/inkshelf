@@ -17,6 +17,7 @@ import { shrinker } from "./shrink.js";
 import { nameAll } from "./naming.js";
 import { overKeyboard } from "./keyboard.js";
 import { backup } from "./backup.js";
+import { kit } from "./kit.js";
 import { backupNow } from "./backupview.js";
 
 const rest = () => shrinker.run().then(() => nameAll()).then(() => indexer.run()); // what is left to do while nobody reads
@@ -45,7 +46,7 @@ async function unfold(entries, path = "", out = []) {
 // Just signed in: whose Drive is it, and does this device stay signed in?
 async function welcomeBack(quiet) {
   const { user } = await drive.about(), other = await auth.remember(user.emailAddress);
-  if (other) { await sync.newAccount(); await backup.forget(); }
+  if (other) { await sync.newAccount(); await backup.forget(); await kit.newAccount(); }
   await connection.settle().catch(e => console.warn("the lasting connection could not be stored", e)); // without the hidden folder everything else still works
   if (quiet) return;
   toast(`Signed in as ${user.emailAddress}`);
@@ -58,7 +59,7 @@ async function boot() {
   applyTheme();
   overKeyboard();
   matchMedia("(prefers-color-scheme: dark)").addEventListener("change", applyTheme);
-  await Promise.all([auth.load(), lib.load(), tags.load(), lock.load(), backup.load()]);
+  await Promise.all([auth.load(), lib.load(), tags.load(), lock.load(), backup.load(), kit.load()]);
 
   let wanted = ""; // "Open with InkShelf" in Google Drive: remembered while signing in
   try {
@@ -83,6 +84,7 @@ async function boot() {
   if (back.ok && !back.side) await hello();
   sync.start();
   backup.start();
+  kit.start();
   // Without a lasting key: renew the hour, unnoticed or with a short trip to Google when nothing is open
   const again = async () => { if (!document.hidden && auth.expired && !(await auth.quietly()) && !tabs.front && !document.querySelector("dialog, .menu")) await auth.trip(); };
   if (!isWebKit) again();
@@ -150,4 +152,4 @@ addEventListener("unhandledrejection", e => { if (e.reason?.name === "AuthNeeded
 boot().catch(e => { console.error(e); document.getElementById("splash")?.replaceChildren(h("p", e.message), h("button.primary", { type: "button", onclick: () => location.reload() }, "Try again")); });
 
 // For looking into problems from the console
-self.inkshelf = { db, settings, auth, lock, backup, lib, sync, indexer, shrinker, tabs, get reader() { return tabs.reader; }, get shelf() { return shelf; } };
+self.inkshelf = { db, settings, auth, lock, backup, lib, kit, sync, indexer, shrinker, tabs, get reader() { return tabs.reader; }, get shelf() { return shelf; } };

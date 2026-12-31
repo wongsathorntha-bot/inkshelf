@@ -2,6 +2,7 @@
 import { h, clamp } from "./util.js";
 import { NOTE_FONT, LINE, boxHeight, boxPoint, frameOf } from "./objects.js";
 import { inkOn } from "./inks.js";
+import { kit } from "./kit.js";
 import { RichEditor } from "./editor.js";
 import { needsRich, layoutBox, boxLine, baseOfBox } from "./rich.js";
 import { fromPlain, tidy, plain, textOf, clean, boldIn } from "./blocks.js";
@@ -48,9 +49,13 @@ export class BoxEditor {
     rich.dress();
     rich.show(bl, now.from, now.to);
     rich.focus();
-    Object.assign(this.pen.opts.text, { ff: o.ff || FIRST, fs: this.want, c: inkOn(null, o.c), bg: o.bg || "" });
+    this.pen.used({ ff: o.ff || FIRST, fs: this.want, c: inkOn(null, o.c), bg: o.bg || "" });
     this.place();
     this.pen.emit("typing");
+  }
+  get format() { // how the text at the cursor looks, see kit.js
+    const { o, at } = this, x = this.rich.state();
+    return { ff: x.ff, fs: Math.abs(x.fs - o.fs) < 0.2 ? this.want : x.fs, c: inkOn(null, x.c || o.c), bg: o.bg || (at && kit.text?.bg), b: x.b, i: x.i, u: x.u, s: x.s, a: x.a, sp: at ? kit.text?.sp : x.sp }; // beside a picture there is no background and no line spacing
   }
   para(change) { // the paragraphs that are chosen, else all of them
     const { rich } = this;

@@ -230,6 +230,8 @@ export class Viewer extends Emitter {
   #resized() {
     if (!this.pages.length || this.closed || this.nap) return;
     this.land();
+    const { slid = 0 } = this;
+    this.slid = 0;
     const keep = this.rest || this.#anchor(), across = this.flow === "x", keys = across && document.documentElement.classList.contains("overkeys"), fitted = !keys && this.fitted; // where it was before: the browser may already have moved the pages. A keyboard on the screen does not make them smaller
     this.halt();
     if (across) this.#own(this.pages.find(p => p.key === keep?.key));
@@ -237,8 +239,10 @@ export class Viewer extends Emitter {
     if (fitted) this.S = this.#sized(fitted); else if (across) this.S = Math.max(this.S, this.least);
     this.layout();
     this.#restore(keep);
+    if (slid && !across && this.scroll.scrollTop > 1) this.scroll.scrollTop += slid;
     this.#visible();
   }
+  slide(d) { this.slid = (this.slid || 0) + d; } // a row of the toolbar has come or gone above, so high. With the next change of the size the page goes back to where it was on the screen
   // The size that pages have when a PDF is opened
   #fitScale() { return this.flow === "x" ? this.#fitOf(this.#here) : this.full && this.up === 1 ? this.#pageWide() : this.#usual(); }
   #usual() { // in a column one page is as wide as the screen, but on a large one not larger than is good to read, and without a narrow strip beside it. Several pages at once fit on it as a whole

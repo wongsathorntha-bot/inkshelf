@@ -149,7 +149,7 @@ export class RichEditor extends Emitter {
       if (order(from, to)) return { blocks: restyle(bl, from, to, change) };
       const [b, i] = from, t = bl[b], held = textOf(t)[i - 1] === HOLD;
       if (held) return { blocks: restyle(bl, [b, i - 1], from, change) };
-      return insert(bl, from, [{ r: [[HOLD, change({ ...styleAt(bl, from) }, t)]] }]);
+      return insert(bl, from, [{ ...t, r: [[HOLD, change({ ...styleAt(bl, from) }, t)]] }]); // an empty line stays centred, or a heading
     });
   }
   toggle(k) { // b, i, u or s
