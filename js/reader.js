@@ -503,7 +503,7 @@ export class Reader {
       { icon: "image", label: "On this page", hint: boxed ? "Into the free picture boxes" : "Then move, crop or merge it", run: async () => { const files = await chooseFiles({ accept: "image/*", multiple: boxed }); if (files.length && !this.closed) this.#put(files); } },
       { icon: "imagepage", label: "As the next page", hint: "Every picture becomes a page to write on", run: () => this.picturePages(chooseFiles({ accept: "image/*", multiple: true }), at) },
       { icon: "camera", label: "Photo as the next page", run: () => this.picturePages(takePhoto(), at) },
-      { icon: "paste", label: "Paste as the next page", hint: "The picture you copied becomes a page", run: () => this.picturePages(this.#pasted(), at) },
+      { icon: "paste", label: "Paste as the next page", hint: "The picture you copied becomes a page", run: () => this.picturePages(this.#pasted(() => this.picturePages(chooseFiles({ accept: "image/*", multiple: true }), at)), at) },
     ], { title: "Insert a picture" });
   }
   // Pictures that become pages of their own. files: a promise, because choosing them has to start with the tap itself
@@ -525,12 +525,12 @@ export class Reader {
   }
   // ---------- pasting with a button ----------
   // What was copied last: in this app, or a picture from any other one. It has to begin with the tap itself, so nothing is waited for before
-  async #pasted() {
+  async #pasted(choose) { // choose: what to do when nothing arrives, with pictures from the photo library
     const { pen } = this;
     if (pen.copiedHere && pen.hasPicture) return pen.copiedPictures();
     const { files, why } = await copied();
     if (!files.length && why !== "no" && pen.hasPicture) return pen.copiedPictures();
-    if (!files.length) nothing(why);
+    if (!files.length) nothing(why, choose);
     return files;
   }
   async pasteHere(at) {
@@ -541,7 +541,7 @@ export class Reader {
     if (this.closed) return;
     if (files.length) return this.#put(files, at);
     if (why !== "no" && pen.canPaste) return pen.paste(at);
-    nothing(why);
+    nothing(why, async () => { const files = await chooseFiles({ accept: "image/*", multiple: true }); if (files.length && !this.closed) this.#put(files, at); });
   }
   #held({ at, x, y }) { // held still on an empty place, or the right mouse button
     menu({ left: x, right: x, top: y - 4, bottom: y + 4 }, [
@@ -560,10 +560,11 @@ export class Reader {
     const b = this.view.boxes(page)[i], sc = this.view.scroll;
     if (!b) return;
     const r = this.view.boxOnSheet(page, b.rect), o = sc.getBoundingClientRect(), x = clamp((r[0] + r[2]) / 2 - sc.scrollLeft, 0, sc.clientWidth) + o.left, y = clamp((r[1] + r[3]) / 2 - sc.scrollTop, 0, sc.clientHeight) + o.top;
+    const choose = async () => this.#fill(await chooseFiles({ accept: "image/*", multiple: true }), page, i);
     menu({ left: x - 110, right: x + 110, top: y - 24, bottom: y + 30 }, [
       { icon: "camera", label: "Take a photo", run: async () => this.#fill(await takePhoto(), page, i) },
-      { icon: "image", label: "Choose pictures", hint: "Several at once also fill the next boxes", run: async () => this.#fill(await chooseFiles({ accept: "image/*", multiple: true }), page, i) },
-      { icon: "paste", label: "Paste the copied picture", run: async () => this.#fill(await this.#pasted(), page, i) },
+      { icon: "image", label: "Choose pictures", hint: "Several at once also fill the next boxes", run: choose },
+      { icon: "paste", label: "Paste the copied picture", run: async () => this.#fill(await this.#pasted(choose), page, i) },
     ], { title: b.o ? "Another picture" : "Picture box" });
   }
   async #fill(files, page, i) {
