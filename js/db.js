@@ -81,6 +81,8 @@ const DEFAULTS = {
   stack: "auto",         // one above the other: "yes", "no", or "auto" when the screen is higher than wide
   paper: "blank",        // the template used last for a note page
   paperTone: "",         // and its colour: "" white, "y" yellow, "d" dark
+  cover: "",             // the cover of new notebooks, see cover.js. "" none
+  coverDye: "navy",      // and its colour
   finger: "auto",        // a finger draws: "auto" until a pencil is used, "both" also then, "off" never ("on" of older versions is the same as "auto")
   glide: true,           // on an iPad: the system scrolls under a finger while a drawing tool is chosen (see pen.js)
   ocrEngine: "device",   // "device" | "drive"

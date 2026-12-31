@@ -1,6 +1,7 @@
 // Note pages: what is printed on them. Everything is in points and looks the same on the screen, on covers and in the PDF.
 import { label } from "./letters.js";
 import { pdfPath } from "./objects.js";
+import { DYES, cover, isCover, isDeep, dyeOf } from "./cover.js";
 
 const r2 = v => Math.round(v * 100) / 100, MM = 72 / 25.4;
 // The colours of the paper. bg: the paper itself, line: ruling, soft: grids, dot: dots, edge: frames, firm: what divides a page, red: margins, text: labels
@@ -28,7 +29,8 @@ export const GROUPS = [
   ["Music", ["music", "tab"]],
   ["Pictures", ["box12", "box12n", "box22", "box23"]],
 ];
-export const isDark = pc => pc === "d";
+export const isDark = pc => pc === "d" || (!!DYES[pc] && isDeep(pc)); // the colour of a cover counts too
+export const toneOf = pc => TONES[pc || ""] || (DYES[pc] ? { ...TONES[isDeep(pc) ? "d" : ""], bg: dyeOf(pc) } : TONES[""]);
 export const hasBoxes = tpl => !!GRID[tpl];
 
 // ---------- pages with picture boxes ----------
@@ -57,6 +59,7 @@ export const ruled = (tpl, w, ht) => (tpl === "box12n" ? noted(w, ht).step : 0);
 // ---------- drawing ----------
 // Lists what is printed: { path, color, width, dash } is a line (dash: dots at this distance), { path, fill } an area or letters
 export function paper(tpl, w, ht, pc = "") {
+  if (isCover(tpl)) return cover(tpl, w, ht, pc).map(l => ({ ...l, path: l.path.map(r2), ...(l.color && { width: r2(l.width) }) }));
   const T = tpl === "legal" && pc !== "d" ? PAD : TONES[pc] || TONES[""], out = [], words = [], M = 36;
   const add = (path, color, width, dash) => { if (path.length) out.push({ path: path.map(r2), color, width, ...(dash && { dash }) }); };
   const area = ([a, b, c, d], fill) => out.push({ path: [0, a, b, 1, c, b, 1, c, d, 1, a, d, 4].map(r2), fill });
@@ -202,4 +205,4 @@ export function paper(tpl, w, ht, pc = "") {
 }
 // The same for the content of a PDF page
 const rgb = c => [1, 3, 5].map(i => Math.round(parseInt(c.slice(i, i + 2), 16) / 255 * 1000) / 1000).join(" ");
-export const paperPdf = (tpl, w, ht, pc) => paper(tpl, w, ht, pc).map(l => { const d = pdfPath(l.path, (x, y) => [x, ht - y]); return l.fill ? `q ${rgb(l.fill)} rg\n${d}f Q\n` : `q ${rgb(l.color)} RG ${l.width} w ${l.dash ? `1 J [0 ${r2(l.dash)}] 0 d ` : ""}\n${d}S Q\n`; }).join("");
+export const paperPdf = (tpl, w, ht, pc) => paper(tpl, w, ht, pc).map(l => { const d = pdfPath(l.path, (x, y) => [x, ht - y]); return l.fill ? `q ${rgb(l.fill)} rg\n${d}f Q\n` : `q ${rgb(l.color)} RG ${l.width} w ${l.dash ? `1 J [0 ${r2(l.dash)}] 0 d ` : l.round ? "1 J 1 j " : ""}\n${d}S Q\n`; }).join("");

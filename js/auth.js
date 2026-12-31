@@ -25,6 +25,8 @@ const ends = seconds => Date.now() + (+seconds || 3600) * 1000;
 const NOBOX = "Google Drive access was not allowed. Sign in again and tick every box on Google's page.";
 
 class Auth extends Emitter {
+  constructor(side = "") { super(); this.side = side; } // side: another account beside the own one, see backup.js. It has a registration and a key of its own
+  #key(name) { return this.side ? `${this.side}.${name}` : name; }
   cfg = { id: "", secret: "" };
   tok = null; // { access, exp, refresh }
   who = ""; // the account's address: with it Google does not ask which account
@@ -34,10 +36,10 @@ class Auth extends Emitter {
   #tried = 0; // when the hour was last renewed quietly, or that failed
 
   async load() {
-    const site = (self.INKSHELF_CONFIG?.clientId || "").trim(), mine = (await db.get("kv", "oauth")) || {}, same = !site || !mine.id || mine.id === site;
+    const site = this.side ? "" : (self.INKSHELF_CONFIG?.clientId || "").trim(), mine = (await db.get("kv", this.#key("oauth"))) || {}, same = !site || !mine.id || mine.id === site;
     this.cfg = { id: site || mine.id || "", secret: (same && mine.secret) || "" };
-    this.tok = (same && (await db.get("kv", "token"))) || null;
-    this.who = (await db.get("kv", "who")) || "";
+    this.tok = (same && (await db.get("kv", this.#key("token")))) || null;
+    this.who = (await db.get("kv", this.#key("who"))) || "";
   }
   get inSite() { return isClient((self.INKSHELF_CONFIG?.clientId || "").trim()); } // the Client ID is part of this copy of the app
   get configured() { return isClient(this.cfg.id); }
@@ -58,39 +60,41 @@ class Auth extends Emitter {
   }
   async configure(id, secret) {
     this.cfg = { id: id.trim(), secret: secret.trim() };
-    await db.put("kv", "oauth", this.cfg);
+    await db.put("kv", this.#key("oauth"), this.cfg);
   }
   async #save(tok) {
     this.tok = tok;
-    if (tok) { await db.put("kv", "token", tok); try { localStorage.removeItem(NOQUIET); } catch {} } else await db.del("kv", "token");
+    if (tok) { await db.put("kv", this.#key("token"), tok); if (!this.side) try { localStorage.removeItem(NOQUIET); } catch {} } else await db.del("kv", this.#key("token"));
     this.emit("change");
   }
   // Remembers whose Drive this is. True when it is another account than before.
   async remember(email) {
     const other = !!this.who && this.who !== email;
-    if (this.who !== email) await db.put("kv", "who", (this.who = email));
+    if (this.who !== email) await db.put("kv", this.#key("who"), (this.who = email));
     return other;
   }
 
   async #address(state, { quiet, verifier }) {
-    const p = new URLSearchParams({ client_id: this.cfg.id, redirect_uri: this.redirectUri, scope: SCOPE, state, include_granted_scopes: "true" });
+    const p = new URLSearchParams({ client_id: this.cfg.id, redirect_uri: this.redirectUri, scope: this.side ? DRIVE : SCOPE, state, ...(!this.side && { include_granted_scopes: "true" }) });
     if (this.who) p.set("login_hint", this.who);
     if (verifier) {
       const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier)));
-      for (const [k, v] of Object.entries({ response_type: "code", access_type: "offline", prompt: "consent", code_challenge: b64url(digest), code_challenge_method: "S256" })) p.set(k, v);
+      for (const [k, v] of Object.entries({ response_type: "code", access_type: "offline", prompt: this.side ? "select_account consent" : "consent", code_challenge: b64url(digest), code_challenge_method: "S256" })) p.set(k, v);
     } else p.set("response_type", "token");
     if (quiet) p.set("prompt", "none");
     return `${AUTH}?${p}`;
   }
-  async signIn({ quiet = false } = {}) {
+  async signIn({ quiet = false, prove = false } = {}) { // prove: only the account whose library this is counts, see lock.js
     if (!this.configured) throw new Error("This copy of the app needs its one-time setup first.");
     const verifier = !quiet && this.cfg.secret ? b64url(crypto.getRandomValues(new Uint8Array(48))) : "", state = uid(20);
-    localStorage.setItem(PENDING, JSON.stringify({ verifier, state, quiet }));
-    location.assign(await this.#address(state, { quiet, verifier }));
+    localStorage.setItem(PENDING, JSON.stringify({ verifier, state, quiet, prove, side: this.side || undefined }));
+    const to = await this.#address(state, { quiet, verifier });
+    auth.emit("leave");
+    location.assign(to);
   }
 
   // Runs once at start: finishes a sign-in when Google just sent us back here.
-  // { ok } signed in, { error } a text to show, { stray } it came back to another window than the one that asked, {} nothing.
+  // { ok } signed in, { error } a text to show, { stray } it came back to another window than the one that asked, {} nothing. { proved } the account is the one of this library. { side } it was the sign-in of another account, for the backup.
   async finish() {
     const q = new URLSearchParams(location.search), f = new URLSearchParams(location.hash.slice(1));
     const got = q.has("state") && (q.has("code") || q.has("error")) ? q : f.has("state") && (f.has("access_token") || f.has("error")) ? f : null;
@@ -98,6 +102,10 @@ class Auth extends Emitter {
     history.replaceState(null, "", this.redirectUri);
     let want = null;
     try { want = JSON.parse(localStorage.getItem(PENDING)); localStorage.removeItem(PENDING); } catch {}
+    if (want?.side && want.state === got.get("state")) return { side: want.side, ...(await aside.#finish(got, want)) };
+    return this.#finish(got, want);
+  }
+  async #finish(got, want) {
     const mine = want && want.state === got.get("state"), error = got.get("error");
     if (error) {
       if (mine && want.quiet) { localStorage.setItem(NOQUIET, "1"); return {}; } // Google wants to see the person: the button does that
@@ -109,14 +117,29 @@ class Auth extends Emitter {
       if (this.connected) return { ok: true };
       return { stray: got.get("access_token") ? { access: got.get("access_token"), exp: ends(got.get("expires_in")) } : {} };
     }
-    if (got.get("access_token")) { await this.#save({ access: got.get("access_token"), exp: ends(got.get("expires_in")) }); return { ok: true, quiet: want.quiet }; }
+    const done = async tok => {
+      if (this.side) {
+        const who = await this.#account(tok.access);
+        if (who === auth.who) return { error: "That is the account of your library. Choose another one for the backup." };
+        await this.remember(who);
+      }
+      if (want.prove && (await this.#account(tok.access)) !== this.who) return { error: `That is another Google account. Sign in with ${this.masked}.` };
+      await this.#save(tok);
+      return { ok: true, quiet: want.quiet, proved: !!want.prove };
+    };
     try {
+      if (got.get("access_token")) return await done({ access: got.get("access_token"), exp: ends(got.get("expires_in")) });
       const t = await this.#post({ grant_type: "authorization_code", code: got.get("code"), redirect_uri: this.redirectUri, code_verifier: want.verifier });
-      await this.#save({ access: t.access_token, exp: ends(t.expires_in), refresh: t.refresh_token || this.tok?.refresh });
-      return { ok: true };
+      return await done({ access: t.access_token, exp: ends(t.expires_in), refresh: t.refresh_token || this.tok?.refresh });
     } catch (e) {
       return { error: `Google sign-in failed: ${e.message}` };
     }
+  }
+  get masked() { return this.who.replace(/^(.{2})[^@]*/, "$1…"); } // enough to know which account is meant
+  async #account(access) {
+    const r = await fetch("https://www.googleapis.com/drive/v3/about?fields=user", { headers: { Authorization: `Bearer ${access}` } });
+    if (!r.ok) throw new Error(`Google did not say whose account this is (${r.status})`);
+    return (await r.json()).user.emailAddress;
   }
   async #post(body, cfg = this.cfg) {
     let res;
@@ -187,9 +210,9 @@ class Auth extends Emitter {
 
   // Takes over a lasting connection that another device of the same person made. False when it does not work (any more).
   async adopt({ id, secret, refresh } = {}) {
-    if (!secret || id !== this.cfg.id) return false;
+    if (!secret || (id !== this.cfg.id && !this.side)) return false;
     this.cfg = { id, secret };
-    await db.put("kv", "oauth", this.cfg); // also with a dead key: then the next sign-in makes a new one that lasts
+    await db.put("kv", this.#key("oauth"), this.cfg); // also with a dead key: then the next sign-in makes a new one that lasts
     if (!refresh) return false;
     let t;
     try { t = await this.#post({ grant_type: "refresh_token", refresh_token: refresh }); } catch { return false; }
@@ -209,6 +232,7 @@ class Auth extends Emitter {
     await this.configure(id, secret);
     if (refresh) { this.tok = { access: "", exp: 0, refresh }; await this.token(true); } else await this.#save({ access, exp });
   }
-  async disconnect() { await this.#save(null); await db.del("kv", "who"); this.who = ""; }
+  async disconnect() { await this.#save(null); await db.del("kv", this.#key("who")); this.who = ""; }
 }
 export const auth = new Auth();
+export const aside = new Auth("backup"); // the account that keeps the backup, when it is another one

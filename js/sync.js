@@ -182,6 +182,7 @@ class Sync extends Emitter {
     await tags.newAccount();
   }
   async useFolder(root) {
+    if (/^backup/.test((await drive.get(root)).appProperties?.inkshelf)) throw new Error("This folder is the backup. Choose another one.");
     const [data] = await drive.findNamed(DATA_FOLDER, root);
     lib.data = (data || (await drive.createFolder(DATA_FOLDER, root))).id;
     const top = { id: root, name: (await drive.get(root)).name, parent: "" };
@@ -631,7 +632,7 @@ class Sync extends Emitter {
     if (mine) return { doc: mine, copied: false };
     if (lib.folders.has(file.parents?.[0])) return { doc: await this.#file(file), copied: false };
     for (const d of lib.docs.values()) if (d.src === file.id && !d.trash) return { doc: d, copied: false };
-    const meta = { name: file.name, parents: [await this.#real(folder)], appProperties: { src: file.id } };
+    const meta = { name: file.name, parents: [await this.#real(folder)], appProperties: { src: file.id, inkshelf: null, of: null, rev: null, old: null } }; // a copy of a backup is not a backup
     let copy;
     try { copy = await drive.copy(file.id, meta); }
     catch (e) {
@@ -652,8 +653,10 @@ class Sync extends Emitter {
   }
   async rename(doc, name) {
     if (!/\.pdf$/i.test(name)) name += ".pdf";
+    const was = cleanName(doc.name);
     await lib.save(doc, { name, unnamed: undefined, rename: doc.driveId ? name : undefined });
     this.kick();
+    if (was !== cleanName(name)) import("./covers.js").then(c => c.retitle(doc, was)).catch(e => console.warn("the title on the cover", e));
   }
   // Folders and moves show at once and reach Drive with the next round, also after working offline. A place is a folder id, or "" for the top.
   async move(docs, place) {
@@ -665,9 +668,10 @@ class Sync extends Emitter {
     if (list.length) await lib.saveMany(list);
     this.kick();
   }
-  async newFolder(name, place = "", wait) { // wait: it is made in Drive as soon as something in it goes there
+  async newFolder(name, place = "", wait, more) { // wait: it is made in Drive as soon as something in it goes there. more: others follow at once, the last one stores them all
     const f = { id: "L" + uid(12), name, parent: lib.place(place) || lib.root, up: true, ...(wait && { wait }) };
     lib.folders.set(f.id, f);
+    if (more) return f.id;
     await lib.saveFolders();
     this.kick();
     return f.id;

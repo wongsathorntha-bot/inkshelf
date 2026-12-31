@@ -13,6 +13,8 @@ import { Pen } from "./pen.js";
 import { PENS, MARKERS, inkOn } from "./inks.js";
 import { posAfter } from "./model.js";
 import { choosePaper } from "./notebook.js";
+import { askCover, titleBox, titleOf } from "./covers.js";
+import { isCover } from "./cover.js";
 import { shrinker } from "./shrink.js";
 import { frameOf, fitIn, svgD, drawOn, bounds, boxHeight, boxPoint, stacked, NOTE_FONT, LINE, BASE } from "./objects.js";
 import { TextBar } from "./textbar.js";
@@ -22,10 +24,11 @@ import { newFlow, pagesOf, lettersBefore, without, autoInk } from "./flow.js";
 import { askSetup } from "./pagesetup.js";
 import { NAMES, NEWER, paper, hasBoxes, isDark } from "./paper.js";
 import { parseQuery, matches } from "./text.js";
-import { readText, makeCover, needsOcr } from "./search.js";
+import { readText, makeCover, ensureCover, needsOcr } from "./search.js";
 import { Contents } from "./contents.js";
 import { settle, placeFor } from "./textbox.js";
 import { tags } from "./tags.js";
+import { lock } from "./lock.js";
 import { tagPdfs } from "./tagging.js";
 import { nameByItself, tell } from "./naming.js";
 import { uid } from "./util.js";
@@ -131,7 +134,7 @@ export class Reader {
     if (doc.unnamed) tell([await nameByItself(doc, pdf)]);
     const t = await readText(doc, pdf, signal).catch(e => console.warn("text", e));
     if (signal.aborted || !t) return;
-    if (!(await db.get("thumbs", doc.id))) await makeCover(doc, pdf).catch(() => {});
+    await ensureCover(doc, pdf).catch(() => {});
     if (signal.aborted) return;
     this.view.textChanged();
     const scans = t.p.map((x, i) => (needsOcr(x) && !t.o?.[i] ? i : -1)).filter(i => i >= 0);
@@ -232,7 +235,7 @@ export class Reader {
   async #paintOn(c, p, k) { // paper, ink and pictures of a page, on top of what the PDF itself shows
     const ctx = c.getContext("2d");
     ctx.setTransform(k, 0, 0, k, 0, 0);
-    if (p.tpl) for (const l of paper(p.tpl, p.w, p.h, p.pc)) { if (l.fill) { ctx.fillStyle = l.fill; ctx.fill(new Path2D(svgD(l.path))); continue; } ctx.strokeStyle = l.color; ctx.lineWidth = Math.max(l.width, 0.5 / k); ctx.lineCap = l.dash ? "round" : "butt"; ctx.setLineDash(l.dash ? [0, l.dash] : []); ctx.stroke(new Path2D(svgD(l.path))); }
+    if (p.tpl) for (const l of paper(p.tpl, p.w, p.h, p.pc)) { if (l.fill) { ctx.fillStyle = l.fill; ctx.fill(new Path2D(svgD(l.path))); continue; } ctx.strokeStyle = l.color; ctx.lineWidth = Math.max(l.width, 0.5 / k); ctx.lineCap = l.dash || l.round ? "round" : "butt"; ctx.lineJoin = l.round ? "round" : "miter"; ctx.setLineDash(l.dash ? [0, l.dash] : []); ctx.stroke(new Path2D(svgD(l.path))); }
     ctx.setLineDash([]);
     ctx.transform(...p.M);
     await paintPage(ctx, this.model.onPage(p.key), id => sync.picture(this.doc, id));
@@ -245,7 +248,7 @@ export class Reader {
     this.slot = h(".tabslot");
     this.chip = h("button.chip", { type: "button", onclick: e => this.#syncMenu(e.currentTarget) });
     this.pageNo = h("button.pageno", { type: "button", title: "Go to page", onclick: () => this.#goto() });
-    this.head = h("header.rbar", h(".rtop", btn("back", "Library", () => this.tabs.leave()), this.title, h(".grow"), ...(this.steps = [btn("undo", "Undo", () => this.#undo(false), { className: "ib stepbtn", onpointerdown: e => e.preventDefault() }), btn("redo", "Redo", () => this.#undo(true), { className: "ib stepbtn", onpointerdown: e => e.preventDefault() })]), this.chip, this.pageNo, btn("search", "Find in this PDF (Ctrl+F)", () => this.find()), (this.viewBtn = btn(`up${settings.up}`, "View: pages at once, fit to width", e => menu(e.currentTarget, this.#viewItems(), { title: "View" }), { className: "ib roomy" })), !isPhone && btn("split", "Two PDFs side by side", e => this.tabs.beside(e.currentTarget), { className: "ib splitbtn" }), (this.panelBtn = btn("panel", "Pages, contents, bookmarks", () => this.panel())), btn("more", "More", e => this.#more(e.currentTarget)), btn("close", "Close this side", () => this.tabs.single(this.tabs.pair?.find(x => x !== doc.id)), { className: "ib leaveside" })), this.slot);
+    this.head = h("header.rbar", h(".rtop", btn("back", "Library", () => this.tabs.leave()), this.title, h(".grow"), ...(this.steps = [btn("undo", "Undo", () => this.#undo(false), { className: "ib stepbtn", onpointerdown: e => e.preventDefault() }), btn("redo", "Redo", () => this.#undo(true), { className: "ib stepbtn", onpointerdown: e => e.preventDefault() })]), this.chip, this.pageNo, btn("search", "Find in this PDF (Ctrl+F)", () => this.find()), (this.viewBtn = btn(`up${settings.up}`, "View: pages at once, fit to width", e => menu(e.currentTarget, this.#viewItems(), { title: "View" }), { className: "ib roomy" })), (this.flowBtn = btn(settings.flow === "x" ? "sideways" : "updown", "Scroll: up and down, or sideways", e => menu(e.currentTarget, this.#flowItems(), { title: "Scroll" }), { className: "ib roomy" })), !isPhone && btn("split", "Two PDFs side by side", e => this.tabs.beside(e.currentTarget), { className: "ib splitbtn" }), (this.panelBtn = btn("panel", "Pages, contents, bookmarks", () => this.panel())), btn("more", "More", e => this.#more(e.currentTarget)), btn("close", "Close this side", () => this.tabs.single(this.tabs.pair?.find(x => x !== doc.id)), { className: "ib leaveside" })), this.slot);
     this.toolRow = h(".tools", { role: "toolbar", "aria-label": "Tools" });
     this.optRow = h(".opts");
     this.doneSlot = h(".donecell");
@@ -267,7 +270,7 @@ export class Reader {
       pen.on("object", x => this.#objectMenu(x)), pen.on("link", l => this.#follow(l)), pen.on("tap", () => { if (isTouch && this.host.clientWidth < 1100) this.root.classList.toggle("bare"); }),
       pen.on("pencil", () => { if (isTouch && !pen.fingerDraws) this.fingerNote = this.say("Pencil found. Your finger now moves the page.", { action: "Let it draw", run: () => this.#finger(), ms: 7000 }); }),
       pen.on("box", b => this.#boxMenu(b)), view.on("slot", b => this.#boxMenu(b)), view.on("note", n => pen.editNote(n.page, n.i)),
-      pen.on("add", () => this.#chooseLast()), view.on("pulled", () => this.#addLast()), ...["pull", "scroll", "layout", "zoom"].map(k => view.on(k, () => this.#placeAdder())),
+      pen.on("add", () => this.#chooseLast()), view.on("pulled", () => this.#addLast()), view.on("zoom", () => this.#upBtn()), ...["pull", "scroll", "layout", "zoom"].map(k => view.on(k, () => this.#placeAdder())),
       view.on("page", () => { this.#pageNo(); this.savePos(); this.#light(); }), view.on("scroll", () => { if (this.tab === "outline" && !this.side.hidden) this.contents.here(); }), view.on("pages", () => { this.#pageNo(); this.#panelSoon(); this.#light(); }), view.on("scroll", () => this.#placePop()), view.on("zoom", () => this.#placePop()), view.on("stop", on => this.#halted(on)), view.on("ink", ids => { this.#undoState(); this.#inked(ids); if (this.tab !== "outline") this.#panelSoon(); else if (!this.side.hidden) { if (ids.includes("toc")) this.contents.refresh(); else if (ids.some(i => i.startsWith("fl:"))) this.#tocSoon(); } if (pen.boxed && pen.boxed.fit !== this.popFit) this.#popup(); }),
       model.on("change", ({ local }) => { if (local) doc.touched = Date.now(); this.#undoState(); }),
       sync.on("status", () => this.#status()), sync.on("progress", id => id === doc.id && this.#status()), lib.on("change", id => { if (id !== doc.id) return; this.#status(); const name = cleanName(doc.name); if (this.title.textContent !== name) this.title.textContent = name; }),
@@ -325,7 +328,7 @@ export class Reader {
   #addLast() { // pulled past the end and let go: another page like the last one
     if (Date.now() - (this.added || 0) < 500) return;
     this.added = Date.now();
-    const n = this.view.pages.length, { tpl, pp, pc, fl } = this.view.pages[n - 1], like = tpl || pp;
+    const n = this.view.pages.length, { tpl, pp, pc, fl } = this.view.pages[n - 1], like = isCover(tpl || pp) ? "" : tpl || pp; // after a cover comes a page to write on
     if (fl) return void this.#longer(fl, n + 1);
     this.#added(this.addPage(like ? { tpl: NEWER[like] || like, pc } : { tpl: NEWER[settings.paper] || (NAMES[settings.paper] ? settings.paper : "blank"), pc: settings.paperTone }, n - 1, false), n + 1);
   }
@@ -353,7 +356,7 @@ export class Reader {
     this.addedNote = this.say(`Page ${n} added`, { action: "Undo", run: () => { if (model.rev === rev) model.undo(); else toast("The page has changed since. Use Undo in the toolbar."); } });
   }
   async #choose(at, opt) {
-    const p = this.view.pages[at], like = p.tpl || p.pp;
+    const p = this.view.pages[at], like = isCover(p.tpl || p.pp) ? "" : p.tpl || p.pp;
     this.choosing = true;
     this.pen.endText();
     this.pen.mute(Infinity);
@@ -653,6 +656,20 @@ export class Reader {
       return { id: o.id, to: { ...o, ...f, fit, cr: fitIn(f.wd, f.ht, o.ar, fit) } };
     })]);
   }
+  // The cover: added in front of the first page, or the first page looks different
+  async #askCover() {
+    const { view, model, pen } = this, p = view.pages[0], tpl = p.tpl || p.pp, now = isCover(tpl) ? { cover: tpl, dye: p.pc } : null, old = now && titleOf(model, p.key), size = [Math.round(p.dw), Math.round(p.dh)];
+    pen.endText();
+    const got = await askCover({ now, title: old ? old.t.replace(/\s+/g, " ").trim() : cleanName(this.doc.name), size });
+    if (!got || this.closed) return;
+    if (!got.cover) { if (now) this.deletePage(0); return; }
+    const key = now ? p.key : `n${uid(8)}`, box = got.title ? await titleBox(got.title, key, got, ...size) : null, id = old?.id || uid(), rev = model.rev;
+    if (this.closed) return;
+    const pg = { k: "pg", p: key, ...model.get(`pg:${key}`), pc: got.dye, ...(!now ? { tpl: got.cover, wd: size[0], ht: size[1], pos: posAfter(view.pages, -1) } : key[0] === "b" ? { np: got.cover, wd: Math.round(p.w), ht: Math.round(p.h) } : { tpl: got.cover }) };
+    model.apply([{ id: `pg:${key}`, to: pg }, ...(box ? [{ id, to: { ...box, z: old?.z || Date.now() } }] : old ? [{ id, to: null }] : [])]);
+    view.goTo(0, { smooth: true });
+    if (!now) this.say("Cover added", { action: "Undo", run: () => { if (model.rev === rev + 1) model.undo(); else this.deletePage(0); } });
+  }
   turnPage(at = this.view.current) {
     const p = this.view.pages[at], { fitted } = this.view;
     if (p.fl) return this.pageSetup(at);
@@ -702,6 +719,7 @@ export class Reader {
       { icon: "imagepage", label: this.view.up > 1 ? `Add pictures as pages after ${at + 1}` : "Add pictures as pages", hint: "Every picture becomes a page", run: () => this.picturePages(chooseFiles({ accept: "image/*", multiple: true }), at) },
       p.fl && { icon: "page", label: "Page setup", hint: "Paper, margins, line spacing", run: () => this.pageSetup(at) },
       !p.fl && (p.src < 0 || (p.pp && !p.turn)) && { icon: "note", label: this.view.up > 1 ? `Change the paper of page ${at + 1}` : "Change the paper", run: () => this.#askRepaper(at) },
+      at === 0 && { icon: "book", label: isCover(p.tpl || p.pp) ? "Change the cover" : "Add a cover", hint: "Design, colour and title", run: () => this.#askCover() },
       merged.length > 0 && { icon: "unlock", label: merged.length === 1 ? "Release the merged picture" : `Release ${merged.length} merged pictures`, hint: "Then they can be moved again", run: () => { this.view.goTo(at); this.pen.release(this.view.pages[at], merged.map(o => o.id)); } },
       { icon: "bookmark", label: this.model.get(`bm:${p.key}`) ? "Remove bookmark" : `Bookmark ${this_}`, run: () => this.mark(at) },
       !p.fl && { icon: "rotate", label: `Turn ${this_}`, off: p.src < 0, run: () => this.turnPage(at) },
@@ -720,10 +738,11 @@ export class Reader {
       d.local && !d.up ? { icon: "cloudup", label: "Upload to Google Drive", off: !auth.connected, run: () => this.tabs.shelf.upload([d]) } : { icon: "cloudup", label: "Update the PDF in Drive now", off: d.readOnly || !auth.connected, run: () => this.#publish() },
       { icon: "moon", label: "Dark pages", on: settings.night, run: async () => { await settings.set("night", !settings.night); for (const r of this.tabs.awake) r.root.classList.toggle("night", settings.night); } },
       isTouch && { icon: "finger", label: "Draw with finger", hint: this.pen.fingerDraws ? "Two fingers move the page" : "Your finger moves the page", on: this.pen.fingerDraws, run: () => this.#finger() },
-      { icon: view.flow === "x" ? "sideways" : "updown", label: "Scroll", hint: view.flow === "x" ? "Sideways, page by page" : "Up and down", items: [["y", "updown", "Up and down, one long sheet"], ["x", "sideways", "Sideways, page by page"]].map(([v, ic, label]) => ({ icon: ic, label, on: view.flow === v, run: () => { settings.set("flow", v); view.setFlow(v); this.pen.mode(); } })) },
+      { icon: view.flow === "x" ? "sideways" : "updown", label: "Scroll", hint: view.flow === "x" ? "Sideways, page by page" : "Up and down", items: this.#flowItems() },
       { icon: `up${view.up}`, label: "View", hint: `${UPS.find(x => x[0] === view.up)?.[1]}, ${view.flow === "y" ? "fit to width" : FITS.find(x => x[0] === view.fits)[2].toLowerCase()}`, items: this.#viewItems() },
       view.flow === "y" && (view.up === 1 ? this.#wideItem() : { icon: "fit", label: "Fit whole pages", run: () => view.fitSoft() }),
       canPair() && (this.tabs.pair ? { icon: "whole", label: "Only this PDF", hint: "The other one keeps its tab", run: () => this.tabs.single(d.id) } : { icon: "split", label: "Two PDFs side by side", run: () => this.tabs.beside(a) }),
+      lock.set && { icon: "lock", label: "Lock InkShelf", run: () => lock.now() },
     ]);
   }
   // Up and down: pages as wide as the screen, kept for all PDFs. Chosen again, they go back to the usual size where that is another one
@@ -737,7 +756,10 @@ export class Reader {
       { icon: "lock", label: "Lock at page width", hint: "Zooming stops there first", on: settings.stopWide, run: () => { const on = !settings.stopWide; settings.set("stopWide", on); this.view.lock = on; toast(on ? "Zooming stops at page width. Zoom further to go on." : "Zooming no longer stops at page width."); } }] : [])];
   }
   #upItems() { return UPS.map(([n, label, hint]) => ({ icon: `up${n}`, label, hint, on: this.view.up === n, run: () => { settings.set("up", n); this.view.setFlow(this.view.flow, n); this.#pageNo(); this.#upBtn(); } })); }
-  #upBtn() { this.viewBtn.replaceChildren(icon(`up${this.view.up}`)); }
+  #flowItems() { return [["y", "updown", "Up and down", "One long sheet"], ["x", "sideways", "Sideways", "Page by page"]].map(([v, ic, label, hint]) => ({ icon: ic, label, hint, on: this.view.flow === v, run: () => { settings.set("flow", v); this.view.setFlow(v); this.pen.mode(); this.#upBtn(); } })); }
+  #upBtn() { // the two buttons show how it is now
+    for (const [b, ic] of [[this.viewBtn, `up${this.view.up}`], [this.flowBtn, this.view.flow === "x" ? "sideways" : "updown"]]) if (b.dataset.now !== ic) { b.dataset.now = ic; b.replaceChildren(icon(ic)); }
+  }
 
   // ---------- side panel ----------
   #tocSoon = debounce(() => { if (!this.side.hidden && this.tab === "outline" && !this.closed) this.contents.refresh(); }, 400);

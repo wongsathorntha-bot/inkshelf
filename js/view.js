@@ -7,7 +7,7 @@
 // holds two or four. Such a group of pages shares its place along the way (slot, span).
 import { Emitter, h, s, clamp, debounce, idle, isTouch, isIOS, isWebKit } from "./util.js";
 import { paint, svgD, drawOn, boxHeight, boxInner, bounds, hit, stacked, NOTE_FONT, LINE, BASE } from "./objects.js";
-import { paper, boxes, notes, ruled, isDark, TONES } from "./paper.js";
+import { paper, boxes, notes, ruled, isDark, toneOf } from "./paper.js";
 import { icon } from "./ui.js";
 import { pageList } from "./model.js";
 import { TextGeo } from "./text.js";
@@ -704,7 +704,7 @@ export class Viewer extends Emitter {
     p.nodes = new Map();
     p.el = h(".page", { dataset: { key: p.key } }, [p.L.paper, p.L.under, p.L.img].map(l => l.el), h("i.seam"), [p.L.hl, p.L.ink, p.L.find].map(l => l.el)); // the line lies on the paper, below everything that is written
     if (isDark(p.pc)) p.el.classList.add("dusk");
-    if (p.tpl) for (const l of paper(p.tpl, p.w, p.h, p.pc)) p.L.paper.g.append(s("path", l.fill ? { d: svgD(l.path), fill: l.fill } : { d: svgD(l.path), stroke: l.color, "stroke-width": l.width, fill: "none", ...(l.dash && { "stroke-linecap": "round", "stroke-dasharray": `0 ${l.dash}` }) }));
+    if (p.tpl) for (const l of paper(p.tpl, p.w, p.h, p.pc)) p.L.paper.g.append(s("path", l.fill ? { d: svgD(l.path), fill: l.fill } : { d: svgD(l.path), stroke: l.color, "stroke-width": l.width, fill: "none", ...(l.dash && { "stroke-linecap": "round", "stroke-dasharray": `0 ${l.dash}` }), ...(l.round && { "stroke-linecap": "round", "stroke-linejoin": "round" }) }));
     if (this.pinching && this.pinching.p.slot === p.slot) p.el.classList.add("held");
     p.stand = this.#small.get(p.key) || null;
     if (p.stand) p.el.prepend(p.stand);
@@ -712,7 +712,7 @@ export class Viewer extends Emitter {
     let after = null;
     for (let i = p.i + 1; i < this.pages.length && !after; i++) after = this.pages[i].el || null;
     this.leaves.insertBefore(p.el, after); // a later page lies on the edge of the one before it
-    if (p.tpl || p.pp) p.el.style.setProperty("--leaf", TONES[p.pc || ""]?.bg || "#fff");
+    if (p.tpl || p.pp) p.el.style.setProperty("--leaf", toneOf(p.pc).bg || "#fff");
     for (const o of this.model.onPage(p.key)) this.#draw(p, o);
     this.#drawHits(p);
     this.#hint(p);
@@ -730,7 +730,7 @@ export class Viewer extends Emitter {
     p.hint = null;
     const flow = p.fl && this.model.get(p.fl);
     if (!flow || flow.id === this.hidden || !isEmpty(flow) || this.pages.find(q => q.fl === p.fl) !== p) return;
-    p.hint = s("text", { x: flow.pg.ml, y: flow.pg.mt + flow.fs * 1.15, "font-size": flow.fs, "font-family": family(flow.ff), fill: TONES[p.pc || ""]?.text || "#7C8AA3" });
+    p.hint = s("text", { x: flow.pg.ml, y: flow.pg.mt + flow.fs * 1.15, "font-size": flow.fs, "font-family": family(flow.ff), fill: toneOf(p.pc).text });
     p.hint.textContent = isTouch ? "Tap the page and type" : "Click the page and type";
     p.L.paper.g.append(p.hint);
   }

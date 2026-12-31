@@ -6,9 +6,9 @@ import { sync } from "./sync.js";
 import { connection } from "./connection.js";
 
 // One page that registers an app for the person's own Google account and turns on Google's Workspace interfaces, Drive among them
-const PERSONAL = "https://console.cloud.google.com/auth/overview/personal?apis=ws&clientType=web";
-const link = (url, text) => h("a", { href: url, target: "_blank", rel: "noopener" }, text);
-const copyable = text => h("button.copyline", { type: "button", title: "Copy", onclick: async () => { try { await navigator.clipboard.writeText(text); toast("Copied"); } catch { toast("Select the text and copy it by hand."); } } }, h("code", text), icon("copy", 18));
+export const PERSONAL = "https://console.cloud.google.com/auth/overview/personal?apis=ws&clientType=web";
+export const link = (url, text) => h("a", { href: url, target: "_blank", rel: "noopener" }, text);
+export const copyable = text => h("button.copyline", { type: "button", title: "Copy", onclick: async () => { try { await navigator.clipboard.writeText(text); toast("Copied"); } catch { toast("Select the text and copy it by hand."); } } }, h("code", text), icon("copy", 18));
 
 export function setupView(redraw) {
   const id = h("input", { type: "text", value: auth.cfg.id, placeholder: "123456-abc.apps.googleusercontent.com", autocomplete: "off", autocapitalize: "off", spellcheck: false });

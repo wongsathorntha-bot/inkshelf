@@ -1,3 +1,4 @@
+import { lock } from "./lock.js"; // first: while it is locked, no key may reach what comes after it
 import { db, settings } from "./db.js";
 import { auth } from "./auth.js";
 import { lib } from "./lib.js";
@@ -15,6 +16,8 @@ import { files } from "./files.js";
 import { shrinker } from "./shrink.js";
 import { nameAll } from "./naming.js";
 import { overKeyboard } from "./keyboard.js";
+import { backup } from "./backup.js";
+import { backupNow } from "./backupview.js";
 
 const rest = () => shrinker.run().then(() => nameAll()).then(() => indexer.run()); // what is left to do while nobody reads
 const shelfHost = document.getElementById("shelf");
@@ -42,7 +45,7 @@ async function unfold(entries, path = "", out = []) {
 // Just signed in: whose Drive is it, and does this device stay signed in?
 async function welcomeBack(quiet) {
   const { user } = await drive.about(), other = await auth.remember(user.emailAddress);
-  if (other) await sync.newAccount();
+  if (other) { await sync.newAccount(); await backup.forget(); }
   await connection.settle().catch(e => console.warn("the lasting connection could not be stored", e)); // without the hidden folder everything else still works
   if (quiet) return;
   toast(`Signed in as ${user.emailAddress}`);
@@ -55,7 +58,7 @@ async function boot() {
   applyTheme();
   overKeyboard();
   matchMedia("(prefers-color-scheme: dark)").addEventListener("change", applyTheme);
-  await Promise.all([auth.load(), lib.load(), tags.load()]);
+  await Promise.all([auth.load(), lib.load(), tags.load(), lock.load(), backup.load()]);
 
   let wanted = ""; // "Open with InkShelf" in Google Drive: remembered while signing in
   try {
@@ -64,16 +67,22 @@ async function boot() {
     wanted = sessionStorage.getItem("inkshelf.open") || "";
   } catch {}
   const back = await auth.finish(); // did Google just send us back here?
-  if (!back.ok && !back.stray && isWebKit && (await auth.trip())) return; // Safari: the hour is over, renew it before showing anything
+  if (!back.ok && !back.stray && !back.side && isWebKit && (await auth.trip())) return; // Safari: the hour is over, renew it before showing anything
   shelf = tabs.shelf = new Shelf(shelfHost, tabs);
   shelf.show(!back.ok && history.state?.view?.startsWith("f:") ? history.state.view : "all", undefined, true); // after reloading the page: the same folder
   clearTimeout(slow);
   splash?.remove();
   if (back.stray) { shelf.main.replaceChildren(await strayView(back.stray)); return; }
-  if (back.error) toast(back.error, { kind: "bad", ms: 12000 });
+  if (back.side) { // another account for the backup
+    shelf.show("settings");
+    if (back.ok) backup.back().then(() => { toast(`The backup goes to ${backup.conf.who}`); return backupNow(); }).catch(e => toast(e.message, { kind: "bad", ms: 12000 }));
+  }
+  if (back.error) { if (lock.locked) lock.say(back.error); else toast(back.error, { kind: "bad", ms: 12000 }); }
+  if (back.proved && lock.set) { await lock.off(); toast("The passcode is gone. You can set a new one in Settings.", { ms: 9000 }); }
   const hello = () => welcomeBack(back.quiet).catch(e => { console.warn("after signing in", e); if (e.reason === "accessNotConfigured" || e.reason === "SERVICE_DISABLED") driveOff(e, () => { hello().then(() => sync.kick()); }); });
-  if (back.ok) await hello();
+  if (back.ok && !back.side) await hello();
   sync.start();
+  backup.start();
   // Without a lasting key: renew the hour, unnoticed or with a short trip to Google when nothing is open
   const again = async () => { if (!document.hidden && auth.expired && !(await auth.quietly()) && !tabs.front && !document.querySelector("dialog, .menu")) await auth.trip(); };
   if (!isWebKit) again();
@@ -83,7 +92,7 @@ async function boot() {
     if (auth.connected) { sessionStorage.removeItem("inkshelf.open"); shelf.fromDrive(wanted); } else toast("Sign in with Google, then the PDF opens here.");
   }
   // The tabs of the last time, with the PDF that was in front
-  tabs.load().then(id => { if (id && !wanted && !tabs.front && (!back.ok || back.quiet)) return tabs.again(id); }).catch(e => console.warn("tabs", e));
+  tabs.load().then(id => { if (id && !wanted && !tabs.front && !back.side && (!back.ok || back.quiet)) return tabs.again(id); }).catch(e => console.warn("tabs", e));
   // PDFs opened with the installed app from Finder or Windows Explorer
   self.launchQueue?.setConsumer(async p => { const files = await Promise.all((p.files || []).map(f => f.getFile())); if (files.length) shelf.importFiles(files, true); });
 
@@ -141,4 +150,4 @@ addEventListener("unhandledrejection", e => { if (e.reason?.name === "AuthNeeded
 boot().catch(e => { console.error(e); document.getElementById("splash")?.replaceChildren(h("p", e.message), h("button.primary", { type: "button", onclick: () => location.reload() }, "Try again")); });
 
 // For looking into problems from the console
-self.inkshelf = { db, settings, auth, lib, sync, indexer, shrinker, tabs, get reader() { return tabs.reader; }, get shelf() { return shelf; } };
+self.inkshelf = { db, settings, auth, lock, backup, lib, sync, indexer, shrinker, tabs, get reader() { return tabs.reader; }, get shelf() { return shelf; } };

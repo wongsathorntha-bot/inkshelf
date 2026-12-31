@@ -5,7 +5,7 @@ import { tags } from "./tags.js";
 import { sync } from "./sync.js";
 import { auth } from "./auth.js";
 import { openPdf, split, baseId } from "./pdfdoc.js";
-import { files, first, packed } from "./files.js";
+import { files, first, packed, unpacked } from "./files.js";
 import { drive } from "./drive.js";
 import { parseQuery, matches, nameHits, pageHits, snippet } from "./text.js";
 import { idle, isIOS, toDataUrl, cleanName, Emitter } from "./util.js";
@@ -44,6 +44,12 @@ export async function drawCover(pdf, first, draw) {
   return new Promise(ok => c.toBlob(ok, "image/jpeg", 0.72));
 }
 // The cover of a library PDF, kept with its text so that other devices get it without downloading the PDF
+// A picture that is there already is right, for example the cover of a new notebook with its title. It only has to go with the text
+export async function ensureCover(doc, pdf) {
+  const has = await db.get("thumbs", doc.id);
+  if (!has) return makeCover(doc, pdf);
+  if (!(await db.get("text", doc.id))?.c) await keepCover(doc, unpacked(has));
+}
 export async function makeCover(doc, pdf, first, draw) { return keepCover(doc, await drawCover(pdf, first, draw)); }
 export async function keepCover(doc, blob) {
   await db.put("thumbs", doc.id, await packed(blob));
@@ -91,7 +97,7 @@ class Indexer extends Emitter {
         }
         pdf = await openPdf(base);
         await readText(d, pdf, this.#stop.signal);
-        await makeCover(d, pdf);
+        await ensureCover(d, pdf);
       } catch (e) { if (e.name !== "AbortError") { this.failed.add(d.id); console.warn("could not read", d.name, e.message); } }
       pdf?.close();
       files.remove(temp).catch(() => {});

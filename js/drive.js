@@ -25,7 +25,7 @@ async function request(url, opt = {}, tries = 5) {
   let refreshed = false;
   for (let i = 0; ; i++) {
     let token;
-    try { token = opt.access || (await auth.token(refreshed === "now")); } catch (e) { throw e.offline ? new Offline() : e; }
+    try { token = opt.access || (await (opt.as || auth).token(refreshed === "now")); } catch (e) { throw e.offline ? new Offline() : e; }
     if (refreshed === "now") refreshed = true;
     let res;
     try {
@@ -56,11 +56,11 @@ const qs = o => new URLSearchParams(Object.entries(o).filter(([, v]) => v !== un
 const json = async (url, opt) => (await request(url, opt)).json();
 const send = (method, body) => ({ method, headers: { "Content-Type": "application/json; charset=UTF-8" }, body: JSON.stringify(body) });
 
-async function listAll(params, max = 5000) {
+async function listAll(params, max = 5000, as) { // as: another account, see backup.js
   const out = [];
   let pageToken;
   do {
-    const r = await json(`${API}/files?${qs({ ...EVERYWHERE, spaces: "drive", pageSize: 1000, fields: `nextPageToken,files(${FILE})`, ...params, pageToken })}`);
+    const r = await json(`${API}/files?${qs({ ...EVERYWHERE, spaces: "drive", pageSize: 1000, fields: `nextPageToken,files(${FILE})`, ...params, pageToken })}`, { as });
     out.push(...r.files);
     pageToken = r.nextPageToken;
   } while (pageToken && out.length < max);
@@ -140,13 +140,13 @@ export const drive = {
 
   // Creates (no id) or replaces the content (id) of a file. Small files go in one request, big ones in pieces that can be
   // repeated. The answer must report the size that was sent: a truncated upload must never pass for a saved PDF.
-  async upload({ id, meta = {}, body, type = PDF, onProgress }) {
+  async upload({ id, meta = {}, body, type = PDF, onProgress, as }) {
     const base = `${UP}/files${id ? `/${id}` : ""}?${qs({ supportsAllDrives: "true", fields: FILE })}`;
     const method = id ? "PATCH" : "POST";
     const right = f => { if (+f.size !== body.size) throw new DriveError(502, "incomplete", "Google Drive received only a part of the file. It will be sent again."); onProgress?.(1); return f; };
-    if (body.size < 4e6) return right(await (await multipart(`${base}&uploadType=multipart`, method, meta, type, await readAll(body))).json());
+    if (body.size < 4e6) return right(await (await multipart(`${base}&uploadType=multipart`, method, meta, type, await readAll(body), as)).json());
     for (let round = 0; ; round++) {
-      const start = await request(`${base}&uploadType=resumable`, { method, headers: { "Content-Type": "application/json; charset=UTF-8", "X-Upload-Content-Type": type, "X-Upload-Content-Length": String(body.size) }, body: JSON.stringify(meta) });
+      const start = await request(`${base}&uploadType=resumable`, { as, method, headers: { "Content-Type": "application/json; charset=UTF-8", "X-Upload-Content-Type": type, "X-Upload-Content-Length": String(body.size) }, body: JSON.stringify(meta) });
       const session = start.headers.get("Location");
       if (!session) throw new DriveError(0, "noSession", "Google Drive did not open an upload session");
       const f = await sendPieces(session, body, onProgress);
@@ -168,15 +168,28 @@ export const drive = {
   },
 };
 
+// What the backup needs, for any account: `as` is an Auth. Without one it is the account of the library
+export const driveOf = as => ({
+  about: () => json(`${API}/about?fields=user(displayName,emailAddress),storageQuota(limit,usage)`, { as }),
+  get: id => json(`${API}/files/${id}?${qs({ supportsAllDrives: "true", fields: FILE })}`, { as }),
+  list: q => listAll({ q }, 200000, as),
+  copy: (id, meta) => json(`${API}/files/${id}/copy?${qs({ supportsAllDrives: "true", fields: FILE })}`, { ...send("POST", meta), as }),
+  patch: (id, meta, move = {}) => json(`${API}/files/${id}?${qs({ supportsAllDrives: "true", fields: FILE, ...move })}`, { ...send("PATCH", meta), as }),
+  folder: (name, parent, appProperties) => json(`${API}/files?${qs({ supportsAllDrives: "true", fields: FILE })}`, { ...send("POST", { name, mimeType: FOLDER, parents: [parent || "root"], appProperties }), as }),
+  upload: x => drive.upload({ ...x, as }),
+  share: (id, emailAddress) => json(`${API}/files/${id}/permissions?${qs({ supportsAllDrives: "true", sendNotificationEmail: "false", fields: "id" })}`, { ...send("POST", { type: "user", role: "reader", emailAddress }), as }),
+  unshare: async (id, permission) => { await request(`${API}/files/${id}/permissions/${permission}?supportsAllDrives=true`, { method: "DELETE", as }); },
+});
+
 // Description and content in one request. Plain bytes on purpose: Safari sometimes sends Blob bodies empty.
-function multipart(url, method, meta, type, u8) {
+function multipart(url, method, meta, type, u8, as) {
   const edge = "inkshelf" + Math.random().toString(36).slice(2), enc = new TextEncoder();
   const head = enc.encode(`--${edge}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify(meta)}\r\n--${edge}\r\nContent-Type: ${type}\r\n\r\n`), foot = enc.encode(`\r\n--${edge}--`);
   const body = new Uint8Array(head.length + u8.length + foot.length);
   body.set(head);
   body.set(u8, head.length);
   body.set(foot, head.length + u8.length);
-  return request(url, { method, headers: { "Content-Type": `multipart/related; boundary=${edge}` }, body });
+  return request(url, { as, method, headers: { "Content-Type": `multipart/related; boundary=${edge}` }, body });
 }
 
 // Sends a big file in pieces of 8 MB. Returns the finished file, or null when the session is of no use any more.

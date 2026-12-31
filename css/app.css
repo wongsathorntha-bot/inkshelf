@@ -314,6 +314,12 @@ body.drop::after { content: "Drop PDFs or folders to add them"; position: fixed;
 .sitebox { display: grid; gap: 10px; padding: 12px 0; }
 .setp { padding: 12px 0; color: var(--pencil); }
 .setp b { color: var(--ink); font-weight: 500; overflow-wrap: anywhere; }
+.bakbtns { display: flex; flex-wrap: wrap; gap: 8px; }
+.bakset fieldset { margin: 0 0 6px; }
+.bakset .steps { margin: 16px 0 10px; }
+.bakset > .fine { margin-top: 12px; }
+.bakset > .set:last-of-type { border-bottom: 0; }
+.warnline > span { min-width: 0; overflow-wrap: anywhere; }
 .steps { margin: 18px 0 0; padding: 0; list-style: none; counter-reset: s; display: grid; gap: 22px; }
 .steps li { counter-increment: s; position: relative; padding-inline-start: 46px; display: grid; gap: 7px; justify-items: start; }
 .steps li::before { content: counter(s); position: absolute; left: 0; top: -4px; width: 30px; height: 30px; display: grid; place-content: center; font-weight: 600; background: var(--swipe); color: var(--onswipe); border-radius: 4px 9px 5px 8px; }
@@ -618,6 +624,36 @@ body.drop::after { content: "Drop PDFs or folders to add them"; position: fixed;
 .tocnone .bar { width: 100%; }
 .tocnone .check { align-items: flex-start; white-space: normal; line-height: 1.4; }
 
+/* ---------- the lock ---------- */
+/* While it is locked nothing else is there: not to be seen, not to be reached. visibility alone could be undone by something inside */
+.locked body > :not(.lockview), .locked body > :not(.lockview) * { visibility: hidden !important; } /* also what says of itself that it is visible */
+.locked body > :not(.lockview) { opacity: 0 !important; }
+.lockview { width: 100%; height: 100%; max-width: none; max-height: none; margin: 0; padding: calc(16px + env(safe-area-inset-top)) 20px calc(16px + env(safe-area-inset-bottom)); border: 0; background: var(--paper); color: var(--ink); overflow-y: auto; }
+.lockview[open] { display: grid; }
+.lockview::backdrop { background: var(--paper); }
+.lockbox { margin: auto; width: min(340px, 100%); display: grid; justify-items: center; gap: 16px; text-align: center; }
+.lockbox img { border-radius: 15px; }
+.lockbox h1 { font-size: 22px; }
+.lockbox p { color: var(--pencil); }
+.lockbox .primary, .lockbox .danger { white-space: normal; padding-block: 8px; text-align: center; }
+.pad { display: grid; justify-items: center; }
+.codedots { display: flex; gap: 15px; height: 16px; }
+.codedots i { width: 14px; height: 14px; border-radius: 50%; border: 1.7px solid var(--ink); }
+.codedots i.on { background: var(--ink); }
+.codedots.no { animation: no .34s; }
+@keyframes no { 20%, 60% { transform: translateX(-9px); } 40%, 80% { transform: translateX(9px); } }
+.padsay { min-height: 24px; margin: 9px 0 5px; color: var(--bad) !important; font-size: 14px; }
+.keys { display: grid; grid-template-columns: repeat(3, 72px); gap: 11px 19px; }
+.key { height: 72px; border-radius: 50%; background: var(--wash); font-size: 28px; font-weight: 500; display: grid; place-items: center; user-select: none; -webkit-user-select: none; }
+.key:active { background: var(--rule); }
+.key.quiet { background: none; }
+.key:disabled { opacity: .3; }
+.padbox { display: grid; justify-items: center; gap: 14px; text-align: center; }
+.brand .lockbtn { margin: -8px -8px -8px auto; color: var(--pencil); }
+.topbar .lockbtn { display: none; }
+@media (max-height: 560px) { .keys { grid-template-columns: repeat(3, 58px); gap: 7px 17px; } .key { height: 52px; font-size: 24px; } .lockbox { gap: 8px; } .lockbox img { display: none; } }
+@media (prefers-reduced-motion: reduce) { .codedots.no { animation: none; } }
+
 /* ---------- menus, dialogs, messages ---------- */
 .veil { position: fixed; inset: 0; z-index: 39; }
 .menu { position: fixed; z-index: 40; width: 304px; max-height: calc(100% - 16px); overflow-y: auto; padding: 6px; background: var(--paper); border-radius: 11px; box-shadow: 0 0 0 1px var(--rule), 0 12px 36px var(--shade); }
@@ -640,6 +676,8 @@ body.drop::after { content: "Drop PDFs or folders to add them"; position: fixed;
 /* Choosing a page template */
 .paperdlg[open] { display: flex; height: min(720px, calc(100% - 24px)); }
 .paperdlg form { flex: 1; display: flex; flex-direction: column; }
+/* a long window: its buttons stay in sight */
+.dlg.tall footer { position: sticky; bottom: 0; padding-top: 12px; background: var(--paper); border-top: 1px solid var(--rule); }
 .paperdlg footer { padding-top: 12px; border-top: 1px solid var(--rule); }
 .paperdlg .body { flex: 1; min-height: 0; display: flex; flex-direction: column; padding-bottom: 0; }
 .sheetopts { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; padding: 10px 0 12px; }
@@ -653,6 +691,24 @@ body.drop::after { content: "Drop PDFs or folders to add them"; position: fixed;
 .tone { width: 38px; height: 38px; border-radius: 50%; background: var(--c); box-shadow: inset 0 0 0 1px rgba(90, 100, 120, .45); }
 .tone.on { box-shadow: inset 0 0 0 1px rgba(90, 100, 120, .45), 0 0 0 3px var(--paper), 0 0 0 5.5px var(--act); }
 .sheets { flex: 1; min-height: 0; overflow-y: auto; margin: 0 -20px; padding: 0 20px 20px; border-top: 1px solid var(--rule); overscroll-behavior: contain; }
+/* covers of notebooks */
+.covrow { --wide: 88px; display: flex; gap: 14px; overflow-x: auto; margin: 0 -20px; padding: 5px 20px 10px; scrollbar-width: thin; overscroll-behavior-x: contain; }
+.covbtn { flex: none; width: var(--wide); font-size: 13px; line-height: 1.3; text-align: center; border-radius: 4px; }
+.covbtn i { position: relative; display: block; width: var(--wide); margin-bottom: 6px; border-radius: 2px 5px 5px 2px; overflow: hidden; background: var(--wash); box-shadow: 0 0 0 1px var(--shade), 1px 2px 6px var(--shade); font-style: normal; }
+.covbtn svg { display: block; width: 100%; height: 100%; }
+.covbtn.on i { box-shadow: 0 0 0 3px var(--act); }
+.covbtn.on > span { font-weight: 600; }
+.nocover { position: absolute; inset: 0; border: 1.5px dashed var(--rule); border-radius: inherit; }
+.nocover::after { content: ""; position: absolute; left: 50%; top: 50%; width: 46%; border-top: 1.5px solid var(--rule); transform: translate(-50%, -50%) rotate(-52deg); }
+.cvtext { position: absolute; overflow: hidden; font-family: "Ink Prompt", sans-serif; font-weight: 700; line-height: 1.5; text-align: start; overflow-wrap: anywhere; }
+.cvtext.mid { display: grid; align-content: center; }
+.cvtext.center { text-align: center; }
+.dyes[hidden] { display: none; }
+.field + .sheets { margin-top: 16px; }
+.dyes { flex-wrap: wrap; padding: 6px 3px 4px; }
+.dyes .tone { width: 32px; height: 32px; }
+.coverdlg .covers2 { margin-top: 14px; }
+.sheets h3.papers { margin-top: 20px; }
 .sheets h3 { margin: 16px 0 9px; font-size: 15px; font-weight: 600; }
 .sheetgrid { display: grid; align-items: start; grid-template-columns: repeat(auto-fill, minmax(min(98px, 28%), 1fr)); gap: 14px 12px; }
 .sheetgrid.wide { grid-template-columns: repeat(auto-fill, minmax(126px, 1fr)); }
@@ -666,6 +722,13 @@ body.drop::after { content: "Drop PDFs or folders to add them"; position: fixed;
 .dlg h2 { font-size: 19px; }
 .dlg .body { padding: 4px 20px 16px; }
 .dlg .body > p { color: var(--pencil); }
+.newones { max-height: 190px; margin-top: 6px; overflow-y: auto; }
+.newones .drow { grid-template-columns: 20px minmax(0, 1fr) auto; min-height: 34px; padding-block: 2px; border: 0; gap: 9px; cursor: default; }
+.newones .drow .name { grid-column: auto; }
+.newones .drow small { display: block; }
+.newones .drow:hover { background: none; }
+.newones .there { color: var(--pencil); }
+.steps2 { display: flex; gap: 8px; margin: 8px 0; }
 .dlg footer { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; padding: 4px 20px 18px; }
 fieldset { border: 0; margin: 0 0 10px; padding: 0; }
 legend { padding: 0; margin-bottom: 2px; font-weight: 600; font-size: 14px; }
@@ -770,6 +833,7 @@ body.paired #reader.stacked { grid-template: auto minmax(0, var(--one, 1fr)) 13p
   .rail { display: none; }
   .main { padding: calc(6px + var(--top)) 16px 28px; }
   .topbar .state { display: flex; min-width: 40px; padding: 0 8px; }
+  .topbar .lockbtn { display: grid; }
   .topbar .state span { display: none; }
   .topbar .state.auth span, .topbar .state.off span { display: none; }
   .add { width: 44px; padding: 0; margin-inline-start: 4px; }
