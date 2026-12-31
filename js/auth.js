@@ -21,6 +21,7 @@ export class AuthNeeded extends Error {
 const b64url = u8 => b64encode(u8).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 const unb64url = t => b64decode(t.replace(/-/g, "+").replace(/_/g, "/") + "===".slice((t.length + 3) % 4));
 const isClient = id => /^[\w-]+\.apps\.googleusercontent\.com$/.test(id);
+const inConfig = name => (self.INKSHELF_CONFIG?.[name] || "").trim(); // config.js: clientId is the registration of the owner, friendsId one that lets other people in with their own Drive
 const ends = seconds => Date.now() + (+seconds || 3600) * 1000;
 const NOBOX = "Google Drive access was not allowed. Sign in again and tick every box on Google's page.";
 
@@ -36,12 +37,17 @@ class Auth extends Emitter {
   #tried = 0; // when the hour was last renewed quietly, or that failed
 
   async load() {
-    const site = this.side ? "" : (self.INKSHELF_CONFIG?.clientId || "").trim(), mine = (await db.get("kv", this.#key("oauth"))) || {}, same = !site || !mine.id || mine.id === site;
-    this.cfg = { id: site || mine.id || "", secret: (same && mine.secret) || "" };
-    this.tok = (same && (await db.get("kv", this.#key("token")))) || null;
-    this.who = (await db.get("kv", this.#key("who"))) || "";
+    const site = this.side ? "" : inConfig("clientId"), friends = this.side ? "" : inConfig("friendsId"), [mine, tok, who] = await Promise.all(["oauth", "token", "who"].map(k => db.get("kv", this.#key(k))));
+    const known = !!mine?.id && (mine.own || mine.id === site || mine.id === friends); // chosen on this device: that stays
+    const id = known ? mine.id : !isClient(friends) ? site || mine?.id || "" : (tok || who) ? site : "", same = !mine?.id || mine.id === id; // signed in from the time before there was a choice: that is the owner
+    this.cfg = { id, secret: (same && mine?.secret) || "" };
+    this.tok = (same && tok) || null;
+    this.who = who || "";
   }
-  get inSite() { return isClient((self.INKSHELF_CONFIG?.clientId || "").trim()); } // the Client ID is part of this copy of the app
+  get inSite() { return isClient(inConfig("clientId")); } // the Client ID is part of this copy of the app
+  get asks() { return !this.configured && isClient(inConfig("friendsId")); } // nobody has signed in here yet: is it the owner of this copy, or somebody else?
+  get guest() { return !!this.cfg.id && this.cfg.id === inConfig("friendsId"); } // somebody else, with their own Drive. Without a secret, so Google is asked again every hour
+  as(owner) { return this.configure(inConfig(owner ? "clientId" : "friendsId"), ""); }
   get configured() { return isClient(this.cfg.id); }
   get stays() { return !!(this.tok?.refresh && this.cfg.secret); }
   get connected() { return !!this.tok && (this.stays || this.tok.exp > Date.now() + 5e3); }
@@ -51,17 +57,18 @@ class Auth extends Emitter {
   // The Client ID may have been added to config.js after this device stored the app: ask the site itself.
   async look() {
     try {
-      const m = /^[^/\n]*clientId:\s*["']([^"']+)["']/m.exec(await (await fetch(`config.js?${Date.now()}`, { cache: "no-store" })).text());
-      if (!m || !isClient(m[1].trim())) return false;
-      self.INKSHELF_CONFIG = { ...self.INKSHELF_CONFIG, clientId: m[1].trim() };
+      const text = await (await fetch(`config.js?${Date.now()}`, { cache: "no-store" })).text(), of = name => new RegExp(`^[^/\\n]*\\b${name}:\\s*["']([^"']+)["']`, "m").exec(text)?.[1].trim() || "";
+      if (!isClient(of("clientId")) && !isClient(of("friendsId"))) return false;
+      self.INKSHELF_CONFIG = { ...self.INKSHELF_CONFIG, clientId: of("clientId"), friendsId: of("friendsId") };
       await this.load();
       return true;
     } catch { return false; }
   }
   async configure(id, secret) {
     this.cfg = { id: id.trim(), secret: secret.trim() };
-    await db.put("kv", this.#key("oauth"), this.cfg);
+    await this.#keepCfg();
   }
+  #keepCfg() { const { id } = this.cfg; return db.put("kv", this.#key("oauth"), { ...this.cfg, ...(!this.side && id && id !== inConfig("clientId") && id !== inConfig("friendsId") && { own: true }) }); } // own: a registration that is not the one of this copy. It counts more than config.js
   async #save(tok) {
     this.tok = tok;
     if (tok) { await db.put("kv", this.#key("token"), tok); if (!this.side) try { localStorage.removeItem(NOQUIET); } catch {} } else await db.del("kv", this.#key("token"));
@@ -212,7 +219,7 @@ class Auth extends Emitter {
   async adopt({ id, secret, refresh } = {}) {
     if (!secret || (id !== this.cfg.id && !this.side)) return false;
     this.cfg = { id, secret };
-    await db.put("kv", this.#key("oauth"), this.cfg); // also with a dead key: then the next sign-in makes a new one that lasts
+    await this.#keepCfg(); // also with a dead key: then the next sign-in makes a new one that lasts
     if (!refresh) return false;
     let t;
     try { t = await this.#post({ grant_type: "refresh_token", refresh_token: refresh }); } catch { return false; }

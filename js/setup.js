@@ -11,7 +11,7 @@ export const link = (url, text) => h("a", { href: url, target: "_blank", rel: "n
 export const copyable = text => h("button.copyline", { type: "button", title: "Copy", onclick: async () => { try { await navigator.clipboard.writeText(text); toast("Copied"); } catch { toast("Select the text and copy it by hand."); } } }, h("code", text), icon("copy", 18));
 
 export function setupView(redraw) {
-  const id = h("input", { type: "text", value: auth.cfg.id, placeholder: "123456-abc.apps.googleusercontent.com", autocomplete: "off", autocapitalize: "off", spellcheck: false });
+  const id = h("input", { type: "text", value: auth.guest ? "" : auth.cfg.id, placeholder: "123456-abc.apps.googleusercontent.com", autocomplete: "off", autocapitalize: "off", spellcheck: false });
   const secret = h("input", { type: "password", value: auth.cfg.secret, placeholder: "GOCSPX-...", autocomplete: "off" });
   const go = async () => {
     if (!/^[\w-]+\.apps\.googleusercontent\.com$/.test(id.value.trim())) return toast("The client ID ends with .apps.googleusercontent.com", { kind: "bad" });
@@ -39,13 +39,6 @@ export function setupView(redraw) {
         h("button.linky", { type: "button", onclick: fromFile }, "Or use the file from Google's Download JSON button"),
         h("button.primary", { type: "button", onclick: go }, "Sign in with Google"),
         h("p.fine", "On Google's page tick every box."))),
-    h("details.several", h("summary", "Should other people use this copy with their own Drive?"),
-      h("p", "An app for personal use works only with the Google account that registered it. For up to 100 people do these steps instead of the first one, best on a computer:"),
-      h("ol.steps",
-        step("Create a project", h("p", "Open ", link("https://console.cloud.google.com/projectcreate", "Google Cloud: new project"), ", name it InkShelf and create it.")),
-        step("Turn on the Drive API", h("p", "Open ", link("https://console.cloud.google.com/apis/library/drive.googleapis.com", "Google Drive API"), ", check that your project is selected at the top, and press Enable.")),
-        step("Describe the app", h("p", "Open ", link("https://console.cloud.google.com/auth/overview", "Google Auth Platform"), " and press Get started. App name InkShelf, your own email twice, audience External. Then under Audience press Publish app. If it stays on Testing, Google signs everybody out every 7 days.")),
-        step("Create the client", h("p", "Open ", link("https://console.cloud.google.com/auth/clients", "Clients"), ", Create client, type Web application, and add the address above under Authorized redirect URIs. Then paste the two values above."), h("p", "Google warns everybody once that it has not verified this app: choose Advanced, then Go to InkShelf.")))),
     h("section.join", h("h2", "Already signed in on another device?"), h("p", "There, open Settings, Your other devices, and show the code."), h(".actions", h("button.plain", { type: "button", onclick: () => connectDevice.scan(redraw) }, "Scan the code"), h("button.plain", { type: "button", onclick: () => connectDevice.paste(redraw) }, "Paste the code"))));
 }
 // Google Drive is not switched on for this registration. The page for it is named in Google's own message.
@@ -55,16 +48,48 @@ export function driveOff(e, again) {
 }
 
 // What to put into config.js, so that every device of this address has the button
+const configLine = (own = auth.cfg.id, friends = (self.INKSHELF_CONFIG?.friendsId || "").trim()) => `self.INKSHELF_CONFIG = { clientId: "${own}"${friends && `, friendsId: "${friends}"`} };`;
+function onGitHub() { // the page where config.js is changed
+  const [, user] = /^([\w-]+)\.github\.io$/.exec(location.hostname) || [], rest = location.pathname.split("/").filter(x => x && x !== "index.html"), repo = rest.length ? rest[0] : `${user}.github.io`, sub = rest.slice(1).join("/");
+  return user ? h("p", link(`https://github.com/${user}/${repo}/edit/main/${sub ? `${sub}/` : ""}config.js`, "Open config.js on GitHub"), ", replace everything in it with this line, and press Commit changes.") : h("p", "Replace everything in config.js with this line.");
+}
 export function siteBox() {
-  const line = `self.INKSHELF_CONFIG = { clientId: "${auth.cfg.id}" };`, [, user, rest] = /^([\w-]+)\.github\.io$/.exec(location.hostname) ? [0, location.hostname.split(".")[0], location.pathname.split("/").filter(x => x && x !== "index.html")] : [];
-  const repo = rest?.length ? rest[0] : `${user}.github.io`, sub = rest?.slice(1).join("/");
   return h(".sitebox",
     h("p", "Put this line into the file config.js of your copy. Then every iPhone, iPad, Mac and PC that opens the app has the Sign in with Google button ready."),
-    copyable(line),
-    user ? h("p", link(`https://github.com/${user}/${repo}/edit/main/${sub ? `${sub}/` : ""}config.js`, "Open config.js on GitHub"), ", replace everything in it with this line, and press Commit changes.") : h("p", "Replace everything in config.js with this line."),
+    copyable(configLine()), onGitHub(),
     h("p.fine", "The Client ID is not a secret. The client secret is, so never put that into a file."));
 }
 export const shareSite = () => dialog({ title: "One thing left for your other devices", body: siteBox(), actions: [{ label: "Later" }, { label: "Done", kind: "primary" }] });
+
+// Other people with their own Drive. The registration of the owner only lets the owner in ("personal use"), so they need a second one
+export function friendsDialog() {
+  const step = (title, ...body) => h("li", h("b", title), ...body), out = h("div"), now = (self.INKSHELF_CONFIG?.friendsId || "").trim();
+  const show = () => { const v = id.value.trim(); out.replaceChildren(...(!v ? [] : !/^[\w-]+\.apps\.googleusercontent\.com$/.test(v) ? [h("p.warnline", icon("warn", 18), "The Client ID ends with .apps.googleusercontent.com")] : v === auth.cfg.id ? [h("p.warnline", icon("warn", 18), "That is your own registration. Your friends need the new one.")] : [copyable(configLine((self.INKSHELF_CONFIG?.clientId || "").trim() || auth.cfg.id, v)), onGitHub()])); };
+  const id = h("input", { type: "text", value: now, placeholder: "123456-abc.apps.googleusercontent.com", autocomplete: "off", autocapitalize: "off", spellcheck: false, oninput: show });
+  dialog({
+    title: "Let friends sign in", wide: true, actions: [{ label: "Done", kind: "primary" }],
+    body: h(".setup", h("p.lead", "Your registration is for personal use: Google lets only your own account in. Make a second one for your friends, up to 100 people. Each of them uses their own Google Drive, and yours stays as it is. This is easiest on a computer."),
+      h("ol.steps",
+        step("Create a project", h("p", "Open ", link("https://console.cloud.google.com/projectcreate", "Google Cloud: new project"), ", name it InkShelf friends and create it.")),
+        step("Turn on Google Drive", h("p", "Open ", link("https://console.cloud.google.com/apis/library/drive.googleapis.com", "Google Drive API"), ". Check that the new project is selected at the top, then press Enable.")),
+        step("Describe the app", h("p", "Open ", link("https://console.cloud.google.com/auth/overview", "Google Auth Platform"), " and press Get started. App name InkShelf, your own email address twice, audience External.")),
+        step("Add your friends", h("p", "Open ", link("https://console.cloud.google.com/auth/audience", "Audience"), ". Under Test users press Add users, and enter the Gmail address of every friend. Google asks them to agree again every 7 days.")),
+        step("Create the client", h("p", "Open ", link("https://console.cloud.google.com/auth/clients", "Clients"), ", Create client, type Web application. Under Authorized redirect URIs add this address, exactly as it is:"), copyable(auth.redirectUri)),
+        step("Paste the new Client ID", h("p", "The client secret is not needed here. Do not send it to anybody."), h("label.field", h("span", "Client ID for friends"), id), out))),
+  });
+  show();
+}
+// The first sign-in on a device, when this copy is also open to other people
+export function whoDialog() {
+  const go = owner => auth.as(owner).then(() => auth.signIn()).catch(e => toast(e.message, { kind: "bad" }));
+  const d = dialog({
+    title: "Sign in with Google",
+    body: h(".whoask", h("p", "InkShelf is a private app that Google has not checked, so Google shows a warning first. Press Continue there. If you do not see it, press Advanced, then Go to InkShelf."), h("p", "On the next page tick every box, or InkShelf cannot open your PDFs."),
+      h("p", "Your PDFs stay in your own Google Drive. The owner of this app cannot see them."), h("p.fine", "Does Google say Access blocked? Then ask the owner to add your Gmail address first."),
+      h("button.linky", { type: "button", onclick: () => { d.close(""); go(true); } }, "This copy of InkShelf is mine")),
+    actions: [{ label: "Cancel" }, { label: "Continue", kind: "primary", run: () => { go(false); } }],
+  });
+}
 
 // Google came back to another window than the one that asked (an iPhone can open its own). Nothing is stored here; the person
 // can carry the sign-in over to the app by hand.

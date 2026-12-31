@@ -11,7 +11,7 @@ Google only lets registered apps sign people in. It is free.
 1. Open the address above and press **Sign in with Google**. The app shows the one Google page you need and the address to paste there.
 2. Google then shows a Client ID and a client secret. Paste both into the app and press **Sign in with Google**. On Google's page, tick every box.
 
-Use the Google account whose Drive you want to work with: this kind of registration works only for the account that made it. (For other people with their own Drive, the setup page has a second, longer way for up to 100 people.) A hospital or university account may need its administrator's permission, a personal Gmail account does not.
+Use the Google account whose Drive you want to work with: this kind of registration works only for the account that made it. (Friends with their own Google Drive need a second registration, for up to 100 people: once you are signed in, Settings, Google Drive, Let friends sign in shows the steps.) A hospital or university account may need its administrator's permission, a personal Gmail account does not.
 
 The app then shows one line for the file `config.js`, with a link to the right page on GitHub. Put it there. From then on every device has the sign-in button ready.
 

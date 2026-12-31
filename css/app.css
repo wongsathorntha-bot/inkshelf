@@ -351,6 +351,7 @@ button.st { height: 34px; padding-inline: 2px; border-radius: 7px; }
 .warnline > .ic { margin-top: 1px; }
 .warnline > button { margin-inline-start: auto; }
 
+.whoask > * + * { margin-top: 11px; }
 .setup { max-width: 680px; display: grid; gap: 30px; }
 .setup h2 { font-size: 19px; margin-bottom: 5px; }
 .setup p { color: var(--pencil); max-width: 64ch; }
