@@ -13,10 +13,12 @@ import { pageList } from "./model.js";
 import { Reader } from "./reader.js";
 import { renameOne } from "./naming.js";
 
+export const LIMITS = [[0, "All open PDFs"], [10, "The 10 used last"], [8, "The 8 used last"], [6, "The 6 used last"], [5, "The 5 used last"], [4, "The 4 used last"], [3, "The 3 used last"]]; // tabs that are seen
 const AWAKE = isIOS ? 3 : 6, ROOM = isIOS ? 250e6 : 1500e6; // PDFs kept in memory: how many, and how large all together
 
 export class Tabs {
   list = [];  // ids of the open PDFs, in the order of their tabs
+  used = [];  // the same, the one used last at the beginning
   front = ""; // the one on the screen, "" while the library is shown
   waiting = ""; // the PDF that gets another one beside it, as soon as one is opened in the library
   pair = null; // two PDFs side by side: [left (or above), right (or below)]. It stays until one of them is closed, also while the library is shown
@@ -30,7 +32,8 @@ export class Tabs {
   constructor({ host, shelfHost, onopen, onshelf }) {
     Object.assign(this, { host, shelfHost, onopen, onshelf }); // onopen: a PDF comes to the front;  onshelf: the library does
     this.row = h(".tabs", { role: "tablist", "aria-label": "Open PDFs" });
-    this.strip = h(".strip", this.row, btn("down", "All open PDFs", e => this.#all(e.currentTarget), { className: "ib every" }), btn("plus", "Open another PDF", e => this.#another(e.currentTarget), { className: "ib plus" }));
+    this.every = h("button.ib.every", { type: "button", title: "All open PDFs", "aria-label": "All open PDFs", onclick: e => this.#all(e.currentTarget) }, (this.more = h("span")), icon("down"));
+    this.strip = h(".strip", this.row, this.every, btn("plus", "Open another PDF", e => this.#another(e.currentTarget), { className: "ib plus" }));
     this.row.addEventListener("wheel", e => { if (!e.deltaX && e.deltaY && !e.ctrlKey) { e.preventDefault(); this.row.scrollLeft += e.deltaY; } }, { passive: false });
     this.row.addEventListener("scroll", () => this.#fits(), { passive: true });
     new ResizeObserver(() => { this.#fits(); this.#sight(); }).observe(this.row);
@@ -46,8 +49,8 @@ export class Tabs {
     addEventListener("keydown", e => { // in a browser window these keys belong to the browser, in the installed app they arrive here
       if (e.key !== "Tab" || !e.ctrlKey || !this.list.length || document.querySelector("dialog[open]")) return;
       e.preventDefault();
-      const i = this.list.indexOf(this.front), n = this.list.length;
-      this.show(this.list[i < 0 ? 0 : (i + (e.shiftKey ? n - 1 : 1)) % n], { tool: this.#tool() });
+      const all = this.#shown(), i = all.indexOf(this.front), n = all.length; // those that are seen: then they stay the same
+      this.show(all[i < 0 ? 0 : (i + (e.shiftKey ? n - 1 : 1)) % n], { tool: this.#tool() });
     }, true);
     document.addEventListener("visibilitychange", () => { if (document.hidden && this.front) { for (const r of this.awake) if (r.ready) this.#spots.set(r.doc.id, r.spot); this.#store(); this.#store.flush(); } }); // the phone may stop the app at any moment
   }
@@ -83,6 +86,7 @@ export class Tabs {
     for (const r of this.awake) if (!both.includes(r.doc.id)) this.#rest(r);
     if (this.#back) { await this.#back; if (my !== this.#turn) return; }
     this.front = id;
+    this.#use(id);
     this.onopen(doc);
     document.body.classList.add("reading");
     this.shelfHost.inert = true;
@@ -144,7 +148,7 @@ export class Tabs {
   forward() { if (!this.front && this.list.includes(this.last)) this.show(this.last); } // the browser's Forward, after Back led to the library
   async close(...ids) { // the PDF beside the one in front takes its place
     const old = this.list, i = old.indexOf(this.front), hit = i >= 0 && ids.includes(this.front), stays = x => !ids.includes(x), ends = ids.map(x => this.#readers.get(x)).filter(Boolean);
-    const next = hit && (this.pair?.find(stays) || old.slice(i + 1).find(stays) || old.slice(0, i).reverse().find(stays)); // of two side by side the other one stays
+    const next = hit && (this.pair?.find(stays) || (settings.tabs && this.used.find(x => old.includes(x) && stays(x))) || old.slice(i + 1).find(stays) || old.slice(0, i).reverse().find(stays)); // of two side by side the other one stays. With a limit it is the one used before
     if (this.pair && !this.pair.every(stays)) this.pair = null;
     this.list = old.filter(stays);
     const done = next ? this.show(next, this.#readers.get(next)?.resting === false ? {} : { tool: this.#tool() }) : hit ? this.leave() : void (this.#lay(), this.#draw());
@@ -198,7 +202,7 @@ export class Tabs {
   }
   focus(id, e) { // the one that is used now. A hand that rests on the other one while writing does not count
     if (!this.#seen(id) || (e?.pointerType === "touch" && palmed())) return;
-    if (id !== this.front) { this.front = id; this.#draw(); this.#store(); }
+    if (id !== this.front) { this.front = id; this.#use(id); this.#draw(); this.#store(); }
     for (const r of this.awake) r.focus(r.doc.id === id);
   }
   #lately(n) { return [...lib.docs.values()].filter(d => d.opened && !d.trash && !this.list.includes(d.id)).sort((x, y) => y.opened - x.opened).slice(0, n); }
@@ -280,6 +284,7 @@ export class Tabs {
     if (!was) return "";
     const there = id => lib.docs.has(id) && !lib.docs.get(id).trash;
     this.list = [...new Set([...was.list.filter(there), ...this.list])];
+    this.used = [...new Set([...this.used, ...(was.used || [])])].filter(id => this.list.includes(id));
     for (const [id, spot] of was.spots || []) if (there(id)) this.#spots.set(id, spot);
     if (canPair() && was.pair?.length === 2 && was.pair.every(id => this.list.includes(id))) this.pair = was.pair;
     this.#draw();
@@ -290,17 +295,28 @@ export class Tabs {
     await db.update("kv", "tabs", t => ({ ...t, trying: true }));
     await this.show(id);
   }
-  #store = debounce(() => { if (this.#keep) db.put("kv", "tabs", { list: this.list, front: this.front, pair: this.pair, spots: [...this.#spots] }).catch(() => {}); }, 120);
+  #store = debounce(() => { if (this.#keep) db.put("kv", "tabs", { list: this.list, used: this.used, front: this.front, pair: this.pair, spots: [...this.#spots] }).catch(() => {}); }, 120);
 
   // ---------- the strip ----------
+  #use(id) { this.used = [id, ...this.used.filter(x => x !== id && this.list.includes(x))]; }
+  // The tabs that are seen: all, or with a limit those used last, in the order in which they always stand. The ones on the screen are among them
+  #shown() {
+    const { list } = this, most = settings.tabs;
+    if (!most || list.length <= most) return list;
+    const few = [...new Set([...(this.front && this.pair ? this.pair : []), this.front, ...this.used, ...[...list].reverse()])].filter(id => list.includes(id)).slice(0, most);
+    return list.filter(id => few.includes(id));
+  }
+  async limit(n) { await settings.set("tabs", n); this.#draw(); }
   place(slot) { this.slot = slot; this.#draw(); } // where it is while the library is shown
   #draw() {
-    const { row, strip, list, front } = this, slot = this.pair && front ? this.barSlot : this.reader?.slot || this.slot, was = row.scrollLeft;
+    const { row, strip, front } = this, list = this.#shown(), rest = this.list.length - list.length, slot = this.pair && front ? this.barSlot : this.reader?.slot || this.slot, was = row.scrollLeft;
     if (slot && strip.parentNode !== slot) { slot.append(strip); row.scrollLeft = was; }
+    this.more.textContent = rest ? `+${rest}` : "";
+    strip.classList.toggle("fewer", rest > 0);
     document.body.classList.toggle("tabbed", list.length > 0);
     document.body.classList.toggle("many", list.length > 1);
     document.body.classList.toggle("several", list.length > 2);
-    for (const [id, el] of this.#els) if (!list.includes(id)) { el.remove(); this.#els.delete(id); }
+    for (const [id, el] of this.#els) if (!list.includes(id)) { el.remove(); if (!this.list.includes(id)) this.#els.delete(id); }
     let before = null;
     for (const id of list) {
       let el = this.#els.get(id);
@@ -349,12 +365,17 @@ export class Tabs {
       { icon: "close", label: "Close", run: () => this.close(id) },
       rest.length > 0 && { icon: "close", label: rest.length === 1 ? "Close the other PDF" : `Close the other ${rest.length} PDFs`, run: () => this.close(...rest) },
       rest.length > 0 && { icon: "close", label: "Close all", run: () => this.close(...this.list) },
+      rest.length > 1 && "-", rest.length > 1 && this.#limits(),
     ], { title: cleanName(d.name) });
   }
-  #all(a) {
+  #limits() { return { icon: "tabs", label: "Tabs shown", hint: settings.tabs ? `The ${settings.tabs} used last` : "All open PDFs", items: LIMITS.map(([n, label]) => ({ icon: "tabs", label, on: settings.tabs === n, run: () => this.limit(n) })) }; }
+  #all(a) { // first those without a tab, the one used last at the top
+    const row = id => ({ icon: "file", label: cleanName(lib.docs.get(id)?.name), on: id === this.front, run: () => this.show(id, { tool: this.#tool() }) }), seen = this.#shown(), rest = this.list.filter(id => !seen.includes(id)), at = id => (this.used.indexOf(id) + 1 || 1e6);
     menu(a, [
-      ...this.list.map(id => ({ icon: "file", label: cleanName(lib.docs.get(id)?.name), on: id === this.front, run: () => this.show(id, { tool: this.#tool() }) })),
-      "-", { icon: "close", label: "Close all", run: () => this.close(...this.list) },
+      ...rest.sort((x, y) => at(x) - at(y)).map(row), rest.length > 0 && "-", ...seen.map(row),
+      "-", this.#limits(),
+      rest.length > 0 && { icon: "close", label: rest.length === 1 ? "Close the one without a tab" : `Close the ${rest.length} without a tab`, run: () => this.close(...rest) },
+      { icon: "close", label: "Close all", run: () => this.close(...this.list) },
     ], { title: `${this.list.length} open PDFs` });
   }
   #another(a) {

@@ -80,7 +80,9 @@ body.drop::after { content: "Drop PDFs or folders to add them"; position: fixed;
 .tab :focus-visible { outline-offset: -4px; }
 @media (hover: hover) { .tab:not(.on):hover .tname { color: var(--ink); } .tab .ib:hover { background: color-mix(in srgb, currentColor 14%, transparent); } }
 .strip .every { display: none; }
-.strip.full .every { display: grid; }
+.strip.full .every, .strip.fewer .every { display: grid; }
+.strip.fewer .every { grid-auto-flow: column; align-items: center; gap: 1px; width: auto; min-width: 42px; padding: 0 5px 0 9px; font-size: 14px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.strip.fewer .every .ic { width: 16px; height: 16px; }
 .strip.full .tabs { mask-image: linear-gradient(90deg, transparent, #000 var(--before, 0px), #000 calc(100% - var(--after, 0px)), transparent); }
 .openrow { display: none; }
 .openrow .plus { display: none; }
@@ -89,7 +91,8 @@ body.drop::after { content: "Drop PDFs or folders to add them"; position: fixed;
 .openrow .tabslot { padding: env(safe-area-inset-top) calc(20px + env(safe-area-inset-right)) 0 10px; border-bottom: 1px solid var(--rule); }
 
 /* ---------- library ---------- */
-.shelf { --top: env(safe-area-inset-top); height: 100%; display: grid; grid-template: minmax(0, 1fr) / 248px minmax(0, 1fr); }
+.shelf { --top: env(safe-area-inset-top); position: relative; height: 100%; display: grid; grid-template: minmax(0, 1fr) / var(--rail, 248px) minmax(0, 1fr); }
+.shelf:has(.rail.tree) { grid-template-columns: var(--rail, 288px) minmax(0, 1fr); }
 .tabbed .shelf { --top: 0px; grid-template-rows: auto minmax(0, 1fr); }
 .rail { display: flex; flex-direction: column; gap: 1px; padding: calc(14px + var(--top)) 10px calc(12px + env(safe-area-inset-bottom)) calc(10px + env(safe-area-inset-left)); overflow-y: auto; border-inline-end: 1.5px solid var(--margin); }
 .brand { display: flex; align-items: center; gap: 10px; padding: 2px 10px 14px; font-size: 19px; font-weight: 600; }
@@ -172,6 +175,29 @@ body.drop::after { content: "Drop PDFs or folders to add them"; position: fixed;
 .twist .ic { transform: rotate(-90deg); }
 .twist.open .ic { transform: none; }
 .branch .nav.on + .twist { color: var(--onswipe); }
+/* All folders at the left, and only PDFs in the middle: the arrow stands before the folder, and what can be done with it comes behind its name */
+.tree .branch .nav { padding-inline: calc(33px + var(--deep) * var(--step, 17px)) 13px; }
+.tree .twist { inset: 0 auto 0 calc(3px + var(--deep) * var(--step, 17px)); width: 30px; }
+.tree .branch .tm { position: absolute; z-index: 1; inset: 0 2px 0 auto; width: 36px; height: 100%; color: var(--pencil); opacity: 0; pointer-events: none; }
+.tree .branch .nav.on ~ .tm, .tree .branch .tm:focus-visible { opacity: 1; pointer-events: auto; }
+.tree .branch .nav.on ~ .tm { color: var(--onswipe); }
+.tree .branch .nav.on em { margin-inline-end: 27px; }
+@media (hover: hover) { .tree .branch:hover .tm { opacity: 1; pointer-events: auto; } .tree .branch:hover em { margin-inline-end: 27px; } }
+.tree .rhead { margin-top: 10px; }
+.rhead > span { flex: 1; }
+.railfoot { flex: none; display: grid; gap: 1px; }
+.rail.tree { padding-bottom: 0; }
+.tree .railfoot { position: sticky; bottom: 0; z-index: 2; margin: 8px -10px 0; padding: 7px 10px calc(9px + env(safe-area-inset-bottom)); background: var(--paper); border-top: 1px solid var(--rule); } /* always in reach, however many folders there are */
+.sidebtn { margin-inline: -9px 3px; }
+.sidebtn.on { color: var(--act); background: var(--wash); }
+.railgrip { position: absolute; grid-area: 1 / 1 / -1 / 2; z-index: 5; inset: 0 -6px 0 auto; width: 12px; cursor: col-resize; touch-action: none; } /* on the line between the left side and the middle */
+.railgrip::before { content: ""; position: absolute; inset: 0 5px; background: transparent; transition: background .15s; }
+.railgrip.on::before, .railgrip:focus-visible::before { background: var(--act); }
+.railgrip:focus-visible { outline: 0; }
+@media (hover: hover) { .railgrip:hover::before { background: var(--act); } }
+@media (pointer: coarse) { .railgrip { inset-inline-end: -11px; width: 22px; } .railgrip::before { inset-inline: 10px; } }
+.fine.bare { margin: 0 0 14px; }
+.railveil { display: none; }
 
 /* Selecting several, and carrying them */
 .picks { gap: 8px; }
@@ -801,7 +827,8 @@ legend { padding: 0; margin-bottom: 2px; font-weight: 600; font-size: 14px; }
   .acts { flex: 1 0 100%; display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); max-width: 520px; gap: 7px; }
   .acts .plain { flex-direction: column; gap: 2px; min-height: 50px; padding: 6px 2px 5px; font-size: 12.5px; line-height: 1.2; }
 }
-@media (max-width: 900px) { .shelf { grid-template-columns: 230px minmax(0, 1fr); } .nav { font-size: 14px; gap: 9px; } .branch { --step: 13px; } .branch .nav { padding-inline-end: 36px; } .main { padding-inline: 20px; } .topbar h1 { font-size: 23px; } .chip span { display: none; } }
+@media (max-width: 1080px) { .shelf:has(.rail.tree) { grid-template-columns: var(--rail, 252px) minmax(0, 1fr); } }
+@media (max-width: 900px) { .shelf { grid-template-columns: var(--rail, 230px) minmax(0, 1fr); } .nav { font-size: 14px; gap: 9px; } .branch { --step: 13px; } .branch .nav { padding-inline-end: 36px; } .main { padding-inline: 20px; } .topbar h1 { font-size: 23px; } .chip span { display: none; } }
 
 @media (max-width: 1280px) { .several .chip span { display: none; } }
 
@@ -862,6 +889,7 @@ body.paired #reader.stacked { grid-template: auto minmax(0, var(--one, 1fr)) 13p
 .tab.beside :is(.tname, .ib) { color: var(--ink); }
 
 /* ---------- phone: tools and tabs at the bottom, within reach of the thumb ---------- */
+@keyframes drawer { from { transform: translateX(-100%); } }
 @media (max-width: 700px) {
   .splitbtn { display: none; }
   .shelf { grid-template: minmax(0, 1fr) auto / minmax(0, 1fr); }
@@ -879,7 +907,10 @@ body.paired #reader.stacked { grid-template: auto minmax(0, var(--one, 1fr)) 13p
   body:not(.many) .rtitle { display: block; }
   .several .tab:not(.on) .ib { display: none; } /* more of the name instead */
   .several .tab:not(.on) .tname { padding-inline-end: 12px; }
-  .rail { display: none; }
+  .rail, .railgrip { display: none; }
+  .shelf:has(.rail.tree) { grid-template-columns: minmax(0, 1fr); }
+  .drawn .rail { position: fixed; z-index: 36; inset: 0 auto 0 0; display: flex; width: min(332px, 86vw); padding-top: calc(14px + env(safe-area-inset-top)); background: var(--paper); box-shadow: 0 0 40px var(--shade); animation: drawer .18s ease-out; }
+  .drawn .railveil { display: block; position: fixed; z-index: 35; inset: 0; background: rgba(10, 15, 25, .36); }
   .main { padding: calc(6px + var(--top)) 16px 28px; }
   .topbar .state { display: flex; min-width: 40px; padding: 0 8px; }
   .topbar .lockbtn { display: grid; }
@@ -892,6 +923,7 @@ body.paired #reader.stacked { grid-template: auto minmax(0, var(--one, 1fr)) 13p
   .tabbar span { position: relative; z-index: 0; padding: 0 6px; white-space: nowrap; }
   .roomy, .selects { display: none; }
   .newfold { border: 0; margin: 0; }
+  .topbar:has(.sidebtn):has(.lockbtn) .newfold { display: none; } /* there is one above the folders as well */
   .topbar h1 { font-size: clamp(18px, 5.6vw, 23px); }
   .topbar:has(.lockbtn) { gap: 0; } /* one more button, and still the title in one line */
   .topbar:has(.lockbtn) :is(.ib, .state, .newfold) { width: 40px; min-width: 40px; padding: 0; }

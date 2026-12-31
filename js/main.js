@@ -69,6 +69,7 @@ async function boot() {
   const back = await auth.finish(); // did Google just send us back here?
   if (!back.ok && !back.stray && !back.side && isWebKit && (await auth.trip())) return; // Safari: the hour is over, renew it before showing anything
   shelf = tabs.shelf = new Shelf(shelfHost, tabs);
+  await shelf.loadFolds();
   shelf.show(!back.ok && history.state?.view?.startsWith("f:") ? history.state.view : "all", undefined, true); // after reloading the page: the same folder
   clearTimeout(slow);
   splash?.remove();
