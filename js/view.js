@@ -17,7 +17,7 @@ import { isEmpty } from "./flow.js";
 import { ocrBack, RenderingCancelledException } from "./pdfdoc.js";
 
 const GAP = 14, PAD = 12, TAIL = 62; // GAP between pages seen at once, when they fit the screen; the tail leaves room for the button that adds a page
-const LEAST = 0.18, MOST = 8; // the smallest and the largest zoom
+const LEAST = 0.12, MOST = 8, SEEN = 6; // the smallest and the largest zoom. In a column at least so many pages, one below the other, can be seen at once
 const LEAVE = 0.12, PUSH = 0.3; // how far fingers go on (as a logarithm: 13 and 35 percent) until the zoom leaves page width: from rest or back, and on in the direction they came
 export const PULL = 88; // this far past the last page, letting go adds a page
 const MAXPX = isTouch ? 5.6e6 : 15e6; // picture size limit per page: iPads run out of canvas memory beyond this
@@ -500,7 +500,7 @@ export class Viewer extends Emitter {
   #goal = 0;   // the size it is heading for
   #still = 0;  // until then the wheel does not zoom: it has just reached page width
   #look = 0;
-  get least() { return this.flow === "x" ? this.#fitScale() : Math.max(LEAST, this.#usual() / 4); } // sideways a page always fills the screen
+  get least() { return this.flow === "x" ? this.#fitScale() : Math.max(LEAST, Math.min(this.#usual() / 4, this.vh / SEEN / (this.tallest || 800))); } // sideways a page always fills the screen
   get stop() { return this.lock && this.flow === "y" ? this.#pageWide() : 0; } // zooming halts at this size
   zoomTo(S, cx = this.vw / 2, cy = this.vh / 2) { this.land(); this.pinchStart(cx, cy); this.#stretchTo(cx, cy, this.#near(S)); this.#commit(); }
   // One step larger or smaller, seen moving. Several quick ones add up. A step that would pass page width ends there, and a wheel that still turns (wheel) goes on after a moment.
