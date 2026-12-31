@@ -352,9 +352,6 @@ button.st { height: 34px; padding-inline: 2px; border-radius: 7px; }
 .warnline > button { margin-inline-start: auto; }
 
 .whoask > * + * { margin-top: 11px; }
-.names { display: grid; gap: 8px; }
-* + .names { margin-top: 8px; }
-.join > .field, .join > .field + div { margin-top: 14px; }
 .setup { max-width: 680px; display: grid; gap: 30px; }
 .setup h2 { font-size: 19px; margin-bottom: 5px; }
 .setup p { color: var(--pencil); max-width: 64ch; }

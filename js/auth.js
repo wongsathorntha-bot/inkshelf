@@ -22,7 +22,6 @@ const b64url = u8 => b64encode(u8).replace(/\+/g, "-").replace(/\//g, "_").repla
 const unb64url = t => b64decode(t.replace(/-/g, "+").replace(/_/g, "/") + "===".slice((t.length + 3) % 4));
 const isClient = id => /^[\w-]+\.apps\.googleusercontent\.com$/.test(id);
 const inConfig = name => (self.INKSHELF_CONFIG?.[name] || "").trim(); // config.js: clientId is the registration of the owner, friendsId one that lets other people in with their own Drive
-const peopleIn = list => (Array.isArray(list) ? list : []).map(p => ({ name: String(p?.name || "").trim(), id: String(p?.id || "").trim() })).filter(p => p.name && isClient(p.id)); // config.js: friends with a registration of their own, by name
 const ends = seconds => Date.now() + (+seconds || 3600) * 1000;
 const NOBOX = "Google Drive access was not allowed. Sign in again and tick every box on Google's page.";
 
@@ -52,9 +51,6 @@ class Auth extends Emitter {
   get fresh() { return this.inSite && this.cfg.id === inConfig("clientId") && !this.chosen && !this.tok && !this.who; } // the registration of the owner, and nobody has signed in here yet: Google would turn everybody else away
   get apart() { return this.inSite && this.configured && !this.guest && this.cfg.id !== inConfig("clientId"); } // somebody else, with a registration of their own
   get guest() { return !!this.cfg.id && this.cfg.id === inConfig("friendsId"); } // somebody else, with their own Drive. Without a secret, so Google is asked again every hour
-  get people() { const own = inConfig("clientId"); return peopleIn(self.INKSHELF_CONFIG?.people).filter(p => p.id !== own); }
-  get person() { return this.people.find(p => p.id === this.cfg.id)?.name || ""; } // the name of whoever uses this device, when config.js knows it
-  async nobody() { await db.del("kv", this.#key("oauth")); await this.load(); } // the wrong name was chosen: ask again
   as(owner) { return this.configure(inConfig(owner ? "clientId" : "friendsId"), ""); }
   get configured() { return isClient(this.cfg.id); }
   get stays() { return !!(this.tok?.refresh && this.cfg.secret); }
@@ -63,13 +59,12 @@ class Auth extends Emitter {
   get redirectUri() { return location.origin + location.pathname.replace(/[^/]*$/, ""); }
 
   // The Client ID may have been added to config.js after this device stored the app: ask the site itself.
-  async look() { const yes = await this.read(); if (yes) await this.load(); return yes; }
-  async read() { // what config.js says right now
+  async look() {
     try {
       const text = await (await fetch(`config.js?${Date.now()}`, { cache: "no-store" })).text(), of = name => new RegExp(`^[^/\\n]*\\b${name}:\\s*["']([^"']+)["']`, "m").exec(text)?.[1].trim() || "";
       if (!isClient(of("clientId")) && !isClient(of("friendsId"))) return false;
-      const list = /^[^/\n]*\bpeople:\s*\[([^\]]*)\]/m.exec(text)?.[1] || "", people = [...list.matchAll(/name:\s*"([^"]+)"\s*,\s*id:\s*"([^"]+)"/g)].map(m => ({ name: m[1], id: m[2] }));
-      self.INKSHELF_CONFIG = { ...self.INKSHELF_CONFIG, clientId: of("clientId"), friendsId: of("friendsId"), people };
+      self.INKSHELF_CONFIG = { ...self.INKSHELF_CONFIG, clientId: of("clientId"), friendsId: of("friendsId") };
+      await this.load();
       return true;
     } catch { return false; }
   }

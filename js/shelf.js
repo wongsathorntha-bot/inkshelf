@@ -1,5 +1,5 @@
 // The library, the Drive browser, search and settings.
-import { h, fill, fmtBytes, fmtAgo, cleanName, debounce, canPair, isIOS, isWebKit, isStandalone, inApp, isTouch, sleep, PREVIEW } from "./util.js";
+import { h, fill, fmtBytes, fmtAgo, cleanName, debounce, canPair, isIOS, isWebKit, isStandalone, inApp, isTouch, PREVIEW } from "./util.js";
 import { btn, icon, pdfSign, toast, menu, dialog, ask, askText, chooseFiles } from "./ui.js";
 import { db, settings } from "./db.js";
 import { unpacked } from "./files.js";
@@ -13,7 +13,7 @@ import { peek, kept } from "./peek.js";
 import { indexer, searchAll, searchNames, hitWords } from "./search.js";
 import { exportDoc, canShare } from "./reader.js";
 import { showWays, waysHint } from "./ways.js";
-import { setupView, connectDevice, siteBox, friendsDialog, whoDialog, ownerDialog, wrongAccount, outsideDialog, nameDialog } from "./setup.js";
+import { setupView, connectDevice, siteBox, friendsDialog, whoDialog, ownerDialog, wrongAccount, outsideDialog } from "./setup.js";
 import { newNotebook, choosePaper } from "./notebook.js";
 import { newFolders } from "./folders.js";
 import { backup, OFTEN } from "./backup.js";
@@ -28,7 +28,7 @@ import { drawn, inWords, says } from "./signs.js";
 import { FACES, family } from "./type.js";
 import { flag, editTag, tagPdfs, choosePdfs } from "./tagging.js";
 
-export const VERSION = "2.7.5", NAME = "";
+export const VERSION = "2.7.6", NAME = "";
 export const HOME = "InkShelf Drive"; // the library, with its folders
 const LOOSE = "Not in a folder"; // with all folders at the left: the PDFs beside the folders
 const narrow = () => innerWidth <= 700; // a phone: no sidebar
@@ -238,8 +238,8 @@ export class Shelf {
     return h(`button.state.${s.state}`, { type: "button", title: s.text || (s.last ? `Last synced ${fmtAgo(s.last)}` : ""), onclick: () => { if (s.state === "off" || s.state === "auth") this.signIn(); else { sync.kick(); this.show("s:drive"); } } }, icon(ic, 18), h("span", label));
   }
   #chip() { const c = this.main.querySelector(".topbar .state"); if (c) c.replaceWith(this.#state()); }
-  blocked() { if (auth.fresh) ownerDialog(() => this.show("setup", { friend: true }), true); else if (auth.apart) wrongAccount(auth.person && !auth.cfg.secret ? () => this.signIn() : null); } // came back from Google's page Access blocked
-  signIn() { if (inApp && !PREVIEW) outsideDialog(); else if (auth.asks && !PREVIEW) whoDialog(); else if (auth.fresh && !PREVIEW) Promise.race([auth.look(), sleep(2000)]).then(() => ownerDialog(() => this.show("setup", { friend: true }))); else if (auth.configured && !PREVIEW) auth.signIn().catch(e => toast(e.message, { kind: "bad" })); else this.show("setup"); }
+  blocked() { if (auth.fresh) ownerDialog(() => this.show("setup", { friend: true })); else if (auth.apart) wrongAccount(); } // came back from Google's page Access blocked
+  signIn() { if (inApp && !PREVIEW) outsideDialog(); else if (auth.asks && !PREVIEW) whoDialog(); else if (auth.configured && !PREVIEW) auth.signIn().catch(e => toast(e.message, { kind: "bad" })); else this.show("setup"); }
   #lockBtn() { return btn("lock", "Lock InkShelf", () => lock.now(), { className: "ib lockbtn" }); }
   #top(title, ...right) { return h("header.topbar", this.#inLib && this.#sideBtn(), (this.view.startsWith("s:") || (this.view === "setup" && this.came.startsWith("s:"))) && btn("back", "Back to the settings", () => this.#up(), { className: "ib upbtn" }), h("h1", title), h(".grow"), this.#state(), lock.set && this.#lockBtn(), ...right); }
 
@@ -904,14 +904,13 @@ export class Shelf {
         on && !auth.stays && !auth.guest && h("p.warnline", icon("warn", 18), "Google ends this sign-in every hour. Add the client secret once and all your devices stay signed in.", h("button.linky", { type: "button", onclick: () => this.show("setup") }, "Add it")),
         on && act("App folder", `PDFs you open are copied into "${folder}"`, "Change", () => this.#pickFolder()),
         on && act("Sign out", "PDFs already on this device stay here", "Sign out", async () => { if (await ask("Sign out of Google Drive?", "What you write after this stays on this device until you sign in again.", "Sign out")) { await sync.disconnect(); await backup.forget(); this.show("s:drive"); } }),
-        on && !auth.guest && !auth.apart && !PREVIEW && act("Let friends sign in", self.INKSHELF_CONFIG?.friendsId ? "With their own Google Drive. Send them the address of this site" : "With their own Google Drive. Send them an address", "Show", friendsDialog),
+        on && !auth.guest && !auth.apart && !PREVIEW && act("Let friends sign in", self.INKSHELF_CONFIG?.friendsId ? "With their own Google Drive. Add new friends on Google's page first" : "With their own Google Drive. Send them an address", "Show", friendsDialog),
         auth.guest && act("Stay signed in", "Google asks again from time to time. With a registration of your own it does not", "Show how", () => this.show("setup")),
         !PREVIEW && !auth.guest && act("App registration", auth.apart ? "Your own, for your Google Drive" : auth.fresh ? "Not your copy? Register it for your own Google Drive" : auth.configured ? "The Google client this copy uses" : "Needed once before anyone can sign in", auth.configured && !auth.fresh ? "Edit" : "Set up", () => this.show("setup"))];
     }
     if (id === "devices") return [
-        auth.apart && auth.person ? h("p.setp", "Open the same address there, press ", h("b", "Sign in with Google"), " and choose ", h("b", auth.person), ".") : auth.apart ? h("p.setp", "Open the same address there. On the start page choose ", h("b", "Use a code from another device"), ", and show the code here.") : auth.inSite ? h("p.setp", "Open the same address there and sign in with the same Google account: ", h("b", auth.redirectUri.replace("https://", ""))) : siteBox(),
-        auth.stays && act(auth.apart ? "Code for another device" : "Sign-in does not work there?", auth.apart ? "Whoever has it can open your Drive, so show it only to your own devices" : "Connect that device with a code instead", "Show code", () => connectDevice.show()),
-        auth.apart && !auth.person && act("Sign in there without a code", "The owner of this site can put your name on the sign-in page", "Show how", nameDialog)];
+        auth.apart ? h("p.setp", "Open the same address there. On the start page choose ", h("b", "Use a code from another device"), ", and show the code here.") : auth.inSite ? h("p.setp", "Open the same address there and sign in with the same Google account: ", h("b", auth.redirectUri.replace("https://", ""))) : siteBox(),
+        auth.stays && act(auth.apart ? "Code for another device" : "Sign-in does not work there?", auth.apart ? "Whoever has it can open your Drive, so show it only to your own devices" : "Connect that device with a code instead", "Show code", () => connectDevice.show())];
     if (id === "backup") return backupRows();
     if (id === "new") {
       const only = [...lib.docs.values()].filter(d => d.local && !d.up && !d.trash);
