@@ -684,7 +684,7 @@ export class Viewer extends Emitter {
     p.slots = null;
     const pics = this.boxes(p), all = [...pics, ...this.notes(p).map(n => ({ ...n, note: true }))];
     if (!all.some(b => !b.o)) return;
-    const drawn = this.model.onPage(p.key).filter(o => o.bx === undefined && !o.fx).map(bounds), used = ([a, b, c, d]) => drawn.some(r => { const x = (r[0] + r[2]) / 2, y = (r[1] + r[3]) / 2; return x > a && x < c && y > b && y < d; }); // somebody wrote there by hand
+    const drawn = this.model.onPage(p.key).filter(o => o.bx === undefined && !o.fx).map(bounds), used = ([a, b, c, d]) => drawn.some(r => { const x = (r[0] + r[2]) / 2, y = (r[1] + r[3]) / 2, m = (a + c) / 2, n = (b + d) / 2; return (x > a && x < c && y > b && y < d) || (r[0] < m && r[2] > m && r[1] < n && r[3] > n); }); // somebody wrote there by hand, or over the middle of it
     const pc = (v, all) => `${v / all * 100}%`;
     p.slots = h(".slots", all.filter(b => !b.o && !(b.note && (used(b.rect) || (this.typing?.key === p.key && this.typing.i === b.i)))).map(({ i, note, step, rect: [a, b, c, d] }) => {
       const [ax, ay] = this.toDisplay(p, a, b), [bx, by] = this.toDisplay(p, c, d), x = Math.min(ax, bx), y = Math.min(ay, by);

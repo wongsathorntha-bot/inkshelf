@@ -119,7 +119,7 @@ class Shrinker extends Emitter {
       r = { kept: e.needsPassword ? "it is locked with a password" : e.message };
     }
     await sync.still(doc);
-    const same = lib.docs.get(doc.id) === doc && doc.base?.key === before.key && sync.active?.doc !== doc;
+    const same = lib.docs.get(doc.id) === doc && doc.base?.key === before.key && !sync.shows(doc);
     if (!same) { if (r.key) files.remove(r.key).catch(() => {}); return null; } // it was replaced, deleted or opened meanwhile
     if (r.kept) { await lib.save(doc, { shrink: undefined }); return r; }
     await db.update("text", doc.id, t => (t?.id === before.id ? { ...t, id: r.id } : t)); // recognized text and search still belong to it
@@ -139,7 +139,7 @@ class Shrinker extends Emitter {
     if (this.running || this.#job) return;
     this.running = true;
     try {
-      for (const tried = new Set(); !sync.active && !this.#job; ) {
+      for (const tried = new Set(); !sync.fronts.size && !this.#job; ) {
         const doc = (mine?.shrink && !tried.has(mine) && mine) || [...lib.docs.values()].find(d => d.shrink && !tried.has(d) && !d.trash && !d.readOnly && !d.stale && (d.has || (auth.connected && navigator.onLine !== false)));
         if (!doc) break;
         tried.add(doc);

@@ -1,6 +1,7 @@
 import { db, settings } from "./db.js";
 import { auth } from "./auth.js";
 import { lib } from "./lib.js";
+import { tags } from "./tags.js";
 import { sync } from "./sync.js";
 import { indexer } from "./search.js";
 import { Shelf, applyTheme } from "./shelf.js";
@@ -54,7 +55,7 @@ async function boot() {
   applyTheme();
   overKeyboard();
   matchMedia("(prefers-color-scheme: dark)").addEventListener("change", applyTheme);
-  await Promise.all([auth.load(), lib.load()]);
+  await Promise.all([auth.load(), lib.load(), tags.load()]);
 
   let wanted = ""; // "Open with InkShelf" in Google Drive: remembered while signing in
   try {
@@ -97,7 +98,7 @@ async function boot() {
     document.body.classList.remove("drop");
     const list = [...(e.dataTransfer?.files || [])], entries = [...(e.dataTransfer?.items || [])].map(i => i.webkitGetAsEntry?.()).filter(Boolean);
     if (shelf.dragging || !list.length) return;
-    if (tabs.front && !list.some(f => /\.pdf$/i.test(f.name))) return tabs.reader?.dropped(list, e.clientX, e.clientY); // PDFs open in tabs of their own
+    if (tabs.front && !list.some(f => /\.pdf$/i.test(f.name))) return tabs.under(e.clientX, e.clientY)?.dropped(list, e.clientX, e.clientY); // PDFs open in tabs of their own
     shelf.importFiles(entries.some(x => x.isDirectory) ? await unfold(entries) : list, !!tabs.front);
   });
   // PDFs copied in Finder or File Explorer, pasted into the library. Or the link of one in Google Drive
@@ -109,7 +110,7 @@ async function boot() {
     const list = [...(e.clipboardData?.files || [])], text = e.clipboardData?.getData("text/plain") || "";
     if (list.length) { e.preventDefault(); shelf.importFiles(list, true); } else if (/^https:\/\/drive\.google\.com\/\S+$/.test(text.trim()) && auth.connected) { e.preventDefault(); shelf.fromLink(text.trim()); }
   });
-  document.addEventListener("visibilitychange", () => { if (document.hidden && tabs.reader?.model) lib.flush(tabs.reader.doc); }); // the phone may stop the app at any moment
+  document.addEventListener("visibilitychange", () => { if (document.hidden) for (const r of tabs.awake) if (r.model) lib.flush(r.doc); }); // the phone may stop the app at any moment
 
   setTimeout(() => files.tidy(new Set([...lib.docs.values()].map(d => d.base?.key))).catch(() => {}), 20000);
   shrinker.on("done", ({ doc, before, after, kept, asked }) => { if (after) toast(`${cleanName(doc.name)} is smaller now: ${fmtBytes(before)} before, ${fmtBytes(after)} now.`, { ms: 7000 }); else if (asked) toast(`${cleanName(doc.name)} keeps its size: ${kept}.`, { ms: 8000 }); });

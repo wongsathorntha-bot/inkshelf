@@ -71,7 +71,7 @@ export function nameAll(docs) {
     for (const scans of [false, true]) { // those that have to be recognized come last
       const done = [];
       for (const d of all) {
-        if (!docs && (sync.active || document.hidden)) break;
+        if (!docs && (sync.fronts.size || document.hidden)) break;
         if (!d.unnamed || d.gone || !(d.has || (online && d.driveId)) || (scans && !d.has)) continue;
         if (scans) tried.add(d.id);
         done.push(await nameByItself(d, null, scans));

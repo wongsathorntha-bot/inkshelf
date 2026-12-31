@@ -1,6 +1,7 @@
 // The text of every PDF, and searching all of it.
 import { db, settings } from "./db.js";
 import { lib, byName } from "./lib.js";
+import { tags } from "./tags.js";
 import { sync } from "./sync.js";
 import { auth } from "./auth.js";
 import { openPdf, split, baseId } from "./pdfdoc.js";
@@ -68,14 +69,14 @@ class Indexer extends Emitter {
   }
   // On a phone or tablet only already downloaded PDFs are read; a computer reads the whole library for all devices.
   async run() {
-    if (this.busy || !settings.autoIndex || sync.active || sync.progress.size || document.hidden) return;
+    if (this.busy || !settings.autoIndex || sync.fronts.size || sync.progress.size || document.hidden) return;
     const all = this.todo(), list = this.waiting ? all.filter(d => d.has) : all;
     if (!list.length) return;
     this.#stop = new AbortController();
     this.busy = { done: 0, total: list.length };
     this.emit("change");
     for (const d of list) {
-      if (this.#stop.signal.aborted || sync.active) break;
+      if (this.#stop.signal.aborted || sync.fronts.size) break;
       this.busy.name = d.name;
       this.emit("change");
       let pdf = null, temp = "";
@@ -111,6 +112,7 @@ export function searchNames(q) {
   const query = parseQuery(q), list = [];
   if (!query.terms.length) return list;
   for (const doc of lib.docs.values()) if (!doc.trash) { const name = cleanName(doc.name), at = nameHits(name, query); if (at) list.push({ doc, name, at }); }
+  for (const tag of tags.list) { const at = nameHits(tag.name, query); if (at) list.push({ tag, name: tag.name, at }); }
   for (const folder of lib.folders.values()) if (folder.id !== lib.root) { const at = nameHits(folder.name, query); if (at) list.push({ folder, name: folder.name, at }); }
   return list.sort((a, b) => (a.at[0][0] > 0) - (b.at[0][0] > 0) || (b.doc?.opened || 0) - (a.doc?.opened || 0) || byName(a, b));
 }

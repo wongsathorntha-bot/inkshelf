@@ -70,7 +70,7 @@ export class Contents {
     if (e.key) r.view.goTo(e.i, { y: Math.max(1, e.y), smooth: true });
     else if (e.dest) await r.dest(e.dest);
     else if (e.url && /^https?:/i.test(e.url)) window.open(e.url, "_blank", "noopener");
-    if (innerWidth < 760) r.panel();
+    if (r.host.clientWidth < 760) r.panel();
   }
   // Marks the entry somebody is reading right now
   here = debounce(() => {

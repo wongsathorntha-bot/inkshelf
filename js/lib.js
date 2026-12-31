@@ -53,6 +53,7 @@ class Library extends Emitter {
           this.emit("change", m.id);
         }
         if (m.type === "folders") { const f = await db.get("kv", "folders"); this.folders = new Map((f?.list || []).map(x => [x.id, x])); this.root = f?.root || ""; this.data = f?.data || ""; this.emit("change"); }
+        if (m.type === "tags") this.emit("tags");
         if (m.type === "kick") this.emit("kick");
       };
     } catch {}

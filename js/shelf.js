@@ -1,5 +1,5 @@
 // The library, the Drive browser, search and settings.
-import { h, fill, fmtBytes, fmtAgo, cleanName, debounce, isIOS, isWebKit, isStandalone, isTouch, PREVIEW } from "./util.js";
+import { h, fill, fmtBytes, fmtAgo, cleanName, debounce, canPair, isIOS, isWebKit, isStandalone, isTouch, PREVIEW } from "./util.js";
 import { btn, icon, pdfSign, toast, menu, dialog, ask, askText, chooseFiles } from "./ui.js";
 import { db, settings } from "./db.js";
 import { unpacked } from "./files.js";
@@ -16,8 +16,10 @@ import { newNotebook, choosePaper } from "./notebook.js";
 import { renameOne, renameMany, nameAll, wantsName } from "./naming.js";
 import { shrinker, chooseSize, askSmaller } from "./shrink.js";
 import { hasBoxes } from "./paper.js";
+import { tags } from "./tags.js";
+import { flag, editTag, tagPdfs, choosePdfs } from "./tagging.js";
 
-export const VERSION = "1.8";
+export const VERSION = "1.9";
 export const HOME = "InkShelf Drive"; // the library, with its folders
 const SHOWN = 200; // search results on one screen
 const urls = new Map(); // cover pictures
@@ -34,10 +36,10 @@ const picture = src => new Promise(ok => { // resolves with the loaded picture, 
 });
 const visible = el => { const r = el.isConnected && el.getBoundingClientRect(); return !!r && r.bottom > -700 && r.top < innerHeight + 700; };
 
-const dye = (el, id) => { const c = lib.folders.get(id)?.color; if (c) { el.classList.add("dyed"); el.style.setProperty("--tint", c); } return el; }; // a folder in its colour
+const dyed = (el, c) => { if (c) { el.classList.add("dyed"); el.style.setProperty("--tint", c); } return el; }, dye = (el, id) => dyed(el, lib.folders.get(id)?.color); // a folder in its colour
 
 export class Shelf {
-  view = "all"; // all (InkShelf Drive) | f:<folder id> | device | drive | search | settings | setup
+  view = "all"; // all (InkShelf Drive) | f:<folder id> | t:<tag> | device | drive | search | settings | setup
   here = ""; // the folder looked at last ("" is the top): PDFs that are added go there
   open = new Set([""]); // folders unfolded in the sidebar
   picked = null; // while selecting: PDF ids and "f:" + folder ids
@@ -52,10 +54,18 @@ export class Shelf {
     this.tabs = h("nav.tabbar", { "aria-label": "Sections" });
     fill(host, h(".shelf", h(".openrow", h("span", "Open PDFs"), slot), this.rail, this.main, this.tabs));
     pdfs.place(slot);
+    // A tap goes to what is below the finger when it comes down and still there when it leaves. So nothing is exchanged in between, however much is syncing
+    let press = 0, due = false; // until when
+    host.addEventListener("pointerdown", () => { press = performance.now() + 1500; }, true);
+    for (const [t, ms] of [["pointerup", 400], ["pointercancel", 60]]) addEventListener(t, () => { press &&= performance.now() + ms; }, true); // the click comes after it, on an iPhone sometimes a little later
+    host.addEventListener("click", () => { press = 0; }, true);
+    const calm = f => { if (performance.now() < press || this.dragging) setTimeout(calm, 40, f); else f(); };
     let timer = 0, pause = 120; // redraw soon after a change, but never spend more than a fraction of the time on it
-    const soon = () => { if (this.dragging) return; timer ||= setTimeout(() => { const t = performance.now(); timer = 0; this.#refresh(); pause = Math.max(120, (performance.now() - t) * 8); }, pause); };
-    lib.on("change", soon); lib.on("text", soon);
-    sync.on("status", () => { this.#rail(); this.#chip(); });
+    const draw = () => { const t = performance.now(); timer = 0; this.#refresh(); pause = Math.max(120, (performance.now() - t) * 8); };
+    const soon = () => { if (this.dragging) return; timer ||= setTimeout(calm, pause, draw); };
+    lib.on("change", soon); lib.on("text", soon); tags.on("change", soon);
+    const side = () => { if (due) return; due = true; calm(() => { due = false; this.#rail(); this.#chip(); }); };
+    sync.on("status", side); indexer.on("change", side);
     sync.on("progress", id => this.#tileStatus(id));
     sync.on("notice", t => toast(t, { ms: 9000 }));
     const seen = f => { if (!document.hidden) return f(); const on = () => { if (document.hidden) return; document.removeEventListener("visibilitychange", on); f(); }; document.addEventListener("visibilitychange", on); }; // a message waits until somebody looks
@@ -69,7 +79,6 @@ export class Shelf {
     });
     let told = 0;
     lib.on("trouble", e => { if (Date.now() - told < 20000) return; told = Date.now(); toast(e.name === "QuotaExceededError" ? "This device is out of space, so your latest writing is not stored yet. Free some space: it is tried again every few seconds." : "Your latest writing could not be stored on this device. Trying again.", { kind: "bad", ms: 12000 }); });
-    indexer.on("change", () => this.#rail());
     let held = 0; // while something is dragged, the browser reports it all the time. When it stops and the mouse moves freely, the end got lost.
     addEventListener("dragstart", () => { held = performance.now(); }, true);
     addEventListener("dragover", () => { held = performance.now(); }, true);
@@ -80,7 +89,7 @@ export class Shelf {
   }
   show(view = this.view, extra, back) {
     if (view.startsWith("f:")) view = `f:${sync.now(view.slice(2))}`;
-    if (view.startsWith("f:") && !lib.place(view.slice(2))) view = "all";
+    if ((view.startsWith("f:") && !lib.place(view.slice(2))) || (view.startsWith("t:") && !tags.get(view.slice(2)))) view = "all";
     const same = view === this.view;
     if (!same) { this.picked = null; if (!back) history.pushState({ view }, ""); } // so that going back leads to the folder before
     this.view = view;
@@ -107,7 +116,8 @@ export class Shelf {
   #noDrive() {
     fill(this.main, this.#top("Google Drive"), h(".welcome", h("h2", "Google Drive works in your own copy"), h("p", "This is a preview to try reading, writing, text recognition and search. PDFs you open here stay in this browser. To open PDFs from Drive and sync your devices, put the app online with the guide that came with it."), h(".actions", h("button.primary", { type: "button", onclick: () => this.pick() }, "Open a PDF from this device"))));
   }
-  #refresh() { this.#rail(); if (this.view === "all" || this.view === "device" || this.view.startsWith("f:")) this.#library(true); if (this.view === "settings") this.#settings(); }
+  get #inLib() { return this.view === "all" || this.view === "device" || /^[ft]:/.test(this.view); }
+  #refresh() { this.#rail(); if (this.#inLib) this.#library(true); if (this.view === "settings" && !document.activeElement?.matches("select")) this.#settings(); } // a list that somebody has opened stays open
 
   // ---------- navigation ----------
   #rail() {
@@ -125,11 +135,21 @@ export class Shelf {
       return [h(".branch", nav, twist), ...(open ? list.flatMap(f => branch(f.id, f.name, Math.min(depth + 1, 7))) : [])];
     };
     const at = this.rail.scrollTop;
-    fill(this.rail, h(".brand", h("img", { src: "icons/icon.svg", alt: "", width: 30, height: 30 }), h("b", "InkShelf")), ...branch("", HOME, 0), local > 0 && item("device", "device", "Only on this device", local), item("drive", "drive", "Open from Google Drive"), item("search", "search", "Search all PDFs"), h(".grow"), b ? h(".jobline", h("span", `Reading text: ${b.done + 1} of ${b.total}`), h(".bar", h("i", { style: { width: `${(b.done / b.total) * 100}%` } }))) : "", this.#state(), item("settings", "settings", "Settings"));
+    fill(this.rail, h(".brand", h("img", { src: "icons/icon.svg", alt: "", width: 30, height: 30 }), h("b", "InkShelf")), ...branch("", HOME, 0), local > 0 && item("device", "device", "Only on this device", local), item("drive", "drive", "Open from Google Drive"), item("search", "search", "Search all PDFs"), ...this.#tagList(item), h(".grow"), b ? h(".jobline", h("span", `Reading text: ${b.done + 1} of ${b.total}`), h(".bar", h("i", { style: { width: `${(b.done / b.total) * 100}%` } }))) : "", this.#state(), item("settings", "settings", "Settings"));
     this.rail.scrollTop = at;
     const tab = (id, ic, label, on) => h(`button${on ? ".on" : ""}`, { type: "button", "aria-current": on ? "page" : null, onclick: () => this.show(id) }, icon(ic, 24), h("span", label));
-    const inLib = this.view === "all" || this.view === "device" || this.view.startsWith("f:");
-    fill(this.tabs, tab("all", "shelf", HOME, inLib), tab("drive", "drive", "Google Drive", this.view === "drive"), tab("search", "search", "Search", this.view === "search"), tab("settings", "settings", "Settings", this.view === "settings" || this.view === "setup"));
+    fill(this.tabs, tab("all", "shelf", HOME, this.#inLib), tab("drive", "drive", "Google Drive", this.view === "drive"), tab("search", "search", "Search", this.view === "search"), tab("settings", "settings", "Settings", this.view === "settings" || this.view === "setup"));
+  }
+  #tagList(item) { // in the sidebar
+    if (!lib.docs.size && !tags.list.length) return [];
+    const n = tags.count();
+    return [h(".rhead", h("span", "Tags"), btn("plus", "New tag", () => this.#newTag())), ...tags.list.map(t => {
+      const nav = dyed(item(`t:${t.id}`, "tag", t.name, n.get(t.id)), t.c);
+      nav.title = t.name;
+      nav.oncontextmenu = e => { e.preventDefault(); this.#tagMenu(nav, t); };
+      this.#onTag(nav, t);
+      return nav;
+    })];
   }
   #state() {
     const s = sync.status, left = sync.pending(), map = { off: ["cloudoff", "Not signed in"], auth: ["warn", "Sign in again"], offline: ["cloudoff", left ? `Offline, ${left} to upload` : "Offline"], busy: ["sync", s.text || "Syncing"], ok: left ? ["cloudup", `${left} to upload`] : ["cloudok", "In sync with Drive"], warn: ["warn", [...lib.docs.values()].some(d => d.err === FULL) ? FULL : "Some PDFs did not sync"], error: ["warn", "Sync problem"] }, [ic, label] = map[s.state] || map.off;
@@ -145,25 +165,28 @@ export class Shelf {
     return docs.sort(by[settings.sort] || by.opened);
   }
   #library(keep) {
-    const top = keep ? this.main.scrollTop : 0, place = this.view.startsWith("f:") ? this.view.slice(2) : "", folder = lib.folders.get(place), device = this.view === "device";
-    if (place && !lib.place(place)) return this.show("all");
+    const top = keep ? this.main.scrollTop : 0, place = this.view.startsWith("f:") ? this.view.slice(2) : "", folder = lib.folders.get(place), tag = this.view.startsWith("t:") ? tags.get(this.view.slice(2)) : null, device = this.view === "device" || !!tag; // device: PDFs from all folders in one list
+    if ((place && !lib.place(place)) || (this.view.startsWith("t:") && !tag)) return this.show("all");
     const tree = lib.tree(), { kids, total } = tree, deep = settings.flat && !device;
-    const docs = device ? [...lib.docs.values()].filter(d => d.local && !d.trash) : deep ? [...lib.inside(place, tree)].flatMap(id => tree.docs.get(id)) : tree.docs.get(place);
+    const docs = tag ? tags.docs(tag.id) : device ? [...lib.docs.values()].filter(d => d.local && !d.trash) : deep ? [...lib.inside(place, tree)].flatMap(id => tree.docs.get(id)) : tree.docs.get(place);
     this.#sorted(docs);
     this.far = deep || device; // the PDFs are from several folders: say which
     for (const k of this.picked || []) if (!(k.startsWith("f:") ? lib.place(k.slice(2)) : lib.docs.has(k) && !lib.docs.get(k).trash)) this.picked.delete(k); // gone in the meantime
     this.shown = [...(device ? [] : kids.get(place).map(f => `f:${f.id}`)), ...docs.map(d => d.id)]; // for Select all
-    const parts = [this.picked ? this.#picking() : this.#top(folder && place ? folder.name : device ? "Only on this device" : HOME,
+    const parts = [this.picked ? this.#picking() : this.#top(folder && place ? folder.name : tag ? [flag(tag), tag.name] : device ? "Only on this device" : HOME,
       btn(settings.view === "grid" ? "list" : "grid", settings.view === "grid" ? "Show as a list" : "Show covers", () => this.#look("view", settings.view === "grid" ? "list" : "grid"), { className: "ib roomy" }),
       btn("sort", "Sort and view", e => this.#sortMenu(e.currentTarget, device)),
       this.shown.length > 0 && btn("select", "Select several", () => this.#pick(), { className: "ib selects" }),
+      tag && btn("more", `Options for the tag ${tag.name}`, e => this.#tagMenu(e.currentTarget, tag)),
       !device && lib.docs.size + lib.folders.size > 0 && h("button.plain.newfold", { type: "button", title: "New folder", "aria-label": "New folder", onclick: () => this.#newFolder(place) }, icon("folderadd", 20), h("span", "New folder")),
-      h("button.primary.add", { type: "button", title: "Add PDF", "aria-label": "Add PDF", onclick: e => this.add(e.currentTarget) }, icon("plus", 20), h("span", "Add PDF")))];
-    if (place) parts.push(this.#crumbs(place));
+      tag ? h("button.primary.add", { type: "button", title: "Choose the PDFs with this tag", "aria-label": "Choose the PDFs with this tag", onclick: () => choosePdfs(tag.id, HOME) }, icon("plus", 20), h("span", "Choose PDFs")) : h("button.primary.add", { type: "button", title: "Add PDF", "aria-label": "Add PDF", onclick: e => this.add(e.currentTarget) }, icon("plus", 20), h("span", "Add PDF")))];
+    if (place || tag) parts.push(this.#crumbs(place));
+    if (this.view === "all" && tags.list.length) parts.push(this.#tagBar());
     if (!auth.connected && lib.docs.size && !PREVIEW) parts.push(h(".banner", icon("cloud", 24), h("p", auth.who ? "Google Drive is signed out. You can keep reading and writing, everything syncs after you sign in." : "Sign in to open PDFs from Google Drive and keep every device in sync."), h("button.primary.small", { type: "button", onclick: () => this.signIn() }, "Sign in with Google")));
-    if (device && docs.length && !this.picked && !PREVIEW) parts.push(h(".banner", icon("device", 24), h("p", docs.length === 1 ? "No other device has this PDF. It syncs once it is in Google Drive." : "No other device has these PDFs. They sync once they are in Google Drive."), auth.connected && h("button.primary.small", { type: "button", onclick: () => this.#uploadAll([...docs]) }, docs.length === 1 ? "Upload" : "Upload all")));
+    if (device && !tag && docs.length && !this.picked && !PREVIEW) parts.push(h(".banner", icon("device", 24), h("p", docs.length === 1 ? "No other device has this PDF. It syncs once it is in Google Drive." : "No other device has these PDFs. They sync once they are in Google Drive."), auth.connected && h("button.primary.small", { type: "button", onclick: () => this.#uploadAll([...docs]) }, docs.length === 1 ? "Upload" : "Upload all")));
     if (!device && kids.get(place).length) parts.push(h(".folders", kids.get(place).map(f => this.#card(f, total.get(f.id), kids.get(f.id).length))));
     if (docs.length) parts.push(settings.view === "grid" ? h(`.covers${this.picked ? ".picking" : ""}`, docs.map(d => this.#same(d, this.#tile))) : h(`.rows${this.picked ? ".picking" : ""}`, docs.map(d => this.#same(d, this.#row))));
+    else if (tag) parts.push(h(".welcome", h("h2", "No PDF has this tag yet"), h("p", `Choose them here, from all your folders. Or choose Tags in the menu of a PDF or a folder${isTouch ? "" : ", or drag PDFs onto the tag at the left"}.`), h(".actions", h("button.primary", { type: "button", onclick: () => choosePdfs(tag.id, HOME) }, "Choose PDFs"))));
     else if (device || !kids.get(place).length) parts.push(this.#empty(place));
     else parts.push(h("p.empty", total.get(place) ? "The PDFs are in the folders above." : "No PDFs here yet."));
     fill(this.main, ...parts);
@@ -182,6 +205,41 @@ export class Shelf {
   #crumbs(place) { // the way back up; PDFs can be dropped here too
     const step = (id, name) => { const b = h("button", { type: "button", onclick: () => this.show(id ? `f:${id}` : "all") }, name); this.#target(b, id); return b; };
     return h("nav.crumbs.way", { "aria-label": "Folders" }, icon("back", 16), step("", HOME), ...lib.path(place).slice(0, -1).flatMap(f => [h("i", "/"), step(f.id, f.name)]));
+  }
+  // ---------- tags: PDFs that belong together, from any folder ----------
+  #tagBar() { // on a phone, where there is no sidebar
+    const n = tags.count();
+    return h(".tagbar", { role: "navigation", "aria-label": "Tags" }, tags.list.map(t => h("button.chosenby", { type: "button", onclick: () => this.show(`t:${t.id}`) }, flag(t), h("span", t.name), h("em", String(n.get(t.id) || 0)))), btn("plus", "New tag", () => this.#newTag()));
+  }
+  async #newTag() { const id = await editTag(); if (id) this.show(`t:${id}`); }
+  #tagMenu(a, t) {
+    menu(a, [
+      { icon: "tag", label: "Show its PDFs", run: () => this.show(`t:${t.id}`) },
+      { icon: "select", label: "Choose PDFs", hint: "From all your folders", run: () => choosePdfs(t.id, HOME) },
+      { icon: "rename", label: "Name and colour", hint: "Or delete the tag", run: () => editTag(t.id) },
+      tags.docs(t.id).length > 0 && { icon: "file", label: "Open all in tabs", off: tags.docs(t.id).length > 30, run: () => this.pdfs.openAll(this.#sorted(tags.docs(t.id))) },
+    ].filter(Boolean), { title: t.name });
+  }
+  #pdfs(keys) { // the PDFs among these, and those in the folders among them
+    const all = new Set(keys.filter(k => k.startsWith("f:")).flatMap(k => [...lib.inside(k.slice(2))]));
+    return [...lib.docs.values()].filter(d => !d.trash && (keys.includes(d.id) || all.has(d.parent)));
+  }
+  async #tag(keys) { await tagPdfs(this.#pdfs(keys)); if (this.picked) { this.picked = null; this.#library(true); } }
+  #onTag(el, t) { // PDFs and folders can be dropped on a tag
+    const ok = () => !!this.dragging && this.#pdfs(this.dragging).some(d => !tags.has(d, t.id));
+    const over = e => { if (!ok()) return; e.preventDefault(); e.stopPropagation(); e.dataTransfer.dropEffect = "move"; el.classList.add("over"); };
+    el.addEventListener("dragenter", over);
+    el.addEventListener("dragover", over);
+    el.addEventListener("dragleave", e => { if (!el.contains(e.relatedTarget)) el.classList.remove("over"); });
+    el.addEventListener("drop", async e => {
+      if (!ok()) return;
+      e.preventDefault(); e.stopPropagation(); el.classList.remove("over");
+      const keys = this.dragging, docs = await tags.put(this.#pdfs(keys), t.id), n = docs.length;
+      this.dragging = null;
+      this.picked = null;
+      this.#refresh();
+      toast(`${n === 1 ? `"${cleanName(docs[0].name)}" has` : `${n} PDFs have`} the tag ${t.name} now`, { action: "Undo", ms: 7000, run: () => tags.put(docs, t.id, false) });
+    });
   }
   #count(n, dirs, and = ", ") { return [dirs > 0 && `${dirs} ${dirs === 1 ? "folder" : "folders"}`, n > 0 && `${n} ${n === 1 ? "PDF" : "PDFs"}`].filter(Boolean).join(and) || "Empty"; }
   #card(f, n, dirs) {
@@ -209,7 +267,9 @@ export class Shelf {
       h("button.plain.small", { type: "button", onclick: () => { this.picked = new Set(all ? [] : this.shown); this.#library(true); } }, all ? "Select none" : "Select all"),
       h(".acts",
         act("file", "Open", "Open in tabs", () => { this.picked = null; this.#library(true); this.pdfs.openAll(docs); }, !docs.length || docs.length > 30),
+        docs.length === 2 && n === 2 && canPair() && act("split", "Side by side", "Open side by side", () => { this.picked = null; this.pdfs.both(...docs); }),
         act("folder", "Move", "Move to folder", () => this.#moveTo(keys), !n),
+        act("tag", "Tag", "Tags", () => this.#tag(keys), !this.#pdfs(keys).length),
         act("titled", "Rename", "Rename by title", () => this.#rename(docs), !docs.length),
         local.length > 0 && act("cloudup", "Upload", "Upload to Google Drive", () => this.upload(local)),
         act("trash", "Delete", "Delete", () => this.#remove(keys), !n, ".bad")));
@@ -325,6 +385,7 @@ export class Shelf {
       { icon: "rename", label: "Rename", run: async () => { const v = await askText("Rename folder", { value: f.name, yes: "Rename" }); if (v?.trim()) sync.renameFolder(sync.now(f.id), v.trim()); } },
       { icon: "palette", label: "Colour", hint: "The same as in Google Drive", run: () => this.#colour(f) },
       { icon: "move", label: "Move to folder", run: () => this.#moveTo([key]) },
+      this.#pdfs([key]).length > 0 && { icon: "tag", label: "Tag its PDFs", run: () => this.#tag([key]) },
       { icon: "select", label: "Select several", run: () => this.#pick(key) },
       docs.length > 0 && { icon: "titled", label: "Rename its PDFs by title", run: () => this.#rename(this.#sorted(docs)) },
       auth.connected && local.length > 0 && { icon: "cloudup", label: "Upload to Google Drive", hint: local.length === 1 ? "One PDF in it is only on this device" : `${local.length} PDFs in it are only on this device`, run: () => this.upload(local) },
@@ -399,7 +460,7 @@ export class Shelf {
   #where(d) { return this.far ? lib.folders.get(lib.place(d.parent))?.name || HOME : ""; }
   #kept = new Map(); // id -> tile or row, so that redrawing a big library is quick
   #same(d, make) {
-    const p = sync.progress.get(d.id), look = [settings.view, d.name, this.#meta(d), d.coverAt, d.err, d.note, d.local, d.up, d.edited, (d.inkRev || 0) === (d.inkPushed || 0), d.has, d.pin, p?.kind, settings.publish, settings.view === "list" && fmtAgo(d.opened || d.mtime), this.#where(d), this.picked ? this.picked.has(d.id) : ""].join("\n"), old = this.#kept.get(d.id);
+    const p = sync.progress.get(d.id), look = [settings.view, d.name, this.#meta(d), d.coverAt, d.err, d.note, d.local, d.up, d.edited, (d.inkRev || 0) === (d.inkPushed || 0), d.has, d.pin, p?.kind, settings.publish, settings.view === "list" && fmtAgo(d.opened || d.mtime), this.#where(d), tags.of(d).map(t => t.c + t.name).join(), this.picked ? this.picked.has(d.id) : ""].join("\n"), old = this.#kept.get(d.id);
     if (old?.look === look) return old.el;
     const el = make.call(this, d);
     this.#kept.set(d.id, { look, el });
@@ -408,15 +469,19 @@ export class Shelf {
   #tile(d) {
     const name = cleanName(d.name), on = this.picked?.has(d.id), go = e => this.#tap(e, d.id, () => this.openDoc(d)), where = this.#where(d);
     const el = h(`.tile${on ? ".chosen" : ""}`, { dataset: { id: d.id }, ...this.#middle(d), oncontextmenu: e => { e.preventDefault(); if (!this.picked) this.docMenu(e.currentTarget.querySelector(".tm"), d); } },
-      h("button.stand", { type: "button", "aria-label": this.picked ? `Select ${name}` : `Open ${name}`, "aria-pressed": this.picked ? String(!!on) : null, onclick: go }, this.#cover(d), this.picked && h("i.tick", on && icon("check", 16))),
+      h("button.stand", { type: "button", "aria-label": this.picked ? `Select ${name}` : `Open ${name}`, "aria-pressed": this.picked ? String(!!on) : null, onclick: go }, this.#cover(d), this.#flags(d), this.picked && h("i.tick", on && icon("check", 16))),
       h(".cap", h("button.name", { type: "button", tabIndex: -1, title: name, onclick: go }, name), where && h("small.where", { title: lib.path(d.parent).map(f => f.name).join(" / ") }, icon("folder", 14), h("span", where)), h(".sub", h("span", this.#meta(d)), h("span.st", this.#badge(d)), !this.picked && btn("more", `Options for ${name}`, e => this.docMenu(e.currentTarget, d), { className: "ib tm" }))));
     this.#grip(el, d.id);
     return el;
   }
+  #flags(d, names) { // its tags: like the paper flags that people stick to a page
+    const all = tags.of(d);
+    return all.length > 0 && h(`span.flags${names ? ".named2" : ""}`, { title: all.map(t => t.name).join(", ") }, all.slice(0, 5).map(t => (names ? h("span", flag(t), t.name) : flag(t))));
+  }
   #row(d) {
     const name = cleanName(d.name), on = this.picked?.has(d.id), where = this.#where(d);
     const el = h(`.line${on ? ".chosen" : ""}`, { dataset: { id: d.id }, ...this.#middle(d), oncontextmenu: e => { e.preventDefault(); if (!this.picked) this.docMenu(e.currentTarget.lastChild, d); } }, this.picked && h("i.tick", on && icon("check", 16)),
-      h("button.lopen", { type: "button", "aria-pressed": this.picked ? String(!!on) : null, onclick: e => this.#tap(e, d.id, () => this.openDoc(d)) }, this.#cover(d), h("span.name", name), h("small", where ? `${this.#meta(d)}, in ${where}` : this.#meta(d)), h("small.when", fmtAgo(d.opened || d.mtime))), h("span.st", this.#badge(d)), !this.picked && btn("more", `Options for ${name}`, e => this.docMenu(e.currentTarget, d)));
+      h("button.lopen", { type: "button", "aria-pressed": this.picked ? String(!!on) : null, onclick: e => this.#tap(e, d.id, () => this.openDoc(d)) }, this.#cover(d), h("span.name", name, this.#flags(d, true)), h("small", where ? `${this.#meta(d)}, in ${where}` : this.#meta(d)), h("small.when", fmtAgo(d.opened || d.mtime))), h("span.st", this.#badge(d)), !this.picked && btn("more", `Options for ${name}`, e => this.docMenu(e.currentTarget, d)));
     this.#grip(el, d.id);
     return el;
   }
@@ -523,13 +588,16 @@ export class Shelf {
     } catch (e) { t.close(); toast(`Could not open it: ${e.message}`, { kind: "bad", ms: 8000 }); }
   }
 
+  #mate(d) { const { last, list } = this.pdfs; return canPair() && last && last !== d.id && list.includes(last) ? lib.docs.get(last) : null; } // the PDF that was in front last
   // ---------- menus ----------
   docMenu(a, d) {
     const waiting = d.up || d.edited || d.small || (d.inkRev || 0) !== (d.inkPushed || 0);
     menu(a, [
       { icon: "file", label: "Open", run: () => this.openDoc(d) },
+      this.#mate(d) && { icon: "split", label: "Open side by side", hint: `Beside ${cleanName(this.#mate(d).name)}`, run: () => this.pdfs.join(d) },
       { icon: "rename", label: "Rename", hint: "Also by its title", run: () => renameOne(d) },
       { icon: "move", label: "Move to folder", hint: `Now in ${lib.folders.get(lib.place(d.parent))?.name || HOME}`, run: () => this.#moveTo([d.id]) },
+      { icon: "tag", label: "Tags", hint: tags.of(d).map(t => t.name).join(", ") || "Colours and names for PDFs that belong together", run: () => tagPdfs([d]) },
       { icon: "select", label: "Select several", run: () => this.#pick(d.id) },
       ...(isTouch || !canShare() ? [{ icon: "share", label: "Share or save a copy", off: !d.has && !auth.connected, run: () => exportDoc(d) }] : [
         { icon: "share", label: "Share", hint: /Mac/.test(navigator.platform) ? "AirDrop, Mail, Messages and other apps" : "Mail and other apps", off: !d.has && !auth.connected, run: () => exportDoc(d, false, "share") },
@@ -672,7 +740,7 @@ export class Shelf {
       const named = what === "text" ? [] : searchNames(text), some = what === "all" ? 6 : SHOWN, rows = h(".rows", named.slice(0, some).map(x => this.#named(x)));
       if (named.length) fill(names, h("h2", "Names", h("em", String(named.length))), rows, named.length > some && h("button.linky", { type: "button", onclick: e => { e.currentTarget.remove(); rows.append(...named.slice(some, SHOWN).map(x => this.#named(x))); } }, `Show ${Math.min(named.length, SHOWN) - some} more names`));
       const rest = auth.connected && h("button.linky", { type: "button", onclick: () => this.show("drive", { q: text }) }, "Search the rest of Google Drive");
-      if (what === "names") return void fill(note, named.length ? "" : "No PDF or folder has this name.", " ", rest);
+      if (what === "names") return void fill(note, named.length ? "" : "No PDF, folder or tag has this name.", " ", rest);
       note.textContent = "Searching inside the PDFs";
       const head = h("em"), box = h(".results");
       let found = 0;
@@ -687,9 +755,10 @@ export class Shelf {
     run();
     if (!isTouch || !q) input.focus();
   }
-  #named({ doc, folder, name, at }) { // one name that fits, with the words marked in it
+  #named({ doc, folder, tag, name, at }) { // one name that fits, with the words marked in it
     let from = 0;
     const words = at.flatMap(([a, b]) => { if (a < from) return []; const out = [name.slice(from, a), h("mark", name.slice(a, b))]; from = b; return out; });
+    if (tag) return h("button.named", { type: "button", onclick: () => this.show(`t:${tag.id}`) }, dyed(h("i.dir", icon("tag", 26)), tag.c), h("span", h("b", words, name.slice(from)), h("small", `Tag, ${tags.docs(tag.id).length ? this.#count(tags.docs(tag.id).length) : "no PDFs yet"}`)));
     const { total, kids } = folder ? lib.tree() : {}, place = lib.path((doc || folder).parent).map(f => f.name).join(" / ");
     return h("button.named", { type: "button", onclick: () => (doc ? this.openDoc(doc) : this.show(`f:${folder.id}`)) }, doc ? this.#cover(doc) : dye(h("i.dir", icon("folder", 26)), folder.id), h("span", h("b", words, name.slice(from)), h("small", [folder && `Folder, ${this.#count(total.get(folder.id), kids.get(folder.id).length)}`, place && `in ${place}`, doc && !place && this.#meta(doc)].filter(Boolean).join(", "))));
   }

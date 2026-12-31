@@ -22,6 +22,10 @@ const DEFAULT = {
   colors: [], // own colours
 };
 let clipboard = null;
+// Shared by all open PDFs, two of them may be side by side: colours and widths, and that there is a pencil. Only the tool is each one's own
+const common = structuredClone(DEFAULT);
+let pencil = false, pencilAt = -1e9; // was one used on this device, and when was it seen last?
+export const palmed = () => performance.now() - pencilAt < 450; // what touches the screen now may be the hand that writes
 
 export class Pen extends Emitter {
   sel = null;   // { page, ids }
@@ -31,13 +35,12 @@ export class Pen extends Emitter {
   #touches = 0;
   #pinched = false;
   #palm = new Set();
-  #penAt = -1e9;
   #over = 0;
   #spin = { at: 0, last: 0, sum: 0, low: 0, turned: 0 }; // the mouse wheel, when it turns pages
 
   constructor(view, model) {
     super();
-    Object.assign(this, { view, model, el: view.host, opts: structuredClone(DEFAULT), penSeen: false });
+    Object.assign(this, { view, model, el: view.host, opts: { ...common, tool: DEFAULT.tool } });
     const on = (t, f, o) => this.el.addEventListener(t, f.bind(this), o);
     on("pointerdown", this.#down); on("pointermove", this.#move); on("pointerup", this.#up); on("pointercancel", this.#cancel);
     for (const t of ["touchstart", "touchmove", "touchend", "touchcancel"]) on(t, this.#touch, { passive: false });
@@ -53,15 +56,18 @@ export class Pen extends Emitter {
     view.on("mount", p => { if (p.fl) view.geo(p).then(g => { p.g = g; }); });
     view.on("ink", ids => { for (const id of ids) if (id.startsWith("ft:")) { const p = view.pages.find(q => q.key === id.slice(3)); if (p) view.geo(p).then(g => { p.g = g; }); } });
   }
+  get penSeen() { return pencil; }
+  set penSeen(v) { pencil = v; }
+  refresh() { this.mode(); this.emit("opts"); } // colours may have been changed on the other PDF beside this one
   async load() {
+    this.opts.tool = "read";
     const saved = await db.get("kv", "pen");
     if (saved?.hl?.mode === "free") { saved.free ??= { c: saved.hl.c, w: saved.hl.w }; saved.hl.mode = "text"; } // it was a mode of the other highlighter once
-    if (saved) { for (const k in DEFAULT) if (saved[k] !== undefined) this.opts[k] = typeof DEFAULT[k] === "object" && !Array.isArray(DEFAULT[k]) ? { ...DEFAULT[k], ...saved[k] } : saved[k]; this.penSeen = !!saved.penSeen; }
-    this.opts.tool = "read";
+    if (saved) { for (const k in DEFAULT) if (saved[k] && typeof DEFAULT[k] === "object") { if (Array.isArray(DEFAULT[k])) common[k].splice(0, Infinity, ...saved[k]); else Object.assign(common[k], DEFAULT[k], saved[k]); } this.penSeen = !!saved.penSeen; }
     this.mode();
   }
   save() { db.put("kv", "pen", { ...this.opts, penSeen: this.penSeen }); }
-  set(key, props) { if (typeof this.opts[key] === "object") Object.assign(this.opts[key], props); else this.opts[key] = props; this.mode(); this.save(); this.emit("opts"); }
+  set(key, props) { const o = this.opts[key]; if (Array.isArray(o)) o.splice(0, Infinity, ...props); else if (typeof o === "object") Object.assign(o, props); else this.opts[key] = props; this.mode(); this.save(); this.emit("opts"); }
   setTool(t) {
     if (this.editor || this.crop) this.endText();
     if (t !== this.opts.tool) { this.last = this.opts.tool; this.select(null); this.clearText(); }
@@ -74,7 +80,7 @@ export class Pen extends Emitter {
   get fingerDraws() { return settings.finger === "both" || (settings.finger !== "off" && !this.penSeen); } // else it moves the page
   // An Apple Pencil (or another pen) is in use, even if it only hovers over the page. A web page cannot know earlier that there is one.
   #pencil() {
-    this.#penAt = performance.now();
+    pencilAt = performance.now();
     if (this.penSeen) return;
     this.penSeen = true;
     this.mode();
@@ -119,7 +125,7 @@ export class Pen extends Emitter {
       this.#endTwo(false); // the palm landed first and looked like two fingers
       this.view.land();
     }
-    if (type === "touch" && (this.#pinched || (this.penSeen && (this.act?.pen || now - this.#penAt < 450)))) { this.#palm.add(e.pointerId); return; } // the hand resting while writing
+    if (type === "touch" && (this.#pinched || this.act?.pen || palmed())) { this.#palm.add(e.pointerId); return; } // the hand resting while writing
     if (this.act) { if (!(type === "pen" && !this.act.pen)) return; this.#abort(); } // the pencil always wins over a finger
     if (this.editor?.kind === "flow" && e.button === 0 && !e.target.closest?.(".adder") && this.view.at(e.clientX, e.clientY).page.fl === this.editor.id) { // beside the text: a tap puts the cursor there, a drag moves the pages
       const ed = this.editor;
@@ -199,7 +205,7 @@ export class Pen extends Emitter {
     else if (e.type === "touchend" && this.hush && e.cancelable) e.preventDefault(); // the tap opened a menu or began typing: no click may follow, it would end that again
     const t = [...e.touches].filter(x => x.touchType !== "stylus");
     this.#touches = t.length;
-    const palm = this.penSeen && performance.now() - this.#penAt < 450; // a resting hand can look like two fingers
+    const palm = palmed(); // a resting hand can look like two fingers
     const writes = this.act?.pen || [...e.changedTouches].some(x => x.touchType === "stylus"), free = this.opts.tool === "read" || (this.glides && !writes && !palm); // may the system scroll?
     if (((e.type === "touchstart" && !free) || (e.type === "touchmove" && writes && this.glides)) && e.cancelable && !e.target.closest?.(".editor,.sel")) e.preventDefault();
     if (this.#zoomByTouch(e, t)) return;

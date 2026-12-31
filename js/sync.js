@@ -5,12 +5,14 @@
 //                 <file id>.ink   annotations, merged stroke by stroke between devices
 //                 <file id>.text  text of the PDF, including OCR, so every device can search it
 //                 <file id>.img.* pictures placed on pages
+//                 library.tags    the tags, and which PDFs have them
 // Annotations travel within seconds through the small .ink file. The PDF itself is rewritten less often
 // (when you close it), so a 100 MB textbook is not uploaded after every pen stroke.
 import { db, settings } from "./db.js";
 import { auth, AuthNeeded } from "./auth.js";
 import { drive, DriveError, Offline, FOLDER, SHORTCUT, PDF } from "./drive.js";
 import { lib } from "./lib.js";
+import { tags } from "./tags.js";
 import { Model, pageList } from "./model.js";
 import { openPdf, split, readMarker, baseId } from "./pdfdoc.js";
 import { files, fromBytes, join, packed, unpacked } from "./files.js";
@@ -19,7 +21,7 @@ const GZ = "application/gzip";
 
 export const APP_FOLDER = "InkShelf";
 export const FULL = "Google Drive is full";
-const DATA_FOLDER = "_InkShelf data (do not edit)";
+const DATA_FOLDER = "_InkShelf data (do not edit)", TAGS = "library.tags";
 const READS = 2; // grows when more is wanted to know about each file than before: then the whole library is read once more
 // Google Drive's own folder colours. Any other one would be replaced there by the closest of these.
 export const TINTS = ["#ac725e", "#d06b64", "#f83a22", "#fa573c", "#ff7537", "#ffad46", "#fad165", "#fbe983", "#b3dc6c", "#7bd148", "#16a765", "#42d692", "#92e1c0", "#9fe1e7", "#9fc6e7", "#4986e7", "#9a9cff", "#b99aff", "#a47ae2", "#cd74e6", "#f691b2", "#cca6ac", "#cabdbf", "#c2c2c2"];
@@ -30,9 +32,9 @@ const online = () => navigator.onLine !== false;
 class Sync extends Emitter {
   status = { state: "off", text: "", pending: 0, last: 0 };
   sides = {};        // helper files: name -> { id, md5, seen, size }
-  active = null;     // the PDF in front: { doc, pdf } - set by the reader
+  fronts = new Map(); // the PDFs on the screen, one or two: doc id -> PdfDoc. Set by the reader
   open = new Map();  // the PDFs that are open in memory: doc id -> PdfDoc
-  waits = () => false; // is this doc id open in a tab beside the PDF in front? - set by the tabs
+  waits = () => false; // is this doc id open in a tab, and somebody is using the tabs? - set by the tabs
   progress = new Map(); // doc id -> { kind: "up" | "down", part }
   #timer = 0;
   #running = false;
@@ -41,6 +43,8 @@ class Sync extends Emitter {
   #uploadNow = new Set();
   #left = false;
   #heard = 0; // when annotations from another device last arrived
+
+  shows(doc) { return this.fronts.has(doc.id); }
 
   async start() {
     this.sides = (await db.get("kv", "sides")) || {};
@@ -51,6 +55,7 @@ class Sync extends Emitter {
       const size = this.sides[`${lib.docs.get(id)?.driveId}.ink`]?.size || 0;
       this.#soon(Math.min(20000, 1800 + size / 400));
     });
+    tags.on("due", () => this.#soon(1200));
     auth.on("change", () => this.kick());
     addEventListener("online", () => this.kick());
     addEventListener("offline", () => this.#set("offline"));
@@ -68,7 +73,7 @@ class Sync extends Emitter {
     let n = 0;
     for (const d of lib.docs.values()) if (d.up || d.trash || d.rename || (d.driveId && (d.moved || this.#inkDue(d) || this.#pdfDue(d)))) n++;
     for (const f of lib.folders.values()) if ((f.up && !f.wait) || f.rename || f.moved || f.paint) n++;
-    return n;
+    return n + (tags.due ? 1 : 0);
   }
   #inkDue(d) { return (d.inkRev || 0) !== (d.inkPushed || 0); }
   #pdfDue(d) { return d.edited && settings.publish === "close" || !!d.small || this.#uploadNow.has(d.id); }
@@ -82,7 +87,7 @@ class Sync extends Emitter {
     if (!online()) return this.#set("offline");
     this.#running = true;
     // Look often while another device is writing, less often when nothing happens
-    let wait = document.hidden ? 60000 : Date.now() - this.#heard < 90000 ? 3000 : this.active ? 8000 : 15000;
+    let wait = document.hidden ? 60000 : Date.now() - this.#heard < 90000 ? 3000 : this.fronts.size ? 8000 : 15000;
     try {
       let more = false;
       const job = async () => { more = await this.#pass(); };
@@ -107,13 +112,14 @@ class Sync extends Emitter {
     await this.#pushFolders();
     const docs = [...lib.docs.values()];
     await pool(docs.filter(d => d.trash), 4, d => this.#each(d, () => this.#trash(d)));
-    for (const d of docs) if (d.up && !d.trash && (!d.shrink || this.active)) await this.#each(d, () => this.#firstUpload(d)); // one that is just being made smaller comes a little later
+    for (const d of docs) if (d.up && !d.trash && (!d.shrink || this.fronts.size)) await this.#each(d, () => this.#firstUpload(d)); // one that is just being made smaller comes a little later
     for (const d of docs) if (d.rename && d.driveId) await this.#each(d, async () => { const name = d.rename; await drive.patch(d.driveId, { name }); if (d.rename === name) await lib.save(d, { rename: undefined }); });
     await pool(docs.filter(d => d.moved && d.driveId && !d.trash), 4, d => this.#each(d, () => this.#pushMove(d)));
+    await this.#pushTags();
     for (const d of docs) if (d.driveId && this.#inkDue(d)) await this.#each(d, () => this.#pushInk(d));
     for (const d of docs) if (d.driveId && (d.textRev || 0) !== (d.textPushed || 0)) await this.#each(d, () => this.#pushText(d));
     for (const d of docs) if (d.driveId && d.has && !d.stale && d.md5 && d.fileMd5 && d.md5 !== d.fileMd5) await this.#each(d, () => this.#checkContent(d));
-    for (const d of docs) if (d.stale && d.has && d.driveId && this.active?.doc !== d && (this.#pdfDue(d) || d.pin || settings.offlineAll || d.size < 30e6)) await this.#each(d, () => this.download(d));
+    for (const d of docs) if (d.stale && d.has && d.driveId && !this.shows(d) && (this.#pdfDue(d) || d.pin || settings.offlineAll || d.size < 30e6)) await this.#each(d, () => this.download(d));
     for (const d of docs) if (d.driveId && this.#pdfDue(d) && this.#canPublish(d)) await this.#each(d, () => this.publish(d));
     this.status.last = Date.now();
     db.put("kv", "lastSync", this.status.last);
@@ -142,7 +148,7 @@ class Sync extends Emitter {
       if (stop()) return true;
       await this.#each(d, () => this.#pullText(d, side));
     }
-    const here = this.active?.doc, writing = here && Date.now() - (here.touched || 0) < 15000; // somebody writes: large downloads can wait
+    const writing = [...this.fronts.keys()].some(id => Date.now() - (lib.docs.get(id)?.touched || 0) < 15000); // somebody writes: large downloads can wait
     for (const d of docs.filter(d => d.driveId && !d.has && (d.pin || settings.offlineAll) && !d.trash && !d.err).sort((a, b) => (b.added || 0) - (a.added || 0))) {
       if (d.pin === "new" && !settings.offlineAll && (writing || !(await this.#room(d.size)))) continue;
       if (stop()) return true;
@@ -173,6 +179,7 @@ class Sync extends Emitter {
     this.sides = {};
     await db.del("kv", "changes");
     await lib.saveFolders();
+    await tags.newAccount();
   }
   async useFolder(root) {
     const [data] = await drive.findNamed(DATA_FOLDER, root);
@@ -183,6 +190,7 @@ class Sync extends Emitter {
     this.sides = {};
     await db.del("kv", "changes");
     await lib.saveFolders();
+    await tags.touch();
   }
 
   // ---------- Drive -> here ----------
@@ -227,6 +235,7 @@ class Sync extends Emitter {
           if (other) { await this.useFolder(other.id); this.emit("notice", `The app folder is now "${other.name}".`); return this.pull(true); }
         }
         await this.#readInk();
+        await this.#readTags();
         return;
       } catch (e) {
         if (!(e instanceof DriveError) || ![400, 404, 410].includes(e.status)) throw e;
@@ -245,6 +254,7 @@ class Sync extends Emitter {
     for (const n in this.sides) if (!sides[n]) delete this.sides[n];
     await db.put("kv", "changes", token);
     await db.put("kv", "reads", READS);
+    await this.#readTags();
     await this.#readInk();
   }
   async #tree(ids, dirs) {
@@ -331,7 +341,7 @@ class Sync extends Emitter {
   // Gone from the Drive folder: deleted, or moved out of it. If this device still has work that was never uploaded, keep it here.
   async #lost(doc) {
     if (doc.trash) return; // deleted here: #trash finishes that
-    if (this.active?.doc === doc || (doc.has && (doc.edited || this.#inkDue(doc)))) {
+    if (this.shows(doc) || (doc.has && (doc.edited || this.#inkDue(doc)))) {
       const gone = `no longer in the folder "${lib.folders.get(lib.root)?.name || APP_FOLDER}" in Google Drive`;
       await lib.save(doc, { driveId: undefined, was: doc.driveId, local: true, up: false, moved: undefined, rename: undefined, md5: undefined, fileMd5: undefined, err: undefined, note: `This PDF is ${gone}. It is kept on this device.` });
       this.emit("notice", `"${cleanName(doc.name)}" is ${gone}. It is kept on this device.`);
@@ -376,7 +386,7 @@ class Sync extends Emitter {
     side.seen = side.md5;
     await this.#saveSides();
     this.#pictures(doc, model).catch(() => {});
-    if (this.active?.doc !== doc) lib.release(doc);
+    if (!this.shows(doc)) lib.release(doc);
   }
   async #pushInk(doc) {
     const name = `${doc.driveId}.ink`;
@@ -398,7 +408,7 @@ class Sync extends Emitter {
     this.sides[name] = { id: r.id, md5: r.md5Checksum, seen: r.md5Checksum, size: +r.size };
     await this.#saveSides();
     await lib.save(doc, { inkPushed: rev });
-    if (this.active?.doc !== doc) lib.release(doc);
+    if (!this.shows(doc)) lib.release(doc);
   }
   async #pushPicture(doc, id) {
     const a = await db.get("assets", id);
@@ -419,6 +429,42 @@ class Sync extends Emitter {
     await db.put("assets", id, pic);
     lib.emit("picture", id);
     return unpacked(pic);
+  }
+
+  // ---------- tags: one file for all PDFs. A problem with it must not stop anything else ----------
+  async #tagFile(work) {
+    try { await work(); } catch (e) {
+      if (!(e instanceof DriveError) || e.status === 401) throw e;
+      console.warn("tags", e);
+      if (e.status === 404) { delete this.sides[TAGS]; await tags.touch(); await this.#saveSides(); } // somebody has deleted it: this device writes it again
+    }
+  }
+  #readTags() {
+    return this.#tagFile(async () => {
+      const side = this.sides[TAGS];
+      if (!side || side.md5 === side.seen) return;
+      for (const s of [side, ...(side.also || [])]) {
+        let theirs;
+        try { theirs = await ungzJSON(await drive.bytes(s.id, s.size)); } catch (e) { if (e instanceof DriveError || e instanceof Offline || e instanceof AuthNeeded) throw e; console.warn("unreadable tags", e); continue; }
+        if (await tags.merge(theirs)) this.#heard = Date.now();
+      }
+      if (side.also) await tags.touch(); // two devices had made one: what is written now has everything, and the other one goes
+      side.seen = side.md5;
+      await this.#saveSides();
+    });
+  }
+  async #pushTags() {
+    await tags.settle();
+    if (!tags.due) return;
+    await this.#tagFile(async () => {
+      await this.#readTags();
+      const side = this.sides[TAGS], { rev } = tags;
+      const r = await drive.upload({ id: side?.id, meta: side ? {} : { name: TAGS, parents: [lib.data] }, body: fromBytes(await gzJSON(tags.toJSON())), type: GZ });
+      for (const extra of side?.also || []) drive.trash(extra.id).catch(() => {});
+      this.sides[TAGS] = { id: r.id, md5: r.md5Checksum, seen: r.md5Checksum, size: +r.size };
+      await this.#saveSides();
+      await tags.told(rev);
+    });
   }
 
   // ---------- text and OCR results ----------
@@ -495,13 +541,13 @@ class Sync extends Emitter {
     }
     if (same) return lib.save(doc, { fileMd5: doc.md5, pubFp: mark?.fp || "", pubOcr: mark?.ocr || 0 });
     await lib.save(doc, { stale: true }); // the copy here stays usable until the new version has arrived
-    if (this.active?.doc === doc) this.emit("replaced", doc);
+    if (this.shows(doc)) this.emit("replaced", doc);
   }
   #canPublish(doc) {
     if (doc.readOnly || !doc.has || doc.stale) return false;
     if (this.#uploadNow.has(doc.id)) return true;
     // Still open: only after a quiet minute. The one in front also only when it is small enough not to matter
-    const front = this.active?.doc === doc;
+    const front = this.shows(doc);
     return !(front || this.waits(doc.id)) || (Date.now() - (doc.touched || 0) > 75000 && (!front || doc.size < 25e6));
   }
   publishSoon(doc) { this.#uploadNow.add(doc.id); this.kick(); }
@@ -515,7 +561,7 @@ class Sync extends Emitter {
     const model = await lib.flush(doc), fp = model.fingerprint();
     const text = settings.ocrInPdf ? await lib.text(doc) : null;
     const ocr = text?.id === doc.base.id && text.o && Object.keys(text.o).length ? text.o : null, pubOcr = ocr ? Object.keys(ocr).length : 0;
-    const done = async props => { this.#uploadNow.delete(doc.id); await lib.save(doc, { edited: false, ...props }); if (this.active?.doc !== doc) lib.release(doc); };
+    const done = async props => { this.#uploadNow.delete(doc.id); await lib.save(doc, { edited: false, ...props }); if (!this.shows(doc)) lib.release(doc); };
     const there = () => !doc.small && fp === (doc.pubFp || "") && pubOcr === (doc.pubOcr || 0);
     if (there()) return done({});
     const now = await drive.get(doc.driveId);
