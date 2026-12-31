@@ -17,7 +17,7 @@ import { renameOne, renameMany, nameAll, wantsName } from "./naming.js";
 import { shrinker, chooseSize, askSmaller } from "./shrink.js";
 import { hasBoxes } from "./paper.js";
 
-export const VERSION = "1.7";
+export const VERSION = "1.8";
 export const HOME = "InkShelf Drive"; // the library, with its folders
 const SHOWN = 200; // search results on one screen
 const urls = new Map(); // cover pictures
@@ -734,6 +734,8 @@ export class Shelf {
         act("Storage", `${fmtBytes(u.files) || "Nothing"} of PDFs stored${u.quota ? `, ${fmtBytes(u.quota - u.used)} available` : ""}`, "Remove downloads", async () => { const list = [...lib.docs.values()].filter(d => d.has && d.driveId && !d.edited && (d.inkRev || 0) === (d.inkPushed || 0)); if (list.length && await ask("Remove downloaded PDFs?", `${list.length} PDFs are removed from this device. They stay in Google Drive and download again when you open them.`, "Remove")) { for (const d of list) await lib.dropFile(d); toast("Removed"); this.#settings(); } })),
       sec("Reading", pick("flow", "Scroll pages", [["y", "Up and down"], ["x", "Sideways, page by page"]], "Drag past the last page and let go to add a page"),
         pick("up", "Pages at once", [[1, "One page"], [2, "1 × 2, two side by side"], [3, "2 × 1, one above the other"], [4, "2 × 2, four pages"]]),
+        flip("wide", "Fit to width", "When you scroll up and down, a page is as wide as the screen"),
+        flip("stopWide", "Lock at page width", "Zooming in or out stops there first. Zoom further to go on"),
         flip("autoToc", "Make contents by itself", "For every PDF you open that has no table of contents, from its headings or slide titles")),
       sec("Writing", pick("finger", "Draw with finger", [["auto", "Until I use a pencil"], ["both", "Also with a pencil"], ["off", "Never"]], "When it does not draw, your finger moves the page")),
       sec("Text recognition and search",

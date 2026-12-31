@@ -11,19 +11,21 @@ export const cssFont = ([ff, fs, , how = ""], k = 1) => `${how.includes("i") ? "
 // Resolves when these styles can be measured and drawn. A style: [font, size, colour, "bius", highlight]
 export const ready = styles => Promise.all([...new Set(styles.map(s => cssFont([s[0], 12, "", (s[3] || "").replace(/[us]/g, "")])))].map(f => document.fonts.load(f, "Aก≤").catch(() => {})));
 
-// How far below the top of its box a text has its baseline, as this browser does it (it rounds). Asked once for each font and size
+// How far below the top of its box a text has its baseline, as this browser does it (it rounds). Asked once for each font and size.
+// lh: below the top of a line that is so high instead
 const tops = new Map();
 let probe = null;
-export function baseline(st) {
-  const f = cssFont(st);
-  let v = tops.get(f);
+export function baseline(st, lh) {
+  const f = cssFont(st), key = lh ? `${f}/${lh}` : f;
+  let v = tops.get(key);
   if (v !== undefined) return v;
   if (!probe?.isConnected) document.body.append((probe ||= h("div", { "aria-hidden": "true", style: { position: "fixed", left: "-999px", top: "0", visibility: "hidden", whiteSpace: "pre", textRendering: "geometricPrecision" } }, h("span", "x"), h("i", { style: { display: "inline-block", width: "1px", height: "0" } }))));
   probe.style.font = f;
+  probe.style.lineHeight = lh ? `${lh}px` : "";
   const r = document.createRange();
   r.selectNodeContents(probe.firstChild.firstChild);
-  v = probe.lastChild.getBoundingClientRect().bottom - r.getBoundingClientRect().top;
-  if (document.fonts.check(f, "x")) tops.set(f, v);
+  v = probe.lastChild.getBoundingClientRect().bottom - (lh ? probe : r).getBoundingClientRect().top;
+  if (document.fonts.check(f, "x")) tops.set(key, v);
   return v;
 }
 let ctx = null;

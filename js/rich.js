@@ -132,7 +132,7 @@ export function pieces(blocks, base = {}) { // one for each paragraph, and one f
     if (st.u) x = `<u>${x}</u>`;
     if (st.i) x = `<i>${x}</i>`;
     if (st.b) x = `<b>${x}</b>`;
-    const css = [st.b === 0 && "font-weight:400", st.c && `color:${st.c}`, st.h && `background-color:${st.h}`, st.ff && FACES[st.ff] && `font-family:${family(st.ff).replace(/"/g, "'")}`, st.fs && `font-size:${st.fs}px`].filter(Boolean).join(";"), hold = t.includes(HOLD) ? " data-hold" : "";
+    const css = [st.b === 0 && "font-weight:400", st.c && `color:${st.c}`, st.h && `background-color:${st.h}`, st.ff && FACES[st.ff] && `font-family:${family(st.ff).replace(/"/g, "'")}`, st.fs && `font-size:${st.fs}px`, base.rule && (st.ff || st.fs) && (st.fs || base.fs) * 1.1 <= base.rule && "line-height:0"].filter(Boolean).join(";"), hold = t.includes(HOLD) ? " data-hold" : "";
     return css || hold ? `<span${hold}${css ? ` style="${css}"` : ""}>${x}</span>` : x;
   };
   const out = [], open = []; // the lists around this place
@@ -318,10 +318,11 @@ export function canvasRich(ctx, o) {
 
 // ---------- a text box ----------
 // { ff, fs, c } are its font, size and colour, rt its blocks. A box without any of this is stored as it always was: t, ln, fs, c.
-export const needsRich = (o, blocks) => !!((o.ff && o.ff !== FIRST) || blocks.some(b => b.l || b.k || b.a || b.s || b.v || b.r.some(([, st]) => Object.keys(clean(st)).length)));
+export const needsRich = (o, blocks) => !!((o.ff && o.ff !== FIRST) || o.lp || blocks.some(b => b.l || b.k || b.a || b.s || b.v || b.r.some(([, st]) => Object.keys(clean(st)).length)));
 export const boxLine = ff => (!ff || ff === FIRST ? LINE : FACES[ff]?.lh || LINE); // the same height of a line as in boxes without formatting
+export const baseOfBox = ({ ff = FIRST, fs, c, lp }) => ({ ff, fs, c, lh: lp ? lp / fs : boxLine(ff), rule: lp }); // lp: on ruled paper every line is so high, whatever stands in it
 export function layoutBox(o) { // -> its lines, measured
-  const ff = FACES[o.ff] ? o.ff : FIRST, base = { ff, fs: o.fs, c: o.c, lh: boxLine(ff) }, el = h(".rich.boxed", { style: { position: "fixed", left: "-9999px", top: "0", visibility: "hidden", width: `${o.wd}px`, fontFamily: family(ff), fontSize: `${o.fs}px`, lineHeight: String(base.lh), color: o.c } });
+  const ff = FACES[o.ff] ? o.ff : FIRST, base = baseOfBox({ ...o, ff }), el = h(".rich.boxed", { style: { position: "fixed", left: "-9999px", top: "0", visibility: "hidden", width: `${o.wd}px`, fontFamily: family(ff), fontSize: `${o.fs}px`, lineHeight: o.lp ? `${o.lp}px` : String(base.lh), color: o.c } });
   el.innerHTML = html(o.rt, base);
   document.body.append(el);
   const m = measure(el, base), ht = el.getBoundingClientRect().height;

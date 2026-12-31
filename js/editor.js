@@ -33,7 +33,7 @@ export class RichEditor extends Emitter {
     this.el.innerHTML = html(blocks, base);
   }
   close() { document.removeEventListener("selectionchange", this.watch); cancelAnimationFrame(this.soon); this.el.remove(); }
-  dress() { const { base: b } = this; Object.assign(this.el.style, { fontFamily: family(b.ff), fontSize: `${b.fs}px`, lineHeight: String(lineOf(b)), color: b.c }); }
+  dress() { const { base: b } = this; Object.assign(this.el.style, { fontFamily: family(b.ff), fontSize: `${b.fs}px`, lineHeight: b.rule ? `${b.rule}px` : String(lineOf(b)), color: b.c }); }
   #look() { // the browser tells about a moved cursor a little late: so this asks
     const s = getSelection();
     if (!s.rangeCount || !this.el.contains(s.anchorNode) || !this.el.contains(s.focusNode)) return false;

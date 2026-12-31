@@ -2,7 +2,7 @@
 //   kv      settings, sign-in, sync bookmarks        docs   one record per PDF in the library
 //   files   the PDFs, in pieces (see files.js)       ink    annotations per PDF
 //   text    extracted / recognized text per PDF      thumbs covers      assets  inserted pictures
-import { isWebKit } from "./util.js";
+import { isWebKit, isTablet } from "./util.js";
 
 const STORES = ["kv", "docs", "files", "ink", "text", "thumbs", "assets"];
 let opening;
@@ -74,6 +74,8 @@ const DEFAULTS = {
   flow: "y",             // pages scroll "y" up and down, or "x" sideways one by one
   driveView: "grid",     // PDFs in the Google Drive view as covers ("grid") or as a "list"
   up: 1,                 // pages seen at once: 1, 2 (1 x 2, side by side), 3 (2 x 1, one above the other) or 4 (2 x 2)
+  wide: isTablet,        // up and down, one page at once: it is as wide as the screen, however large that is
+  stopWide: true,        // up and down: zooming stops at page width before it goes on
   paper: "blank",        // the template used last for a note page
   paperTone: "",         // and its colour: "" white, "y" yellow, "d" dark
   finger: "auto",        // a finger draws: "auto" until a pencil is used, "both" also then, "off" never ("on" of older versions is the same as "auto")

@@ -1,6 +1,6 @@
 // Keeps a copy of the app on the device, so it opens without internet.
 // Raise CORE after changing files in js/, css/, icons/ or index.html. Raise the others only when vendor/ changes.
-const CORE = "inkshelf-core-14", PDF = "inkshelf-pdf-6.5.438c", OCR = "inkshelf-ocr-7.0.0", TYPE = "inkshelf-type-1";
+const CORE = "inkshelf-core-15", PDF = "inkshelf-pdf-6.5.438c", OCR = "inkshelf-ocr-7.0.0", TYPE = "inkshelf-type-1";
 const FILES = {
   [CORE]: ["./", "config.js", "manifest.webmanifest", "css/app.css", "css/type.css", "icons/icon.svg", "icons/icon-192.png", "icons/apple-touch-icon.png",
     ...["main", "util", "db", "files", "auth", "connection", "frame", "drive", "lib", "sync", "model", "objects", "paper", "inks", "letters", "blocks", "type", "typefaces", "rich", "editor", "textbox", "textbar", "flow", "settle", "pagesetup", "pdftext", "keyboard", "text", "toc", "contents", "title", "naming", "pdfdoc", "view", "pen", "crop", "reader", "tabs", "shelf", "setup", "search", "ocr", "notebook", "camera", "shrink", "peek", "ways", "ui"].map(f => `js/${f}.js`),
@@ -9,9 +9,13 @@ const FILES = {
   [OCR]: ["tesseract.esm.min.js", "worker.min.js", "tesseract-core-simd-lstm.wasm.js", "eng.traineddata.gz", "tha.traineddata.gz"].map(f => `vendor/ocr/${f}`),
   [TYPE]: [...["sarabun", "arimo", "inksans", "tinos", "caladea", "cousine", "trirong", "prompt", "kanit", "niramit", "k2d", "mali"].flatMap(f => ["400", "700", "400i", "700i"].map(s => `type/${f}-${s}.woff`)), "type/signs.woff", "type/maths.woff", "shape.js", "harfbuzz.wasm"].map(f => `vendor/${f}`), // the other fonts for typed text: kept when somebody types for the first time
 };
-async function fill(name) {
+async function fill(name) { // the name in the address: the servers of GitHub may hand out the previous version of a file for up to 10 minutes, but not under an address that is new
   const cache = await caches.open(name);
-  for (const f of FILES[name]) if (!(await cache.match(f))) await cache.add(new Request(f, { cache: "reload" }));
+  for (const f of FILES[name]) if (!(await cache.match(f))) {
+    const res = await fetch(new Request(`${f}?${name}`, { cache: "reload" }));
+    if (!res.ok) throw new Error(`${f}: ${res.status}`);
+    await cache.put(f, res);
+  }
 }
 self.addEventListener("install", e => e.waitUntil(Promise.all([fill(CORE), fill(PDF)])));
 self.addEventListener("activate", e => e.waitUntil((async () => {

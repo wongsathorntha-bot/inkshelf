@@ -6,7 +6,7 @@ import { bounds, union, hit, inLasso, moved, eraseAt, simplify, recognize, strai
 import { PENS, MARKERS, inkOn } from "./inks.js";
 import { posAfter, spotsAfter } from "./model.js";
 import { Crop } from "./crop.js";
-import { BoxEditor, EDGE, finish, fontsOf } from "./textbox.js";
+import { BoxEditor, finish, settle, placeFor, fontsOf } from "./textbox.js";
 import { FlowEditor, pagesOf, layOut, dressPages, lettersBefore, placesFor, markIn } from "./flow.js";
 import { FIRST } from "./type.js";
 import { icon } from "./ui.js";
@@ -32,6 +32,7 @@ export class Pen extends Emitter {
   #pinched = false;
   #palm = new Set();
   #penAt = -1e9;
+  #over = 0;
   #spin = { at: 0, last: 0, sum: 0, low: 0, turned: 0 }; // the mouse wheel, when it turns pages
 
   constructor(view, model) {
@@ -90,8 +91,21 @@ export class Pen extends Emitter {
     el.classList.toggle("glide", this.glides);
     el.dataset.tool = t;
     const r = Math.round(this.opts.erase.r);
-    el.style.setProperty("--cur", t === "erase" ? `url("data:image/svg+xml,${encodeURIComponent(`<svg xmlns='http://www.w3.org/2000/svg' width='${2 * r + 2}' height='${2 * r + 2}'><circle cx='${r + 1}' cy='${r + 1}' r='${r}' fill='rgba(255,255,255,.5)' stroke='#17233B'/></svg>`)}") ${r + 1} ${r + 1}, cell` : t === "text" ? "text" : t === "read" ? "auto" : "crosshair");
+    el.style.setProperty("--cur", t === "erase" ? `url("data:image/svg+xml,${encodeURIComponent(`<svg xmlns='http://www.w3.org/2000/svg' width='${2 * r + 2}' height='${2 * r + 2}'><circle cx='${r + 1}' cy='${r + 1}' r='${r}' fill='rgba(255,255,255,.5)' stroke='#17233B'/></svg>`)}") ${r + 1} ${r + 1}, cell` : t === "text" ? "text" : t === "read" ? "grab" : "crosshair");
   }
+  // The mouse with the first tool shows what a drag would do: move the page, or select words. And it points at links
+  #hover({ clientX: x, clientY: y }) {
+    const { view } = this;
+    if (this.opts.tool !== "read" || !view.pages.length) return;
+    this.#over ||= requestAnimationFrame(() => {
+      this.#over = 0;
+      if (this.act || this.opts.tool !== "read" || view.closed || view.nap) return;
+      const at = view.at(x, y), { page: p } = at;
+      if (at.inside && p.src >= 0 && !p.links && !p.asked) { p.asked = true; this.#links(p).then(l => { p.links = l; }, () => {}); }
+      this.el.style.setProperty("--cur", !at.inside ? "grab" : this.#link(at) ? "pointer" : p.fl || p.g?.at(at.x, at.y, 5) >= 0 ? "text" : "grab");
+    });
+  }
+  #link({ page, x, y }) { return page.links?.find(({ box: [a, b, c, d] }) => x >= a - 2 && x <= c + 2 && y >= b - 2 && y <= d + 2); }
 
   // ---------- pointers ----------
   mute(ms) { this.deaf = performance.now() + ms; } // the second click of a double click on something that has just closed is not meant for the page
@@ -148,6 +162,7 @@ export class Pen extends Emitter {
   #move(e) {
     if (e.pointerType === "pen") this.#pencil();
     const a = this.act;
+    if (!a && e.pointerType === "mouse") this.#hover(e);
     if (!a || a.id !== e.pointerId) return;
     const all = e.getCoalescedEvents?.();
     a.move?.(all?.length ? all : [e], e);
@@ -264,7 +279,7 @@ export class Pen extends Emitter {
     if (!e.ctrlKey && !e.metaKey) { if (v.pinching) e.preventDefault(); else if (v.flow === "x") this.#turnByWheel(e); return; }
     e.preventDefault();
     clearTimeout(this.wt);
-    if (Math.abs(d) >= 50) { this.wk = 0; v.zoomBy(1.2 ** clamp(-d / 100, -2, 2), x, y); return; } // the notches of a mouse wheel: one step each
+    if (Math.abs(d) >= 50) { this.wk = 0; v.zoomBy(1.2 ** clamp(-d / 100, -2, 2), x, y, true); return; } // the notches of a mouse wheel: one step each
     if (!this.wk || !v.pinching) { this.wk = 1; v.pinchStart(x, y); }
     this.wk *= Math.exp(-clamp(d, -60, 60) * 0.0085);
     v.pinchMove(x, y, this.wk);
@@ -286,6 +301,7 @@ export class Pen extends Emitter {
       move: (_, m) => {
         const now = performance.now(), dt = Math.max(1, now - t), dx = m.clientX - x, dy = m.clientY - y;
         if (!go && Math.hypot(m.clientX - x0, m.clientY - y0) < 6) return;
+        if (!go && e.pointerType === "mouse") this.el.style.setProperty("--cur", "grabbing");
         go = true; x = m.clientX; y = m.clientY; t = now;
         v.drag(-dx, -dy);
         const k = Math.min(1, dt / 40);
@@ -294,9 +310,10 @@ export class Pen extends Emitter {
       up: m => {
         const still = !go || performance.now() - t > 70 || (e.pointerType === "mouse" && v.flow !== "x"); // after a stop, or with the mouse, nothing rolls on
         still ? v.drop() : v.drop(vx, vy);
+        if (go) this.mode();
         if (!go) tap ? tap() : this.#tap(m, had);
       },
-      cancel: () => v.drop(0, 0, false),
+      cancel: () => { v.drop(0, 0, false); this.mode(); },
     };
   }
 
@@ -388,7 +405,7 @@ export class Pen extends Emitter {
     if (at.inside && at.page.fl) return this.editFlow(at.page, e.clientX, e.clientY);
     if (at.inside && at.page.src >= 0) {
       at.page.links ||= await this.#links(at.page);
-      const l = at.page.links.find(k => at.x >= k.box[0] - 2 && at.x <= k.box[2] + 2 && at.y >= k.box[1] - 2 && at.y <= k.box[3] + 2);
+      const l = this.#link(at);
       if (l) return this.emit("link", l);
     }
     this.emit("tap");
@@ -853,18 +870,18 @@ export class Pen extends Emitter {
     const n = this.view.notes(page)[i], t = this.opts.text;
     if (!n) return;
     if (n.o) return this.editText(page, n.o);
-    const f = frameOf(n.rect, (360 - page.rot) % 360), [x, y] = boxPoint(f, EDGE, EDGE);
-    this.editText(page, { k: "text", p: page.key, x, y, r: f.r, wd: f.wd - 2 * EDGE, fs: t.fs, c: inkOn(page, t.c), bg: "", t: "", tx: i, ...(t.ff !== FIRST && { ff: t.ff }) });
+    const { r, wd, corner } = placeFor(n, (360 - page.rot) % 360), [x, y] = corner();
+    this.editText(page, { k: "text", p: page.key, x, y, r, wd, fs: t.fs, c: inkOn(page, t.c), bg: "", t: "", tx: i, ...(t.ff !== FIRST && { ff: t.ff }) });
   }
-  #room(page, o) { const n = o.tx === undefined ? null : this.view.notes(page)[o.tx]; return n ? frameOf(n.rect, (360 - page.rot) % 360).ht - 2 * EDGE : 0; } // how high the text may be there
+  placeOf(page, o) { const n = o.tx === undefined ? null : this.view.notes(page)[o.tx]; return n && placeFor(n, o.r); } // where this text beside a picture is, or null
   editText(page, o, x, y) {
     const v = this.view, t = this.opts.text, turn = (360 - page.rot) % 360;
     this.select(null);
     if (!o) {
       const [dx, dy] = v.toDisplay(page, x, y), left = clamp(dx, 6, page.dw - 60), top = clamp(dy - t.fs * 0.8, 4, page.dh - t.fs * 1.5), [px, py] = v.fromDisplay(page, left, top);
       o = { k: "text", p: page.key, x: px, y: py, r: turn, wd: Math.min(300, page.dw - left - 8), fs: t.fs, c: t.bg ? t.c : inkOn(page, t.c), bg: t.bg, t: "", ...(t.ff !== FIRST && { ff: t.ff }) };
-    } else Object.assign(t, { fs: o.fs, c: inkOn(null, o.c), bg: o.bg || "", ff: o.ff || FIRST });
-    this.editor = new BoxEditor(this, page, o, this.#room(page, o));
+    } else Object.assign(t, { fs: o.fw || o.fs, c: inkOn(null, o.c), bg: o.bg || "", ff: o.ff || FIRST });
+    this.editor = new BoxEditor(this, page, o, this.placeOf(page, o));
     if (o.id) v.ghost([o.id], true);
     if (o.tx !== undefined) v.typed(page, o.tx);
     this.#typing();
@@ -904,7 +921,7 @@ export class Pen extends Emitter {
     if (ed) ed.look(props);
     else {
       Object.assign(this.opts.text, props);
-      if (this.sel) this.model.apply(this.sel.ids.map(i => this.model.get(i)).filter(o => o.k === "text").map(o => ({ id: o.id, to: finish({ ...o, ...props, ...("c" in props && { c: inkOn(o.bg ? null : this.sel.page, props.c) }), rt: o.rt?.map(b => ({ ...b, r: b.r.map(([t, st]) => { const n = { ...st }; for (const k in props) delete n[k]; return [t, n]; }) })) }) })));
+      if (this.sel) this.model.apply(this.sel.ids.map(i => this.model.get(i)).filter(o => o.k === "text").map(o => ({ id: o.id, to: finish({ ...o, ...props, ...(("fs" in props || "ff" in props) && { lp: undefined }), ...("c" in props && { c: inkOn(o.bg ? null : this.sel.page, props.c) }), rt: o.rt?.map(b => ({ ...b, r: b.r.map(([t, st]) => { const n = { ...st }; for (const k in props) delete n[k]; return [t, n]; }) })) }) })));
     }
     this.save();
     this.emit("opts");
@@ -918,7 +935,7 @@ export class Pen extends Emitter {
     const n = ed.end();
     if (ed.kind === "flow") {
       v.hide(null);
-      if (ed.was.flow !== v.flow || ed.was.up !== v.up) { v.setFlow(ed.was.flow, ed.was.up); this.mode(); } else if (ed.was.zoomed && ed.was.fitted) v.fit();
+      if (ed.was.flow !== v.flow || ed.was.up !== v.up) { v.setFlow(ed.was.flow, ed.was.up); this.mode(); } else if (ed.was.zoomed && ed.was.fitted) v.fit(ed.was.fitted);
       return this.emit("opts");
     }
     const old = n.id && this.model.get(n.id);
@@ -926,7 +943,7 @@ export class Pen extends Emitter {
     if (!n.t) { if (n.id) this.model.remove(n.id); }
     else {
       if (!n.id) n.id = this.model.add(n).id; else if (!old || ["t", "fs", "c", "bg", "wd", "ff", "rt"].some(k => JSON.stringify(old[k] || "") !== JSON.stringify(n[k] || ""))) this.model.apply([{ id: n.id, to: n }]);
-      if (n.rl) fontsOf(n).then(() => { const now = this.model.get(n.id), m = now?.rt === n.rt && finish(now); if (m && JSON.stringify(m.rl) !== JSON.stringify(now.rl)) this.model.apply([{ id: n.id, to: m }], { undo: false }); }); // its font has only just arrived
+      if (n.rl) fontsOf(n).then(() => { const now = this.model.get(n.id), at = now && this.placeOf(ed.page, now), m = now?.rt === n.rt && (at ? settle(now, at) : finish(now)); if (m && JSON.stringify([m.y, m.rl]) !== JSON.stringify([now.y, now.rl])) this.model.apply([{ id: n.id, to: m }], { undo: false }); }); // its font has only just arrived
     }
     this.emit("opts");
   }

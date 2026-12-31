@@ -7,6 +7,7 @@
 //   pen   { c, w, s:"ball"|"fountain", pts:[x,y,pressure, ...] }      hl   { c, w, b:"n" on dark pages, pts:[x,y, ...] }
 //   mark  { m:"hl"|"ul"|"st", c, q:[[8 numbers]...], t:text }         shape{ s:"line"|"arrow"|"rect"|"oval"|"poly", c, w, f, pts }
 //   text  { x, y, r, wd, fs, c, bg, t, ln:[lines] }                   img  { x, y, r, wd, ht, a:assetId }
+//         beside a picture: tx: which place, fw: the size it would have with more room, lp: height of a line on ruled paper
 //         with formatting also: ff: font, rt: blocks, and as it was measured: st: styles, rl: runs, ht: height (see rich.js)
 //   flow  { pg, ff, fs, sp, num, gap, b: blocks }  a text that runs over pages (fl on a page says to which one it belongs, see flow.js).
 //         What stands on each page is a text object with the same fl. vv: which device changed it how often, re: its lines are out of date

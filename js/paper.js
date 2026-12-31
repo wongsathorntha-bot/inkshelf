@@ -14,31 +14,45 @@ export const NAMES = {
   doc: "Text page", blank: "Blank", ruled: "Ruled", lined: "Ruled with margin", narrow: "Ruled, narrow", wide: "Ruled, wide", dots5: "Dotted", dotsw: "Dotted, wide", grid5: "Grid", grid10: "Grid, 1 cm", iso: "Isometric", mm: "Millimetre (ECG)",
   cornell: "Cornell", cols2: "Two columns", cols3: "Three columns", legal: "Legal pad", todo: "Checklist", meeting: "Meeting", table: "Table",
   day: "Day", week: "Week", month: "Month", music: "Music", tab: "Guitar tab",
-  box12: "2 pictures, 1 × 2", box12t: "2 pictures with text, 1 × 2", box22: "4 pictures, 2 × 2", box23: "6 pictures, 2 × 3",
+  box12: "2 pictures, 1 × 2", box12n: "2 pictures with text, 1 × 2", box22: "4 pictures, 2 × 2", box23: "6 pictures, 2 × 3",
   dots: "Dotted", grid: "Grid", // of the first versions: their pattern breaks off at the end of a page. Pages made with them stay as they are
+  box12t: "2 pictures with text, 1 × 2", // until version 1.7: upright boxes for the pictures, no lines for the text
 };
-export const LIKE = { dots: "dots5", grid: "grid5" }; // offered in their place
+export const NEWER = { box12t: "box12n" }; // the page after one of these gets the new paper
+export const LIKE = { dots: "dots5", grid: "grid5", ...NEWER }; // offered in their place
 export const GROUPS = [
   ["To type on, like in Word", ["doc"]],
   ["Basic", ["blank", "ruled", "lined", "narrow", "wide", "dots5", "dotsw", "grid5", "grid10", "iso", "mm"]],
   ["Notes", ["cornell", "cols2", "cols3", "legal", "todo", "meeting", "table"]],
   ["Planner", ["day", "week", "month"]],
   ["Music", ["music", "tab"]],
-  ["Pictures", ["box12", "box12t", "box22", "box23"]],
+  ["Pictures", ["box12", "box12n", "box22", "box23"]],
 ];
 export const isDark = pc => pc === "d";
 export const hasBoxes = tpl => !!GRID[tpl];
 
 // ---------- pages with picture boxes ----------
-const GRID = { box12: [1, 2], box12t: [1, 2], box22: [2, 2], box23: [2, 3], box13: [1, 3], box14: [1, 4] }; // columns and rows of an upright page. The last two are not offered any more, pages made with them stay as they are
+const GRID = { box12: [1, 2], box12n: [1, 2], box22: [2, 2], box23: [2, 3], box12t: [1, 2], box13: [1, 3], box14: [1, 4] }; // columns and rows of an upright page. The last three are not offered any more, pages made with them stay as they are
 const TEXT = 0.3; // beside a picture: this much of the width is for text
+const texts = tpl => tpl === "box12n" || tpl === "box12t";
 function cells(tpl, w, ht) { // [left, top, right, bottom] of each. On a wide page there are as many columns as there were rows, except with text
-  const grid = GRID[tpl], [cols, rows] = !grid || ht >= w || tpl === "box12t" ? grid || [0, 0] : [grid[1], grid[0]], m = Math.min(28, Math.min(w, ht) * 0.05), g = m * 0.72;
+  const grid = GRID[tpl], [cols, rows] = !grid || ht >= w || texts(tpl) ? grid || [0, 0] : [grid[1], grid[0]], m = Math.min(28, Math.min(w, ht) * 0.05), g = m * 0.72;
   const bw = (w - 2 * m - g * (cols - 1)) / cols, bh = (ht - 2 * m - g * (rows - 1)) / rows;
   return Array.from({ length: cols * rows }, (_, i) => { const x = m + (i % cols) * (bw + g), y = m + Math.floor(i / cols) * (bh + g); return [x, y, x + bw, y + bh, g]; });
 }
-export const boxes = (tpl, w, ht) => cells(tpl, w, ht).map(([a, b, c, d, g]) => [a, b, tpl === "box12t" ? a + (c - a) * (1 - TEXT) - g / 2 : c, d].map(r2)); // for the pictures
-export const notes = (tpl, w, ht) => (tpl === "box12t" ? cells(tpl, w, ht).map(([a, b, c, d, g]) => [a + (c - a) * (1 - TEXT) + g / 2, b, c, d].map(r2)) : []); // for the text beside them
+// Two pictures with text: each has the shape of the boxes without text (on an upright page), only smaller. So there is room for text beside it and also under it.
+// Everything is a whole number of lines high, and a line a whole number of points: so the lines go on evenly, and typed text can stand on them in every browser.
+function noted(w, ht) {
+  const m = Math.min(28, Math.min(w, ht) * 0.05), g0 = m * 0.72, all = ht - 2 * m, wide = w - 2 * m, cell = (all - g0) / 2;
+  const high = (wide * (1 - TEXT) - g0 / 2) / Math.min(Math.max(wide / cell, 4 / 3), 1.6), under = cell - high - g0 > 50, gaps = under ? 3 : 1;
+  const [step, rows, g] = [20, 18, 22].map(st => { const n = Math.floor((all - gaps * 10) / 2 / st); return [st, n, (all - 2 * n * st) / gaps]; }).reduce((a, b) => (Math.abs(b[2] - g0) + 2 < Math.abs(a[2] - g0) ? b : a)); // 20 points are 7 mm
+  const top = under ? Math.round(high / step) : rows, x = m + wide * (1 - TEXT), r = w - m;
+  return { step, all: [0, 1].map(i => { const y = m + i * (rows * step + (under ? 2 : 1) * g), z = y + top * step; return { box: [m, y, x - g / 2, z], side: [x + g / 2, y, r, z], low: under && [m, z + g, r, z + g + (rows - top) * step] }; }) };
+}
+const parts = (tpl, w, ht) => (tpl === "box12n" ? noted(w, ht).all : cells(tpl, w, ht).map(([a, b, c, d, g]) => { if (!texts(tpl)) return { box: [a, b, c, d] }; const x = a + (c - a) * (1 - TEXT); return { box: [a, b, x - g / 2, d], side: [x + g / 2, b, c, d] }; }));
+export const boxes = (tpl, w, ht) => parts(tpl, w, ht).map(p => p.box.map(r2)); // for the pictures
+export const notes = (tpl, w, ht) => { const all = parts(tpl, w, ht); return [...all.map(p => p.side), ...all.map(p => p.low)].filter(Boolean).map(r => r.map(r2)); }; // for text: first the places beside the pictures, then those under them
+export const ruled = (tpl, w, ht) => (tpl === "box12n" ? noted(w, ht).step : 0); // how far apart the lines are there. The last one is the lower edge of the place
 
 // ---------- drawing ----------
 // Lists what is printed: { path, color, width, dash } is a line (dash: dots at this distance), { path, fill } an area or letters
@@ -55,7 +69,12 @@ export function paper(tpl, w, ht, pc = "") {
   const check = (x, y, s = 11) => frame(x, y - s, x + s, y);
   if (T.bg) area([0, 0, w, ht], T.bg);
   switch (GRID[tpl] ? "boxes" : tpl) {
-    case "boxes": add([...boxes(tpl, w, ht), ...notes(tpl, w, ht)].flatMap(r => frame(...r)), T.edge, 0.8); break;
+    case "boxes": {
+      const text = notes(tpl, w, ht), st = ruled(tpl, w, ht);
+      if (st) add(text.flatMap(r => rows(r[1] + st, r[3] - 1, st, r[0] + 6, r[2] - 6)), T.line, 0.55);
+      add([...boxes(tpl, w, ht), ...text].flatMap(r => frame(...r)), T.edge, 0.8);
+      break;
+    }
     case "lined": add(rows(72, ht - 30, 22.7), T.line, 0.6); add(col(56), T.red, 0.7); break;
     case "ruled": add(run(8 * MM), T.line, 0.6); break;
     case "narrow": add(run(6 * MM), T.line, 0.55); break;

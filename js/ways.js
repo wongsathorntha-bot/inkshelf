@@ -10,7 +10,7 @@ export function showWays(folder) { // folder: what the app's folder in Drive is 
   const step = (title, text) => h("li", h("b", title), h("p", text)), way = (ic, title, text) => h("li", icon(ic, 22), h("div", h("b", title), h("p", text)));
   const drive = `With Google Drive for desktop: save or export it into My Drive, ${folder}. It shows up here by itself.`;
   const body = isIOS || (isTouch && !/Win/.test(navigator.platform)) ? [
-    h("ol.steps", step("Share the PDF", "In the other app: Share, then Drive (the Google Drive app)."), step(`Choose the folder ${folder}`, "It is in My Drive. Then upload."), step("Open InkShelf", "The PDF is there within seconds, with a button to open it. If it was saved to the top of My Drive instead, InkShelf offers to move it here.")),
+    h("ol.steps", step("Share the PDF", "In the other app: Share, then Drive (the Google Drive app). If it is not in the row of apps, tap More at the end of the row."), step(`Choose the folder ${folder}`, "It is in My Drive. Then upload."), step("Open InkShelf", "The PDF is there within seconds, with a button to open it. If it was saved to the top of My Drive instead, InkShelf offers to move it here.")),
     h("ul.ways", IPAD && way("move", "Or drag it", "Put both apps side by side and drag the PDF onto InkShelf."), way("device", "Without the Google Drive app", "Share, Save to Files. Then here: Add PDF, From this device.")),
     isIOS && h("p.fine", "Apple does not let web apps appear in the Share menu themselves."),
   ] : [

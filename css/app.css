@@ -420,6 +420,8 @@ body.drop::after { content: "Drop PDFs or folders to add them"; position: fixed;
 .sheet { position: relative; transform-origin: 0 0; }
 .leaves { display: contents; }
 .corner { position: absolute; left: 0; top: 0; width: 1px; height: 1px; visibility: hidden; }
+.halt { position: absolute; z-index: 3; left: 50%; top: 14px; display: flex; align-items: center; gap: 6px; padding: 6px 13px 6px 10px; border-radius: 16px; background: rgba(23, 35, 59, .86); color: #fff; font-size: 13.5px; font-weight: 500; white-space: nowrap; pointer-events: none; opacity: 0; transform: translate(-50%, -4px); transition: opacity .22s, transform .22s; }
+.halt.on { opacity: 1; transform: translate(-50%, 0); transition-duration: .09s; }
 .live { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
 .across .scroll { overflow: scroll; scrollbar-width: none; }
 .across .scroll::-webkit-scrollbar { display: none; }
@@ -427,6 +429,7 @@ body.drop::after { content: "Drop PDFs or folders to add them"; position: fixed;
 .slots { position: absolute; inset: 0; pointer-events: none; }
 .slot { position: absolute; display: grid; place-items: center; container-type: size; }
 .slotbtn { pointer-events: auto; touch-action: none; display: grid; justify-items: center; gap: 5px; padding: 12px 16px; border-radius: 12px; color: #4d6592; font-size: 14px; font-weight: 500; }
+.lined .slotbtn { grid-auto-flow: column; align-items: center; gap: 7px; padding: 4px 11px; border-radius: 8px; background: var(--leaf, #fff); }
 @container (max-width: 130px) or (max-height: 76px) { .slotbtn span { display: none; } .slotbtn { padding: 8px; } }
 @media (hover: hover) { .slotbtn:hover { background: #eaf0fb; color: #1f49c7; } }
 .sel.inbox:not(polygon) { border: 2px solid #1f49c7; border-radius: 0; background: none; cursor: grab; }
