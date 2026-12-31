@@ -84,7 +84,6 @@ async function boot() {
     if (auth.connected || auth.who) history.replaceState(history.state, "", auth.redirectUri); else auth.asks ? shelf.signIn() : shelf.show("setup", { friend: true });
   }
   if (failed && !back.error) shelf.blocked();
-  addEventListener("pageshow", e => { if (e.persisted && auth.blocked) shelf.blocked(); }); // the Back button shows the page as it was
   if (back.proved && lock.set) { await lock.off(); toast("The passcode is gone. You can set a new one in Settings.", { ms: 9000 }); }
   const hello = () => welcomeBack(back.quiet).catch(e => { console.warn("after signing in", e); if (e.reason === "accessNotConfigured" || e.reason === "SERVICE_DISABLED") driveOff(e, () => { hello().then(() => sync.kick()); }); });
   if (back.ok && !back.side) await hello();
