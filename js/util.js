@@ -122,6 +122,7 @@ export const isTouch = matchMedia("(pointer: coarse)").matches || navigator.maxT
 export const isTablet = matchMedia("(pointer: coarse)").matches; // or a phone: fingers are what it is made for, unlike a computer whose screen can be touched too
 export const isPhone = isTablet && Math.min(screen.width, screen.height) < 600;
 export const canPair = () => innerWidth >= 700 && !isPhone; // two PDFs side by side need room: more than a phone has, also when it is held sideways
+export const inApp = /\bLine\/|FBAN|FBAV|Instagram|MicroMessenger|; wv\)/.test(navigator.userAgent); // the small browser inside LINE, Facebook and others. Google lets nobody sign in there
 export const isStandalone = matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
 export const latin = ({ key: k, code = "" }) => (k.length > 1 || k <= "~" ? k : { Equal: "=", Minus: "-" }[code] || code.replace(/^(Key|Digit)/, "")).toLowerCase(); // with a Thai keyboard the key F says ด
 export const cleanName = n => (n || "Untitled").replace(/\.pdf$/i, "");

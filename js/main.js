@@ -79,7 +79,12 @@ async function boot() {
     if (back.ok) backup.back().then(() => { toast(`The backup goes to ${backup.conf.who}`); return backupNow(); }).catch(e => toast(e.message, { kind: "bad", ms: 12000 }));
   }
   if (back.error) { if (lock.locked) lock.say(back.error); else toast(back.error, { kind: "bad", ms: 12000 }); }
-  if (new URLSearchParams(location.search).has("friend")) { history.replaceState(history.state, "", auth.redirectUri); if (!auth.connected && !auth.who) auth.asks ? shelf.signIn() : shelf.show("setup", { friend: true }); } // the address somebody sends to a friend
+  const failed = auth.blocked;
+  if (new URLSearchParams(location.search).has("friend")) { // the address somebody sends to a friend. It stays until they are signed in: whoever comes back or loads the page again is here once more
+    if (auth.connected || auth.who) history.replaceState(history.state, "", auth.redirectUri); else auth.asks ? shelf.signIn() : shelf.show("setup", { friend: true });
+  }
+  if (failed && !back.error) shelf.blocked();
+  addEventListener("pageshow", e => { if (e.persisted && auth.blocked) shelf.blocked(); }); // the Back button shows the page as it was
   if (back.proved && lock.set) { await lock.off(); toast("The passcode is gone. You can set a new one in Settings.", { ms: 9000 }); }
   const hello = () => welcomeBack(back.quiet).catch(e => { console.warn("after signing in", e); if (e.reason === "accessNotConfigured" || e.reason === "SERVICE_DISABLED") driveOff(e, () => { hello().then(() => sync.kick()); }); });
   if (back.ok && !back.side) await hello();

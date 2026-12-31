@@ -1,5 +1,5 @@
 // Signing in to Google Drive: the one-time registration of this copy, and what the other devices need.
-import { h, isIOS, isStandalone } from "./util.js";
+import { h, isIOS, isStandalone, inApp } from "./util.js";
 import { icon, toast, dialog, chooseFiles } from "./ui.js";
 import { auth } from "./auth.js";
 import { sync } from "./sync.js";
@@ -17,6 +17,7 @@ export function setupView(redraw, friend) {
   const id = h("input", { type: "text", oninput: () => draft(id.value.trim()), value: friend || auth.guest ? draft() : auth.cfg.id, placeholder: "123456-abc.apps.googleusercontent.com", autocomplete: "off", autocapitalize: "off", spellcheck: false });
   const secret = h("input", { type: "password", value: friend ? "" : auth.cfg.secret, placeholder: "GOCSPX-...", autocomplete: "off" });
   const go = async () => {
+    if (inApp) return outsideDialog();
     if (!/^[\w-]+\.apps\.googleusercontent\.com$/.test(id.value.trim())) return toast("The client ID ends with .apps.googleusercontent.com", { kind: "bad" });
     if (secret.value.trim() && !/^\S{10,}$/.test(secret.value.trim())) return toast("The client secret looks incomplete. Copy it again.", { kind: "bad" });
     draft("");
@@ -33,7 +34,8 @@ export function setupView(redraw, friend) {
   const local = location.protocol !== "https:" && !["localhost", "127.0.0.1"].includes(location.hostname);
   return h(".setup",
     local ? h("p.warnline", icon("warn", 18), "Google sign-in needs an https address. Put the app online first, then do this there.") : "",
-    friend && isIOS && !isStandalone && h("p.warnline", icon("warn", 18), "First press Share, then Add to Home Screen, and go on in the app on the Home Screen. It does not know what you do here in Safari."),
+    inApp && outside(),
+    friend && isIOS && !isStandalone && !inApp && h("p.warnline", icon("warn", 18), "First press Share, then Add to Home Screen, and go on in the app on the Home Screen. It does not know what you do here in Safari."),
     h("p.lead", friend ? "Use InkShelf with your own Google Drive. Google wants everybody to register it once for their own account. It is free and takes a few minutes. Your PDFs stay in your own Drive, and nobody else can see them." : "Google only lets registered apps sign people in, so your copy needs to be registered once. It is free and takes a few minutes. After that, every device just has the Sign in with Google button."),
     h("ol.steps",
       step(friend ? "Register InkShelf on one Google page" : "Register your copy on one Google page",
@@ -74,7 +76,7 @@ export function friendsDialog() {
   dialog({
     title: "Let friends sign in", wide: true, actions: [{ label: "Done", kind: "primary" }],
     body: h(".setup", h("p.lead", "Your registration lets only your own Google account in. Send your friends this address instead. It shows each of them how to register InkShelf for their own account and their own Google Drive. You have nothing to do, and yours stays as it is."),
-      copyable(auth.redirectUri + "?friend"),
+      copyable(auth.redirectUri + FRIEND),
       h("section.join", h("h2", "Or do it for them, up to 100 people"), h("p", "Your friends then only press Sign in with Google, but Google asks them to agree again every 7 days. This is easiest on a computer.")),
       h("ol.steps",
         step("Create a project", h("p", "Open ", link("https://console.cloud.google.com/projectcreate", "Google Cloud: new project"), ", name it InkShelf friends and create it.")),
@@ -87,13 +89,26 @@ export function friendsDialog() {
   show();
 }
 // The same, when it is only registered for its owner. Everybody else would see Google's page Access blocked
-export function ownerDialog(friend) {
+// blocked: they have just seen it
+export function ownerDialog(friend, blocked) {
   dialog({
-    title: "Is this copy of InkShelf yours?",
-    body: h(".whoask", h("p", "It is registered for the Google account of its owner, and Google lets nobody else in with that."), h("p", "If somebody has sent you the address, choose I am a friend. You can then use InkShelf with your own Google Drive.")),
-    actions: [{ label: "It is mine", run: () => { auth.signIn().catch(e => toast(e.message, { kind: "bad" })); } }, { label: "I am a friend", kind: "primary", run: friend }],
+    title: blocked ? "Did Google say Access blocked?" : "Did somebody send you the link?",
+    body: h(".whoask", h("p", "This InkShelf site belongs to one person, and Google lets only that person in here directly."), h("p", "Everybody else can use it with their own Google Drive. That takes a few minutes, once.")),
+    actions: [{ label: "I made this site", run: () => { auth.signIn().catch(e => toast(e.message, { kind: "bad" })); } }, { label: "Use my own Drive", kind: "primary", run: friend }],
   });
 }
+// Back from Google without an answer, with a registration of their own
+export function wrongAccount() {
+  dialog({
+    title: "Did Google say Access blocked?",
+    body: h(".whoask", h("p", "Your registration lets in only the Google account that made it. Sign in again, and choose that account on Google's page."), h("p", "If you do not know which one it was, register InkShelf once more, with the account whose Drive you want to use.")),
+    actions: [{ label: "Close" }, { label: "Sign in again", kind: "primary", run: () => { auth.signIn().catch(e => toast(e.message, { kind: "bad" })); } }],
+  });
+}
+// In the small browser of LINE or Facebook Google turns everybody away
+export const FRIEND = "?friend&openExternalBrowser=1"; // the second word makes LINE open Safari or Chrome instead of its own browser
+const outside = () => h(".outside", h("p.warnline", icon("warn", 18), "This is the small browser inside another app, and Google lets nobody sign in here. Copy this address and open it in Safari or Chrome."), copyable(auth.redirectUri + FRIEND));
+export function outsideDialog() { dialog({ title: "Open InkShelf in Safari or Chrome", body: h(".whoask", outside()), actions: [{ label: "Close", kind: "primary" }] }); }
 // The first sign-in on a device, when this copy is also open to other people
 export function whoDialog() {
   const go = owner => auth.as(owner).then(() => auth.signIn()).catch(e => toast(e.message, { kind: "bad" }));

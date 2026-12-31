@@ -13,7 +13,7 @@ const AUTH = "https://accounts.google.com/o/oauth2/v2/auth";
 const TOKEN = "https://oauth2.googleapis.com/token";
 const DRIVE = "https://www.googleapis.com/auth/drive";
 const SCOPE = `${DRIVE} https://www.googleapis.com/auth/drive.appdata`;
-const PENDING = "inkshelf.signin", NOQUIET = "inkshelf.noquiet";
+const PENDING = "inkshelf.signin", NOQUIET = "inkshelf.noquiet", AWAY = "inkshelf.away";
 
 export class AuthNeeded extends Error {
   constructor(msg = "Sign in to Google Drive to continue") { super(msg); this.name = "AuthNeeded"; }
@@ -101,8 +101,16 @@ class Auth extends Emitter {
     const verifier = !quiet && this.cfg.secret ? b64url(crypto.getRandomValues(new Uint8Array(48))) : "", state = uid(20);
     localStorage.setItem(PENDING, JSON.stringify({ verifier, state, quiet, prove, side: this.side || undefined }));
     const to = await this.#address(state, { quiet, verifier });
+    if (!quiet && !this.side) localStorage.setItem(AWAY, "1");
     auth.emit("leave");
     location.assign(to);
+  }
+
+  // Did somebody go to Google and come back without an answer? Google's page Access blocked has no way back. Says so once.
+  get blocked() {
+    const was = localStorage.getItem(AWAY);
+    if (was) localStorage.removeItem(AWAY);
+    return !!was && !this.connected && !this.who;
   }
 
   // Runs once at start: finishes a sign-in when Google just sent us back here.
@@ -112,6 +120,7 @@ class Auth extends Emitter {
     const got = q.has("state") && (q.has("code") || q.has("error")) ? q : f.has("state") && (f.has("access_token") || f.has("error")) ? f : null;
     if (!got) return {};
     history.replaceState(null, "", this.redirectUri);
+    localStorage.removeItem(AWAY);
     let want = null;
     try { want = JSON.parse(localStorage.getItem(PENDING)); localStorage.removeItem(PENDING); } catch {}
     if (want?.side && want.state === got.get("state")) return { side: want.side, ...(await aside.#finish(got, want)) };

@@ -1,6 +1,6 @@
 // Keeps a copy of the app on the device, so it opens without internet.
-// Raise CORE after changing files in js/, css/, icons/ or index.html. Raise the others only when vendor/ changes.
-const CORE = "inkshelf-core-26", PDF = "inkshelf-pdf-6.5.438c", OCR = "inkshelf-ocr-7.0.0", TYPE = "inkshelf-type-1";
+// Raise CORE after changing files in js/, css/, icons/ or index.html, and the number behind js/main.js in index.html with it. Raise the others only when vendor/ changes.
+const CORE = "inkshelf-core-27", PDF = "inkshelf-pdf-6.5.438c", OCR = "inkshelf-ocr-7.0.0", TYPE = "inkshelf-type-1";
 const FILES = {
   [CORE]: ["./", "config.js", "manifest.webmanifest", "css/app.css", "css/type.css", "icons/icon.svg", "icons/icon-192.png", "icons/apple-touch-icon.png",
     ...["main", "util", "db", "files", "auth", "connection", "frame", "drive", "lib", "sync", "model", "objects", "paper", "inks", "letters", "blocks", "type", "typefaces", "rich", "editor", "textbox", "textbar", "flow", "settle", "pagesetup", "pdftext", "keyboard", "text", "toc", "contents", "title", "naming", "pdfdoc", "view", "pen", "crop", "reader", "tabs", "shelf", "setup", "search", "ocr", "notebook", "camera", "shrink", "peek", "ways", "tags", "tagging", "ui", "backup", "backupview", "cover", "covers", "folders", "lock", "kit", "palette", "signs", "clip", "motion"].map(f => `js/${f}.js`),
@@ -17,7 +17,25 @@ async function fill(name) { // the name in the address: the servers of GitHub ma
     await cache.put(f, res);
   }
 }
-self.addEventListener("install", e => e.waitUntil(Promise.all([fill(CORE), fill(PDF)])));
+// Has nobody signed in on this device, and is no PDF here? Then there is nothing that a new version could disturb.
+// Somebody who only gets to know the app must not stay with an old version until they press Restart.
+async function unused() {
+  const db = await new Promise((ok, no) => {
+    const rq = indexedDB.open("inkshelf");
+    rq.onupgradeneeded = () => rq.transaction.abort(); // there is none yet: do not make one here
+    rq.onsuccess = () => ok(rq.result);
+    rq.onerror = rq.onblocked = () => no(rq.error);
+  });
+  try {
+    const t = db.transaction(["kv", "docs"]), of = rq => new Promise((ok, no) => { rq.onsuccess = () => ok(rq.result); rq.onerror = () => no(rq.error); });
+    const [tok, who, docs] = await Promise.all([of(t.objectStore("kv").get("token")), of(t.objectStore("kv").get("who")), of(t.objectStore("docs").count())]);
+    return !tok && !who && !docs;
+  } finally { db.close(); }
+}
+self.addEventListener("install", e => e.waitUntil((async () => {
+  await Promise.all([fill(CORE), fill(PDF)]);
+  if (await unused().catch(() => false)) await self.skipWaiting();
+})()));
 self.addEventListener("activate", e => e.waitUntil((async () => {
   for (const k of await caches.keys()) if (k.startsWith("inkshelf-") && !(k in FILES)) await caches.delete(k);
   await self.clients.claim();
