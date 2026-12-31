@@ -34,6 +34,7 @@ import { lock } from "./lock.js";
 import { tagPdfs } from "./tagging.js";
 import { nameByItself, tell } from "./naming.js";
 import { says } from "./signs.js";
+import { copied, nothing } from "./clip.js";
 import { uid } from "./util.js";
 
 const WORK = { pen: "pen", shape: "pen", hl: "marker", mark: "marker", text: "text", img: "image" }; // what was added to a page, and its sign in the tab Annotated
@@ -273,6 +274,7 @@ export class Reader {
       pen.on("object", x => this.#objectMenu(x)), pen.on("link", l => this.#follow(l)), pen.on("tap", () => { if (isTouch && this.host.clientWidth < 1100) this.root.classList.toggle("bare"); }),
       kit.on("change", ({ kind }) => { pen.refresh(kind); if (!this.pop.hidden) this.#popup(); }),
       pen.on("notext", p => this.#noText(p)),
+      pen.on("held", x => this.#held(x)),
       pen.on("pencil", () => { if (isTouch && !pen.fingerDraws) this.fingerNote = this.say("Pencil found. Your finger now moves the page.", { action: "Let it draw", run: () => this.#finger(), ms: 7000 }); }),
       pen.on("box", b => this.#boxMenu(b)), view.on("slot", b => this.#boxMenu(b)), view.on("note", n => pen.editNote(n.page, n.i)),
       pen.on("add", () => this.#chooseLast()), view.on("pulled", () => this.#addLast()), view.on("zoom", () => this.#upBtn()), ...["pull", "scroll", "layout", "zoom"].map(k => view.on(k, () => this.#placeAdder())),
@@ -406,10 +408,10 @@ export class Reader {
     if (d.local && !d.up) return menu(a, [says(d), "-",
       { icon: "cloudup", label: "Upload to Google Drive", hint: auth.connected ? "Then it syncs with your other devices" : "Sign in to Google Drive first", off: !auth.connected, run: () => this.tabs.shelf.upload([d]) },
       { icon: "save", label: "Save a copy", hint: "As a PDF with everything you wrote", run: () => this.export() },
-      !PREVIEW && { icon: "settings", label: "Where new files are kept", hint: settings.newIn === "drive" ? "Now also in Google Drive" : "Now only on this device", run: () => this.tabs.library("settings") },
+      !PREVIEW && { icon: "settings", label: "Where new files are kept", hint: settings.newIn === "drive" ? "Now also in Google Drive" : "Now only on this device", run: () => this.tabs.library("s:new") },
     ]);
     menu(a, [says(d, false), "-",
-      sync.status.state === "auth" && { icon: "cloud", label: "Sign in to Google Drive", run: () => this.tabs.library("settings") },
+      sync.status.state === "auth" && { icon: "cloud", label: "Sign in to Google Drive", run: () => this.tabs.library("s:drive") },
       { icon: "sync", label: "Sync now", hint: d.err || `Annotations sync by themselves within seconds`, run: () => sync.kick() },
       { icon: "cloudup", label: "Update the PDF in Drive now", hint: d.edited ? "Your latest annotations are not inside the PDF yet" : "The PDF in Drive has all your annotations", off: d.readOnly, run: () => this.#publish() },
       { icon: "pin", label: "Keep on this device", hint: d.pin ? "Always available offline" : "May be removed when you free up space", on: !!d.pin, run: () => lib.save(d, { pin: !d.pin }) },
@@ -472,7 +474,7 @@ export class Reader {
     if (ed) this.#typing();
     if (tool === "text") { this.dock.classList.remove("quiet"); this.root.dataset.tool = tool; return; }
     if (tool === "cursor") row = [h("span.hint", "Drag over the words you want to select")];
-    if (tool === "lasso") row = [h("span.hint", "Circle drawings to move, resize, recolour or copy them"), pen.canPaste && h("button.plain.small", { type: "button", onclick: () => pen.paste() }, "Paste")];
+    if (tool === "lasso") row = [h("span.hint", "Circle drawings to move, resize, recolour or copy them"), h("button.plain.small", { type: "button", onclick: () => this.pasteHere() }, "Paste")];
     fill(this.optRow, ...row.filter(Boolean));
     this.dock.classList.toggle("quiet", !row.length);
     this.root.dataset.tool = tool;
@@ -497,9 +499,11 @@ export class Reader {
   #picture(a) {
     const { view } = this, at = view.current, boxed = view.boxes(view.pages[at]).some(b => !b.o);
     menu(a, [
+      { icon: "paste", label: "Paste the copied picture", hint: boxed ? "Into the free picture box" : "Onto this page", run: () => this.pasteHere() },
       { icon: "image", label: "On this page", hint: boxed ? "Into the free picture boxes" : "Then move, crop or merge it", run: async () => { const files = await chooseFiles({ accept: "image/*", multiple: boxed }); if (files.length && !this.closed) this.#put(files); } },
       { icon: "imagepage", label: "As the next page", hint: "Every picture becomes a page to write on", run: () => this.picturePages(chooseFiles({ accept: "image/*", multiple: true }), at) },
       { icon: "camera", label: "Photo as the next page", run: () => this.picturePages(takePhoto(), at) },
+      { icon: "paste", label: "Paste as the next page", hint: "The picture you copied becomes a page", run: () => this.picturePages(this.#pasted(), at) },
     ], { title: "Insert a picture" });
   }
   // Pictures that become pages of their own. files: a promise, because choosing them has to start with the tap itself
@@ -514,10 +518,37 @@ export class Reader {
     this.addedNote = this.say(r.n === 1 ? `Page ${r.at + 1} added` : `${r.n} pages added`, { action: "Undo", run: () => model.remove(...r.ids) });
   }
   // Pictures from the button, the clipboard or another window: into the empty boxes of this page, else freely onto it
-  async #put(files) {
-    const { view } = this, p = view.pages[view.current], free = view.boxes(p).find(b => !b.o);
+  async #put(files, at) { // at: where it is wanted, else in the middle of the screen
+    const { view } = this, p = at?.page || view.pages[view.current], free = !at && view.boxes(p).find(b => !b.o);
     if (free) return this.#fill(files, p, free.i);
-    for (const f of files) try { await this.pen.addPicture(f, this.doc); } catch { toast("That picture could not be read.", { kind: "bad" }); }
+    for (const [n, f] of files.entries()) try { await this.pen.addPicture(f, this.doc, at, n); } catch { toast("That picture could not be read.", { kind: "bad" }); }
+  }
+  // ---------- pasting with a button ----------
+  // What was copied last: in this app, or a picture from any other one. It has to begin with the tap itself, so nothing is waited for before
+  async #pasted() {
+    const { pen } = this;
+    if (pen.copiedHere && pen.hasPicture) return pen.copiedPictures();
+    const { files, why } = await copied();
+    if (!files.length && why !== "no" && pen.hasPicture) return pen.copiedPictures();
+    if (!files.length) nothing(why);
+    return files;
+  }
+  async pasteHere(at) {
+    const { pen } = this;
+    pen.endText();
+    if (pen.copiedHere) return pen.paste(at);
+    const { files, why } = await copied();
+    if (this.closed) return;
+    if (files.length) return this.#put(files, at);
+    if (why !== "no" && pen.canPaste) return pen.paste(at);
+    nothing(why);
+  }
+  #held({ at, x, y }) { // held still on an empty place, or the right mouse button
+    menu({ left: x, right: x, top: y - 4, bottom: y + 4 }, [
+      { icon: "paste", label: "Paste here", hint: "A copied picture or drawing", run: () => this.pasteHere(at) },
+      { icon: "image", label: "Add a picture here", run: async () => { const files = await chooseFiles({ accept: "image/*", multiple: true }); if (files.length && !this.closed) this.#put(files, at); } },
+      { icon: "text", label: "Type here", run: () => { const { pen } = this; if (at.page.fl) return pen.editFlow(at.page, x, y); pen.setTool("text"); pen.editText(at.page, null, at.x, at.y); } },
+    ]);
   }
   dropped(files, x, y) {
     const pics = files.filter(f => f.type.startsWith("image/"));
@@ -532,6 +563,7 @@ export class Reader {
     menu({ left: x - 110, right: x + 110, top: y - 24, bottom: y + 30 }, [
       { icon: "camera", label: "Take a photo", run: async () => this.#fill(await takePhoto(), page, i) },
       { icon: "image", label: "Choose pictures", hint: "Several at once also fill the next boxes", run: async () => this.#fill(await chooseFiles({ accept: "image/*", multiple: true }), page, i) },
+      { icon: "paste", label: "Paste the copied picture", run: async () => this.#fill(await this.#pasted(), page, i) },
     ], { title: b.o ? "Another picture" : "Picture box" });
   }
   async #fill(files, page, i) {
@@ -544,7 +576,7 @@ export class Reader {
     if (e.defaultPrevented || e.target.closest?.("textarea,input")) return;
     const all = [...(e.clipboardData?.files || [])], pdfs = all.filter(x => x.type === "application/pdf" || /\.pdf$/i.test(x.name)), f = all.find(x => x.type.startsWith("image/"));
     if (pdfs.length) { e.preventDefault(); this.pen.endText(); this.tabs.shelf.importFiles(pdfs, true); return; } // a tab of its own
-    if (f) { e.preventDefault(); this.pen.endText(); this.#put([f]); } else if (this.pen.canPaste && !this.pen.editor) this.pen.paste();
+    if (f && !(this.pen.copiedHere && !this.pen.wiped)) { e.preventDefault(); this.pen.endText(); this.#put(all.filter(x => x.type.startsWith("image/"))); } else if (this.pen.canPaste && !this.pen.editor) this.pen.paste();
   }
 
   // ---------- small menus next to a selection ----------

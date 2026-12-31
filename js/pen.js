@@ -1,7 +1,7 @@
 // Everything the pencil, fingers and mouse do on the page.
 import { Emitter, h, uid, clamp, isTouch, isIOS } from "./util.js";
 import { db, settings } from "./db.js";
-import { packed } from "./files.js";
+import { packed, unpacked } from "./files.js";
 import { bounds, union, hit, inLasso, moved, eraseAt, simplify, recognize, straight, stacked, frameOf, boxPoint, fitIn, fillMode } from "./objects.js";
 import { PENS, MARKERS, inkOn } from "./inks.js";
 import { kit, PLAIN, tidy, alike } from "./kit.js";
@@ -23,7 +23,9 @@ const DEFAULT = {
   text: { c: PENS[0], fs: 13, bg: "", ff: FIRST },
   colors: [], // of text, mixed by oneself. Those of the pens and highlighters are in kit.js
 };
-let clipboard = null;
+let clipboard = null, latest = false, wiped = false; // what was copied here. latest: since then nobody was in another app, so nothing newer can have been copied there. wiped: the clipboard of the device held no picture any more after it
+addEventListener("blur", () => { latest = false; });
+document.addEventListener("visibilitychange", () => { if (document.hidden) latest = false; });
 // Shared by all open PDFs, two of them may be side by side: colours and widths, and that there is a pencil. Only the tool is each one's own
 const common = structuredClone(DEFAULT);
 // A tool only has colours that are in the pencil case. When its colour is gone, it takes the one that has the same place now
@@ -52,7 +54,12 @@ export class Pen extends Emitter {
     for (const t of ["touchstart", "touchmove", "touchend", "touchcancel"]) on(t, this.#touch, { passive: false });
     on("wheel", this.#wheel, { passive: false });
     for (const t of ["gesturestart", "gesturechange", "gestureend"]) on(t, this.#gesture, { passive: false });
-    on("contextmenu", e => { if (isTouch || !this.reads) e.preventDefault(); });
+    on("contextmenu", e => { // the right mouse button: what can be put there
+      if (e.target.closest?.(".editor")) return;
+      e.preventDefault();
+      const at = view.at(e.clientX, e.clientY);
+      if ((e.pointerType || (isTouch ? "touch" : "mouse")) === "mouse" && at.inside && !this.editor && !this.crop && !e.target.closest?.(".sel,.slotbtn,.adder")) this.emit("held", { at, x: e.clientX, y: e.clientY });
+    });
     on("dblclick", e => { if (this.reads && !e.target.closest(".sel,.editor")) this.#pickWord(e.clientX, e.clientY); });
     on("click", e => { if (e.detail === 3 && this.reads && !e.target.closest(".sel,.editor")) this.#pickWord(e.clientX, e.clientY, true); });
     view.on("layout", () => { this.#placeSel(); this.editor?.place(); this.crop?.place(); });
@@ -352,12 +359,15 @@ export class Pen extends Emitter {
       up: m => { clearTimeout(timer); if (word) { pan?.cancel(); this.#offerText(); } else if (pan) pan.up(m); else if (!off) this.#tap(m, had); },
       cancel: () => { clearTimeout(timer); pan?.cancel(); if (word) this.#offerText(); },
     };
-    const timer = words && setTimeout(async () => {
+    let timer = words && setTimeout(async () => {
       const geo = await v.geo(at.page).catch(() => null);
-      if (this.act !== act || !geo) return;
-      at.page.g = geo;
-      const pos = geo.at(at.x, at.y, 12);
-      if (pos < 0) return;
+      if (this.act !== act) return;
+      if (geo) at.page.g = geo;
+      const pos = geo ? geo.at(at.x, at.y, 12) : -1;
+      if (pos < 0) { // nothing there: held a little longer it offers to paste. Not at the edge, where a thumb holds the iPad
+        if (at.inside && !had && !off && x0 > 56 && x0 < innerWidth - 56) timer = setTimeout(() => { if (this.act !== act || off) return; off = act.holding = true; this.emit("held", { at, x: x0, y: y0 }); }, 280);
+        return;
+      }
       word = geo.word(pos);
       act.holding = true;
       this.#pickText(at.page, geo, ...word);
@@ -723,15 +733,28 @@ export class Pen extends Emitter {
     c = inkOn(this.sel.page, c);
     this.model.apply(this.#chosen.map(id => { const o = this.model.get(id); return { id, to: { ...o, ...(o.c && { c }), ...(o.f && { f: c }) } }; }).filter(x => x.to.c));
   }
-  copySel() { if (this.sel) clipboard = structuredClone(this.sel.ids.map(i => this.model.get(i))); return !!this.sel; }
+  get #taken() { return structuredClone(this.sel.ids.map(i => this.model.get(i)).filter(Boolean)); }
+  copySel() {
+    if (!this.sel) return;
+    clipboard = this.#taken; latest = true; wiped = false;
+    // Other apps get the words of text boxes. And with a picture copied earlier out of the way, one that is there later is newer than this (a screenshot, for one)
+    navigator.clipboard?.writeText?.(clipboard.filter(o => o.k === "text").map(o => o.t).join("\n") || " ").then(() => { wiped = true; }, () => {});
+  }
   get canPaste() { return !!clipboard; }
-  async paste(at) {
-    if (!clipboard) return;
+  get copiedHere() { return latest && !!clipboard; }
+  get wiped() { return wiped; }
+  get hasPicture() { return !!clipboard?.some(o => o.k === "img"); }
+  async copiedPictures() { // as files, for a picture box
+    const all = await Promise.all((clipboard || []).filter(o => o.k === "img").map(o => db.get("assets", o.a)));
+    return all.filter(Boolean).map(a => new File([unpacked(a)], "Picture", { type: a.type || "image/jpeg" }));
+  }
+  async paste(at, list = clipboard) {
+    if (!list?.length) return;
     const v = this.view, r = v.scroll.getBoundingClientRect();
     at ||= v.at(r.left + r.width / 2, r.top + r.height / 2);
-    const b = union(clipboard.map(bounds)), dx = clamp(at.x - (b[0] + b[2]) / 2, -b[0] + 4, at.page.w - b[2] - 4), dy = clamp(at.y - (b[1] + b[3]) / 2, -b[1] + 4, at.page.h - b[3] - 4);
+    const b = union(list.map(bounds)), dx = clamp(at.x - (b[0] + b[2]) / 2, -b[0] + 4, at.page.w - b[2] - 4), dy = clamp(at.y - (b[1] + b[3]) / 2, -b[1] + 4, at.page.h - b[3] - 4);
     const now = Date.now(), objs = [];
-    for (const [i, o] of clipboard.entries()) {
+    for (const [i, o] of list.entries()) {
       const n = { ...moved(o, dx, dy), id: uid(), p: at.page.key, z: now + i / 100 };
       delete n.bx; // a copy is a picture of its own, cut out as it was
       delete n.tx;
@@ -746,7 +769,7 @@ export class Pen extends Emitter {
     if (this.opts.tool !== "lasso") this.setTool("lasso");
     this.select({ page: at.page, ids: objs.map(o => o.id) });
   }
-  duplicate() { if (!this.copySel()) return; const b = this.selBox(), { page } = this.sel; this.paste({ page, x: (b[0] + b[2]) / 2 + 14, y: (b[1] + b[3]) / 2 + 14 }); }
+  duplicate() { if (!this.sel) return; const b = this.selBox(), { page } = this.sel; this.paste({ page, x: (b[0] + b[2]) / 2 + 14, y: (b[1] + b[3]) / 2 + 14 }, this.#taken); } // what was copied stays
 
   // ---------- a picture in its box: move and zoom it there ----------
   get boxed() { const o = this.sel?.ids.length === 1 ? this.model.get(this.sel.ids[0]) : null; return o?.bx !== undefined ? o : null; }
@@ -903,10 +926,11 @@ export class Pen extends Emitter {
     this.setTool("lasso");
     this.select({ page, ids });
   }
-  async addPicture(file, doc) {
-    const { a, w: pw, ht: ph } = await this.#load(file, doc);
-    const v = this.view, r = v.scroll.getBoundingClientRect(), at = v.at(r.left + r.width / 2, r.top + r.height / 2), p = at.page, turn = (360 - p.rot) % 360;
-    const wd = Math.min(p.dw * 0.5, pw / 2), ht = wd * ph / pw, dx = clamp(at.dx - wd / 2, 8, p.dw - wd - 8), dy = clamp(at.dy - ht / 2, 8, Math.max(8, p.dh - ht - 8)), [x, y] = v.fromDisplay(p, dx, dy);
+  async addPicture(file, doc, at, n = 0) { // at: where on a page, see view.at(). Else in the middle of the screen. n: the next of several lies a little beside the one before
+    const { a, w: pw, ht: ph } = await this.#load(file, doc), v = this.view, r = v.scroll.getBoundingClientRect();
+    at ||= v.at(r.left + r.width / 2, r.top + r.height / 2);
+    const p = at.page, turn = (360 - p.rot) % 360;
+    const wd = Math.min(p.dw * 0.5, pw / 2), ht = wd * ph / pw, dx = clamp(at.dx - wd / 2 + n * 18, 8, p.dw - wd - 8), dy = clamp(at.dy - ht / 2 + n * 18, 8, Math.max(8, p.dh - ht - 8)), [x, y] = v.fromDisplay(p, dx, dy);
     const o = this.model.add({ k: "img", p: p.key, x, y, r: turn, wd, ht, a });
     this.setTool("lasso");
     this.select({ page: p, ids: [o.id] });

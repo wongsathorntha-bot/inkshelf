@@ -95,6 +95,7 @@ const DEFAULTS = {
   flat: false,           // a folder also shows the PDFs of its subfolders
   side: false,           // all folders and subfolders are at the left, and only PDFs in the middle
   sideWide: 0,           // how wide the left side is, in pixels. 0: as it comes
+  motion: true,          // folders, settings, windows and PDFs open with a short movement
   tabs: 0,               // so many tabs are seen, those used last. The others stay open. 0: all
   searchIn: "all",       // searching looks in "names", "text", or both
   doc: null,             // how the last page to type on was set up: { pg, ff, fs, sp, gap, num }

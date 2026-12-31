@@ -12,7 +12,7 @@ const I = {
   lasso: "M12 4c4.7 0 8.5 2.5 8.5 5.7S16.7 15.4 12 15.4 3.5 12.900 3.5 9.700 7.300 4 12 4zM7.200 14.400c-1.700.6-2.300 2-1.300 3 .9.9 2.500.4 2.500-.9 0-1-.7-1.700-1.200-2.100M6 17.600c.1 1.400-.3 2.600-1.200 3.400",
   shape: "M4 13h8v7H4zM16 4.200a4.300 4.300 0 1 1 0 8.600 4.300 4.300 0 0 1 0-8.600z", line: "M5 19L19 5", arrow: "M5 19L19 5M10 5h9v9", rect: "M4 6h16v12H4z", oval: "M12 6c5 0 8.500 2.600 8.500 6s-3.500 6-8.500 6-8.500-2.600-8.500-6S7 6 12 6z",
   text: "M5 7V5h14v2M12 5v14M9 19h6", image: "M4 5h16v14H4zM4 16l4.500-4.500 4 4 2.500-2.500L20 17M15.500 9.500h.01", undo: "M8 5L4 9l4 4M4 9h10a6 6 0 0 1 0 12h-3", redo: "M16 5l4 4-4 4M20 9H10a6 6 0 0 0 0 12h3",
-  search: "M10.500 4a6.500 6.500 0 1 1 0 13 6.500 6.500 0 0 1 0-13zM15.300 15.300L20 20", tabs: "M3.500 8.500h17v11h-17zM5.500 8.500v-4h6v4M11.500 5.500h6v3", side: "M3.500 4.500h17v15h-17zM11.500 4.500v15M6 8.500h2.800M6.800 12h2.200M6.800 15.500h2.200", unfold: "M8 9l4-4 4 4M8 15l4 4 4-4", foldup: "M8 5l4 4 4-4M8 19l4-4 4 4", panel: "M4 5h16v14H4zM9.500 5v14", list: "M9 6h11M9 12h11M9 18h11M4.500 6h.01M4.500 12h.01M4.500 18h.01", grid: "M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z",
+  search: "M10.500 4a6.500 6.500 0 1 1 0 13 6.500 6.500 0 0 1 0-13zM15.300 15.300L20 20", paste: "M9 5H6v15h12V5h-3M9 3.500h6v3.500H9zM12 10.500v6M9.500 14.200l2.500 2.500 2.500-2.500", tabs: "M3.500 8.500h17v11h-17zM5.500 8.500v-4h6v4M11.500 5.500h6v3", side: "M3.500 4.500h17v15h-17zM11.500 4.500v15M6 8.500h2.800M6.800 12h2.200M6.800 15.500h2.200", unfold: "M8 9l4-4 4 4M8 15l4 4 4-4", foldup: "M8 5l4 4 4-4M8 19l4-4 4 4", panel: "M4 5h16v14H4zM9.500 5v14", list: "M9 6h11M9 12h11M9 18h11M4.500 6h.01M4.500 12h.01M4.500 18h.01", grid: "M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z",
   bookmark: "M7 4h10v16l-5-4-5 4z", note: "M6 4h12v16H6zM9 9h6M9 13h6", pageadd: "M14 3H6v18h7M14 3l4 4v5M14 3v4h4M18 15v6M15 18h6", rotate: "M19 12a7 7 0 1 1-2.200-5.100M19 4v4h-4", trash: "M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13M10 11v5M14 11v5",
   cloud: "M7 18a4 4 0 0 1-.6-7.950A5.500 5.500 0 0 1 17 9.500a4.300 4.300 0 0 1 .3 8.500z", cloudok: "M7 18a4 4 0 0 1-.6-7.950A5.500 5.500 0 0 1 17 9.500a4.300 4.300 0 0 1 .3 8.500zM9.300 13.300l2 2 3.700-3.900", cloudup: "M7 18a4 4 0 0 1-.6-7.950A5.500 5.500 0 0 1 17 9.500a4.300 4.300 0 0 1 .3 8.500M12 20v-7M9.500 15l2.500-2.500 2.500 2.500", clouddown: "M7 17a4 4 0 0 1-.6-7.950A5.500 5.500 0 0 1 17 8.500a4.300 4.300 0 0 1 .3 8.500M12 12v8M9.500 17.500L12 20l2.500-2.500", cloudoff: "M4 4l16 16M8.500 7A5.500 5.500 0 0 1 17 9.500a4.300 4.300 0 0 1 3 6.900M17 18H7a4 4 0 0 1-.6-7.950", warn: "M12 4l9 16H3zM12 10v4.500M12 17.300h.01",
   camera: "M4 8h3.500L9 5.500h6L16.500 8H20v11H4zM12 10.200a3.200 3.200 0 1 1 0 6.400 3.200 3.200 0 0 1 0-6.400z", box22: "M5 4h6v7H5zM13 4h6v7h-6zM5 13h6v7H5zM13 13h6v7h-6z", box12: "M5.500 4h13v7h-13zM5.500 13h13v7h-13z", box12t: "M3.500 4H14v7H3.500zM3.500 13H14v7H3.500zM17 5h4M17 8h4M17 14h4M17 17h4", box23: "M5 3.500h6v4.600H5zM13 3.500h6v4.600h-6zM5 9.700h6v4.600H5zM13 9.700h6v4.600h-6zM5 15.900h6v4.600H5zM13 15.900h6v4.600h-6z",
@@ -83,7 +83,10 @@ export function menu(anchor, items, { title, still } = {}) {
   const box = h(".menu", { role: "menu" });
   const close = () => { if (open?.box !== box) return; open = null; back.remove(); box.remove(); if (still) document.removeEventListener("keydown", away, true); else anchor?.focus?.({ preventScroll: true }); };
   const away = e => { close(); if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); } };
-  const back = h(".veil", { onpointerdown: e => e.preventDefault(), onclick: close }); // not on pointerdown: the tap would then also press what lies behind
+  let own = false; // the press began on this menu or beside it. A finger that opened it by holding still is only being lifted: that is no choice
+  const back = h(".veil", { onpointerdown: e => { own = true; e.preventDefault(); }, onclick: e => { if (own || !e.detail) close(); } }); // not on pointerdown: the tap would then also press what lies behind
+  box.addEventListener("pointerdown", () => { own = true; }, true);
+  box.addEventListener("click", e => { if (e.detail && !own) { e.preventDefault(); e.stopPropagation(); } }, true);
   if (still) { document.addEventListener("keydown", away, true); for (const el of [box, back]) el.addEventListener("mousedown", e => { if (!e.target.closest("input")) e.preventDefault(); }); }
   const fill = (list, name, up) => {
     box.replaceChildren(...[name && h(".mtitle", up && btn("back", "Back", () => fill(items, title)), h("span", name)), ...list.map(it => {
@@ -124,7 +127,7 @@ export function dialog({ title, body, actions = [], wide, onclose }) {
     h("header", h("h2", title), btn("close", "Close", () => d.close(""))),
     h(".body", body),
     actions.length > 0 && h("footer", actions.map(a => h(`button.${a.kind || "plain"}`, { type: a.kind === "primary" ? "submit" : "button", onclick: async e => { e.preventDefault(); if ((await a.run?.(d)) !== false) d.close(a.value ?? a.label); } }, a.label)))));
-  d.addEventListener("close", () => { d.remove(); onclose?.(d.returnValue); });
+  d.addEventListener("close", () => { document.documentElement.classList.contains("lively") ? setTimeout(() => d.remove(), 180) : d.remove(); onclose?.(d.returnValue); }); // closed already, it only fades out
   d.addEventListener("click", e => { if (e.target === d) d.close(""); });
   d.addEventListener("keydown", e => e.stopPropagation());
   document.body.append(d);

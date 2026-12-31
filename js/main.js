@@ -5,7 +5,7 @@ import { lib } from "./lib.js";
 import { tags } from "./tags.js";
 import { sync } from "./sync.js";
 import { indexer } from "./search.js";
-import { Shelf, applyTheme } from "./shelf.js";
+import { Shelf, applyTheme, VERSION, NAME } from "./shelf.js";
 import { Tabs } from "./tabs.js";
 import { toast } from "./ui.js";
 import { h, idle, sleep, isWebKit, cleanName, fmtBytes } from "./util.js";
@@ -75,7 +75,7 @@ async function boot() {
   splash?.remove();
   if (back.stray) { shelf.main.replaceChildren(await strayView(back.stray)); return; }
   if (back.side) { // another account for the backup
-    shelf.show("settings");
+    shelf.show("s:backup");
     if (back.ok) backup.back().then(() => { toast(`The backup goes to ${backup.conf.who}`); return backupNow(); }).catch(e => toast(e.message, { kind: "bad", ms: 12000 }));
   }
   if (back.error) { if (lock.locked) lock.say(back.error); else toast(back.error, { kind: "bad", ms: 12000 }); }
@@ -86,7 +86,7 @@ async function boot() {
   backup.start();
   kit.start();
   // Without a lasting key: renew the hour, unnoticed or with a short trip to Google when nothing is open
-  const again = async () => { if (!document.hidden && auth.expired && !(await auth.quietly()) && !tabs.front && !document.querySelector("dialog, .menu")) await auth.trip(); };
+  const again = async () => { if (!document.hidden && auth.expired && !(await auth.quietly()) && !tabs.front && !document.querySelector("dialog[open], .menu")) await auth.trip(); };
   if (!isWebKit) again();
   document.addEventListener("visibilitychange", again);
 
@@ -113,7 +113,7 @@ async function boot() {
     shelf.importFiles(entries.some(x => x.isDirectory) ? await unfold(entries) : list, !!tabs.front);
   });
   // PDFs copied in Finder or File Explorer, pasted into the library. Or the link of one in Google Drive
-  const typing = e => !!e.target.closest?.("input, textarea, select, [contenteditable]") || !!document.querySelector("dialog, .menu");
+  const typing = e => !!e.target.closest?.("input, textarea, select, [contenteditable]") || !!document.querySelector("dialog[open], .menu");
   addEventListener("beforepaste", e => { if (!typing(e)) e.preventDefault(); }); // Safari asks first whether there is anything to paste into
   addEventListener("paste", e => {
     if (e.defaultPrevented || typing(e)) return;
@@ -129,6 +129,11 @@ async function boot() {
   document.addEventListener("visibilitychange", () => { if (!document.hidden && checked && Date.now() - checked > 6 * 3600e3) check(); });
   shrinker.on("done", ({ doc, before, after, kept, asked }) => { if (after) toast(`${cleanName(doc.name)} is smaller now: ${fmtBytes(before)} before, ${fmtBytes(after)} now.`, { ms: 7000 }); else if (asked) toast(`${cleanName(doc.name)} keeps its size: ${kept}.`, { ms: 8000 }); });
   setTimeout(rest, 5000);
+  db.get("kv", "version").then(was => { // the first start after an update says which version this is now
+    if (was === VERSION) return;
+    db.put("kv", "version", VERSION).catch(() => {});
+    if (was || lib.docs.size) toast(`This is InkShelf V${VERSION} ${NAME} now.`, { ms: 7000 });
+  }, () => {});
   sync.on("status", s => { if (s.state === "ok") setTimeout(() => indexer.run(), 2500); });
   worker();
 }

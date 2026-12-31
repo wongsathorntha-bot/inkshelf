@@ -2,9 +2,10 @@
 // then the one used last is in front, and the other one is awake beside it.
 // The others keep their place, their zoom and what can be undone. Those used last also keep their PDF in memory and are
 // back at once. The rest only keep the tab and are opened again when it is tapped, so that many tabs fit into an iPad.
-import { h, clamp, debounce, cleanName, canPair, isIOS } from "./util.js";
+import { h, clamp, debounce, cleanName, canPair, isIOS, isWebKit } from "./util.js";
 import { btn, icon, menu, toast } from "./ui.js";
 import { db, settings } from "./db.js";
+import { appear, fly } from "./motion.js";
 import { palmed } from "./pen.js";
 import { lib } from "./lib.js";
 import { sync } from "./sync.js";
@@ -75,7 +76,7 @@ export class Tabs {
     const doc = lib.docs.get(id), was = this.#readers.get(id);
     if (!doc) return this.#forget(id);
     if (was && this.#seen(id) && !was.closed && !was.resting) { this.focus(id); return was.ready && was.go(await this.#place(doc, at)); } // it is on the screen already
-    const my = ++this.#turn;
+    const my = ++this.#turn, spot = this.front ? null : this.shelf?.spot(id), fresh = !this.front || !this.pair; // spot: its cover on the shelf
     if (this.pair && !this.pair.includes(id)) { // it takes the place of the one used last
       const out = [this.front, this.last].find(x => this.pair.includes(x)) || this.pair[1];
       this.pair = this.pair.map(x => (x === out ? id : x));
@@ -89,6 +90,8 @@ export class Tabs {
     this.#use(id);
     this.onopen(doc);
     document.body.classList.add("reading");
+    if (fresh) this.#come = { id, first: !this.shelfHost.inert };
+    fly(spot, true);
     this.shelfHost.inert = true;
     if (!history.state?.reader) history.pushState({ reader: true }, "");
     const other = both.find(x => x !== id);
@@ -96,6 +99,8 @@ export class Tabs {
     if (this.front === id) this.focus(id);
     this.#store();
   }
+  #come = null; // the PDF that is just being opened: it fades in
+  #arrive(r) { const c = this.#come; if (c?.id !== r.doc.id) return; this.#come = null; appear(r.host, c.first ? 160 : 130); }
   async #bring(id, at, my) { // on the screen
     const doc = lib.docs.get(id);
     let r = this.#readers.get(id);
@@ -108,6 +113,7 @@ export class Tabs {
     this.#thin();
     this.#lay();
     this.#draw();
+    this.#arrive(r);
     if (at.key || at.page !== undefined) { at = await this.#place(doc, at); if (r.closed || (my !== this.#turn && !this.#seen(id))) return; }
     await (known ? r.wake(at) : r.open({ spot: this.#spots.get(id), ...at }));
   }
@@ -126,7 +132,7 @@ export class Tabs {
     while (old.length && (this.#readers.size > AWAKE || all().reduce((n, r) => n + (r.doc.base?.size || r.doc.size || 0), 0) > ROOM)) old.shift().end({ keep: true });
   }
   // Back to the library. The PDFs stay open.
-  async leave(byHistory) {
+  async leave(byHistory, going) { // going: another place than the shelf is shown next
     if (!this.front) return;
     this.#turn++;
     this.last = this.front;
@@ -141,10 +147,11 @@ export class Tabs {
     }
     this.#draw();
     this.onshelf();
+    if (!going && !(byHistory && isWebKit)) { fly(this.shelf.spot(this.last), false); appear(this.shelf.main); } // Safari moves the page itself when somebody swipes
     this.#store();
     await this.#back;
   }
-  async library(view, q) { await this.leave(); this.shelf.show(view, q); }
+  async library(view, q) { await this.leave(false, !!view); this.shelf.show(view, q); }
   forward() { if (!this.front && this.list.includes(this.last)) this.show(this.last); } // the browser's Forward, after Back led to the library
   async close(...ids) { // the PDF beside the one in front takes its place
     const old = this.list, i = old.indexOf(this.front), hit = i >= 0 && ids.includes(this.front), stays = x => !ids.includes(x), ends = ids.map(x => this.#readers.get(x)).filter(Boolean);

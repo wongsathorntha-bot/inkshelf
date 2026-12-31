@@ -46,7 +46,7 @@ hr { border: 0; border-top: 1px solid var(--rule); margin: 5px 0; }
 .small { min-height: 36px; padding: 0 13px; font-size: 14px; }
 .linky { color: var(--act); text-decoration: underline; text-underline-offset: 3px; font-weight: 500; }
 .ib { flex: none; display: grid; place-items: center; width: 44px; height: 44px; border-radius: 8px; position: relative; }
-@media (hover: hover) { .ib:hover, .plain:hover, .mi:hover, .nav:hover, .drow:hover, .twist:hover, .row:hover, .hit:hover, .named:hover { background: var(--wash); } .fold:hover:not(.over) { --edge: var(--pencil); } .primary:hover { filter: brightness(1.1); } }
+@media (hover: hover) { .ib:hover, .plain:hover, .mi:hover, .nav:hover, .setrow:hover, .drow:hover, .twist:hover, .row:hover, .hit:hover, .named:hover { background: var(--wash); } .fold:hover:not(.over) { --edge: var(--pencil); } .primary:hover { filter: brightness(1.1); } }
 
 /* The highlighter swipe: slightly uneven, like a real one */
 .nav.on::before, .tools .on::before, .places .on::before, .stabs .on::before, .tabbar .on span::before {
@@ -323,7 +323,18 @@ button.st { height: 34px; padding-inline: 2px; border-radius: 7px; }
 .hit b { font-weight: 500; font-size: 13.5px; color: var(--pencil); padding-top: 1px; }
 .hit span { overflow-wrap: anywhere; }
 
-.settings { max-width: 700px; display: grid; gap: 26px; }
+.settings { max-width: 700px; display: grid; gap: 24px; }
+.setlist { border: 1px solid var(--rule); border-radius: 12px; overflow: hidden; }
+.setrow { display: flex; align-items: center; gap: 15px; width: 100%; min-height: 62px; padding: 9px 14px 9px 16px; text-align: start; }
+.setrow + .setrow { border-top: 1px solid var(--rule); }
+.setrow > .ic { flex: none; color: var(--act); }
+.setrow > span { flex: 1; min-width: 0; }
+.setrow b, .setrow small { display: block; }
+.setrow b { font-weight: 500; }
+.setrow small.bad { color: var(--bad); }
+.setrow > .ic:last-child { color: var(--pencil); transform: rotate(-90deg); }
+.setrow:focus-visible { outline-offset: -3px; }
+.upbtn { margin-inline-start: -12px; }
 .settings h2 { font-size: 18px; margin-bottom: 4px; }
 .set { display: flex; align-items: center; justify-content: space-between; gap: 18px; min-height: 58px; padding: 9px 0; border-bottom: 1px solid var(--rule); }
 .set > span { flex: 1; }
@@ -991,3 +1002,20 @@ body.paired #reader.stacked { grid-template: auto minmax(0, var(--one, 1fr)) 13p
   .thumbs { grid-template-columns: repeat(3, 1fr); }
 }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
+
+/* ---------- short movements (js/motion.js), .lively is off when they are turned off ---------- */
+.flyer { position: fixed; z-index: 12; transform-origin: 0 0; background: #fff; box-shadow: 0 6px 30px var(--shade); pointer-events: none; will-change: transform, opacity; }
+.flyer img { display: block; width: 100%; height: 100%; }
+@keyframes rise { from { opacity: 0; transform: translateY(14px) scale(.985); } }
+@keyframes drop { from { opacity: 0; transform: translateY(-5px); } }
+@keyframes sheet { from { transform: translateY(100%); } }
+@keyframes fade { from { opacity: 0; } }
+.lively .dlg[open] { animation: rise .22s cubic-bezier(.2, .8, .2, 1); }
+.lively .dlg[open]::backdrop, .lively .railveil { animation: fade .2s ease-out; }
+.lively .dlg { transition: opacity .15s, transform .15s, display .15s allow-discrete, overlay .15s allow-discrete; }
+.lively .dlg:not([open]) { opacity: 0; transform: scale(.985); pointer-events: none; }
+.lively .menu { animation: drop .14s ease-out; }
+.lively .menu.sheet-up { animation: sheet .24s cubic-bezier(.2, .8, .2, 1); }
+.lively .veil:has(+ .sheet-up) { animation: fade .2s ease-out; }
+.lively .toast { animation: rise .2s cubic-bezier(.2, .8, .2, 1); }
+.lively .twist .ic { transition: transform .16s; }
