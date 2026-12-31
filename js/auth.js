@@ -43,9 +43,13 @@ class Auth extends Emitter {
     this.cfg = { id, secret: (same && mine?.secret) || "" };
     this.tok = (same && tok) || null;
     this.who = who || "";
+    this.chosen = !!mine?.id;
   }
+  chosen = false; // somebody has decided on this device which registration it uses
   get inSite() { return isClient(inConfig("clientId")); } // the Client ID is part of this copy of the app
   get asks() { return !this.configured && isClient(inConfig("friendsId")); } // nobody has signed in here yet: is it the owner of this copy, or somebody else?
+  get fresh() { return this.inSite && this.cfg.id === inConfig("clientId") && !this.chosen && !this.tok && !this.who; } // the registration of the owner, and nobody has signed in here yet: Google would turn everybody else away
+  get apart() { return this.inSite && this.configured && !this.guest && this.cfg.id !== inConfig("clientId"); } // somebody else, with a registration of their own
   get guest() { return !!this.cfg.id && this.cfg.id === inConfig("friendsId"); } // somebody else, with their own Drive. Without a secret, so Google is asked again every hour
   as(owner) { return this.configure(inConfig(owner ? "clientId" : "friendsId"), ""); }
   get configured() { return isClient(this.cfg.id); }
@@ -66,6 +70,7 @@ class Auth extends Emitter {
   }
   async configure(id, secret) {
     this.cfg = { id: id.trim(), secret: secret.trim() };
+    this.chosen = !!this.cfg.id;
     await this.#keepCfg();
   }
   #keepCfg() { const { id } = this.cfg; return db.put("kv", this.#key("oauth"), { ...this.cfg, ...(!this.side && id && id !== inConfig("clientId") && id !== inConfig("friendsId") && { own: true }) }); } // own: a registration that is not the one of this copy. It counts more than config.js

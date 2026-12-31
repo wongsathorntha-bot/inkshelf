@@ -1,5 +1,5 @@
 // Signing in to Google Drive: the one-time registration of this copy, and what the other devices need.
-import { h } from "./util.js";
+import { h, isIOS, isStandalone } from "./util.js";
 import { icon, toast, dialog, chooseFiles } from "./ui.js";
 import { auth } from "./auth.js";
 import { sync } from "./sync.js";
@@ -10,12 +10,16 @@ export const PERSONAL = "https://console.cloud.google.com/auth/overview/personal
 export const link = (url, text) => h("a", { href: url, target: "_blank", rel: "noopener" }, text);
 export const copyable = text => h("button.copyline", { type: "button", title: "Copy", onclick: async () => { try { await navigator.clipboard.writeText(text); toast("Copied"); } catch { toast("Select the text and copy it by hand."); } } }, h("code", text), icon("copy", 18));
 
-export function setupView(redraw) {
-  const id = h("input", { type: "text", value: auth.guest ? "" : auth.cfg.id, placeholder: "123456-abc.apps.googleusercontent.com", autocomplete: "off", autocapitalize: "off", spellcheck: false });
-  const secret = h("input", { type: "password", value: auth.cfg.secret, placeholder: "GOCSPX-...", autocomplete: "off" });
+const DRAFT = "inkshelf.draft"; // the Client ID somebody has typed: an iPhone may start the app anew while they fetch the secret
+const draft = v => { try { if (v === undefined) return localStorage.getItem(DRAFT) || ""; v ? localStorage.setItem(DRAFT, v) : localStorage.removeItem(DRAFT); } catch {} return ""; };
+// friend: not the owner of this copy. They register it for themselves, and use it with their own Drive
+export function setupView(redraw, friend) {
+  const id = h("input", { type: "text", oninput: () => draft(id.value.trim()), value: friend || auth.guest ? draft() : auth.cfg.id, placeholder: "123456-abc.apps.googleusercontent.com", autocomplete: "off", autocapitalize: "off", spellcheck: false });
+  const secret = h("input", { type: "password", value: friend ? "" : auth.cfg.secret, placeholder: "GOCSPX-...", autocomplete: "off" });
   const go = async () => {
     if (!/^[\w-]+\.apps\.googleusercontent\.com$/.test(id.value.trim())) return toast("The client ID ends with .apps.googleusercontent.com", { kind: "bad" });
     if (secret.value.trim() && !/^\S{10,}$/.test(secret.value.trim())) return toast("The client secret looks incomplete. Copy it again.", { kind: "bad" });
+    draft("");
     await auth.configure(id.value, secret.value);
     auth.signIn().catch(e => toast(e.message, { kind: "bad" }));
   };
@@ -29,12 +33,13 @@ export function setupView(redraw) {
   const local = location.protocol !== "https:" && !["localhost", "127.0.0.1"].includes(location.hostname);
   return h(".setup",
     local ? h("p.warnline", icon("warn", 18), "Google sign-in needs an https address. Put the app online first, then do this there.") : "",
-    h("p.lead", "Google only lets registered apps sign people in, so your copy needs to be registered once. It is free and takes a few minutes. After that, every device just has the Sign in with Google button."),
+    friend && isIOS && !isStandalone && h("p.warnline", icon("warn", 18), "First press Share, then Add to Home Screen, and go on in the app on the Home Screen. It does not know what you do here in Safari."),
+    h("p.lead", friend ? "Use InkShelf with your own Google Drive. Google wants everybody to register it once for their own account. It is free and takes a few minutes. Your PDFs stay in your own Drive, and nobody else can see them." : "Google only lets registered apps sign people in, so your copy needs to be registered once. It is free and takes a few minutes. After that, every device just has the Sign in with Google button."),
     h("ol.steps",
-      step("Register your copy on one Google page",
+      step(friend ? "Register InkShelf on one Google page" : "Register your copy on one Google page",
         h("p", "Open ", link(PERSONAL, "Google Cloud: app for personal use"), " with the Google account whose Drive you want to use. Name it InkShelf and leave the application type on Web application. Under Authorized redirect URIs add this address, exactly as it is:"), copyable(auth.redirectUri),
         h("p", "Accept the user data policy and press Continue.")),
-      step("Paste the two values and sign in", h("p", "Google shows the secret only once, so copy it now. You type it on this one device only: your other devices stay signed in through a hidden folder in your own Drive."),
+      step("Paste the two values and sign in", h("p", friend ? "Google shows the secret only once: copy it and paste it here. Do not send it to anybody. For your other devices this one then shows a code: Settings, Your other devices." : "Google shows the secret only once, so copy it now. You type it on this one device only: your other devices stay signed in through a hidden folder in your own Drive."),
         h("label.field", h("span", "Client ID"), id), h("label.field", h("span", "Client secret"), secret, h("small", "Without the secret signing in works too, but Google ends it every hour.")),
         h("button.linky", { type: "button", onclick: fromFile }, "Or use the file from Google's Download JSON button"),
         h("button.primary", { type: "button", onclick: go }, "Sign in with Google"),
@@ -68,16 +73,26 @@ export function friendsDialog() {
   const id = h("input", { type: "text", value: now, placeholder: "123456-abc.apps.googleusercontent.com", autocomplete: "off", autocapitalize: "off", spellcheck: false, oninput: show });
   dialog({
     title: "Let friends sign in", wide: true, actions: [{ label: "Done", kind: "primary" }],
-    body: h(".setup", h("p.lead", "Your registration is for personal use: Google lets only your own account in. Make a second one for your friends, up to 100 people. Each of them uses their own Google Drive, and yours stays as it is. This is easiest on a computer."),
+    body: h(".setup", h("p.lead", "Your registration lets only your own Google account in. Send your friends this address instead. It shows each of them how to register InkShelf for their own account and their own Google Drive. You have nothing to do, and yours stays as it is."),
+      copyable(auth.redirectUri + "?friend"),
+      h("section.join", h("h2", "Or do it for them, up to 100 people"), h("p", "Your friends then only press Sign in with Google, but Google asks them to agree again every 7 days. This is easiest on a computer.")),
       h("ol.steps",
         step("Create a project", h("p", "Open ", link("https://console.cloud.google.com/projectcreate", "Google Cloud: new project"), ", name it InkShelf friends and create it.")),
         step("Turn on Google Drive", h("p", "Open ", link("https://console.cloud.google.com/apis/library/drive.googleapis.com", "Google Drive API"), ". Check that the new project is selected at the top, then press Enable.")),
         step("Describe the app", h("p", "Open ", link("https://console.cloud.google.com/auth/overview", "Google Auth Platform"), " and press Get started. App name InkShelf, your own email address twice, audience External.")),
-        step("Add your friends", h("p", "Open ", link("https://console.cloud.google.com/auth/audience", "Audience"), ". Under Test users press Add users, and enter the Gmail address of every friend. Google asks them to agree again every 7 days.")),
+        step("Add your friends", h("p", "Open ", link("https://console.cloud.google.com/auth/audience", "Audience"), ". Under Test users press Add users, and enter the Gmail address of every friend.")),
         step("Create the client", h("p", "Open ", link("https://console.cloud.google.com/auth/clients", "Clients"), ", Create client, type Web application. Under Authorized redirect URIs add this address, exactly as it is:"), copyable(auth.redirectUri)),
         step("Paste the new Client ID", h("p", "The client secret is not needed here. Do not send it to anybody."), h("label.field", h("span", "Client ID for friends"), id), out))),
   });
   show();
+}
+// The same, when it is only registered for its owner. Everybody else would see Google's page Access blocked
+export function ownerDialog(friend) {
+  dialog({
+    title: "Is this copy of InkShelf yours?",
+    body: h(".whoask", h("p", "It is registered for the Google account of its owner, and Google lets nobody else in with that."), h("p", "If somebody has sent you the address, choose I am a friend. You can then use InkShelf with your own Google Drive.")),
+    actions: [{ label: "It is mine", run: () => { auth.signIn().catch(e => toast(e.message, { kind: "bad" })); } }, { label: "I am a friend", kind: "primary", run: friend }],
+  });
 }
 // The first sign-in on a device, when this copy is also open to other people
 export function whoDialog() {
