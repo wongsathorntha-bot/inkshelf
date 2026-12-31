@@ -12,7 +12,6 @@ import { h, idle, sleep, isWebKit, cleanName, fmtBytes } from "./util.js";
 import { drive } from "./drive.js";
 import { connection } from "./connection.js";
 import { shareSite, strayView, driveOff } from "./setup.js";
-import { files } from "./files.js";
 import { shrinker } from "./shrink.js";
 import { nameAll } from "./naming.js";
 import { overKeyboard } from "./keyboard.js";
@@ -123,7 +122,10 @@ async function boot() {
   });
   document.addEventListener("visibilitychange", () => { if (document.hidden) for (const r of tabs.awake) if (r.model) lib.flush(r.doc); }); // the phone may stop the app at any moment
 
-  setTimeout(() => files.tidy(new Set([...lib.docs.values()].map(d => d.base?.key))).catch(() => {}), 20000);
+  let checked = 0;
+  const check = () => { checked = Date.now(); lib.checkFiles().then(n => n && sync.kick(), e => console.warn("stored files", e)); };
+  setTimeout(check, 4000);
+  document.addEventListener("visibilitychange", () => { if (!document.hidden && checked && Date.now() - checked > 6 * 3600e3) check(); });
   shrinker.on("done", ({ doc, before, after, kept, asked }) => { if (after) toast(`${cleanName(doc.name)} is smaller now: ${fmtBytes(before)} before, ${fmtBytes(after)} now.`, { ms: 7000 }); else if (asked) toast(`${cleanName(doc.name)} keeps its size: ${kept}.`, { ms: 8000 }); });
   setTimeout(rest, 5000);
   sync.on("status", s => { if (s.state === "ok") setTimeout(() => indexer.run(), 2500); });

@@ -88,11 +88,12 @@ export const files = {
   // For a file that arrives in finished pieces of 1 MB
   writer() { const key = `${Date.now().toString(36)}-${uid(6)}`; return { key, put: (i, buf) => db.put("files", [key, i], buf) }; },
   async remove(key) { if (key) await db.del("files", IDBKeyRange.bound([key], [key, []])); },
-  // Pieces that no PDF uses any more (the app was closed in the middle of a download)
-  async tidy(used) {
-    const old = new Set();
-    for (const [key] of await db.keys("files")) if (!used.has(key) && Date.now() - parseInt(key, 36) > 3600e3) old.add(key);
-    for (const key of old) await files.remove(key);
+  // Takes away pieces that no PDF uses any more (the app was closed in the middle of a download). Resolves with the files that are complete here
+  async tidy(used) { // used: key -> size
+    const have = new Map();
+    for (const [key] of await db.keys("files")) have.set(key, (have.get(key) || 0) + 1);
+    for (const key of have.keys()) if (!used.has(key) && Date.now() - parseInt(key, 36) > 3600e3) await files.remove(key);
+    return new Set([...used].filter(([key, size]) => have.get(key) >= Math.ceil(size / PIECE)).map(x => x[0]));
   },
 };
 // Pictures and covers are stored as bytes too

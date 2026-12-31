@@ -213,13 +213,24 @@ body.drop::after { content: "Drop PDFs or folders to add them"; position: fixed;
 .blank { width: 128px; aspect-ratio: 1 / 1.36; padding: 16px 12px 12px 24px; background: linear-gradient(90deg, transparent 14px, var(--margin) 14px, var(--margin) 15px, transparent 15px), repeating-linear-gradient(#fff 0 17px, #d8e0ee 17px 18px); color: #17233b; font-size: 12.5px; line-height: 18px; font-weight: 500; overflow: hidden; box-shadow: 0 0 0 1px var(--shade); }
 .cap { padding: 9px 12px 0 4px; }
 .name { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; font-weight: 500; line-height: 1.35; overflow-wrap: anywhere; }
-.sub { display: flex; align-items: center; gap: 6px; min-height: 34px; font-size: 13px; color: var(--pencil); }
+.sub { display: flex; align-items: center; gap: 4px; min-height: 34px; font-size: 13px; color: var(--pencil); }
 .sub > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.sub .tm { margin-inline-start: auto; width: 36px; height: 34px; color: var(--pencil); }
-.st { display: inline-flex; flex: none; }
-.badge { display: grid; color: var(--pencil); }
-.badge.bad { color: var(--bad); }
-.badge.dim { opacity: .75; }
+.sub .tm { margin-inline-start: auto; width: 34px; height: 34px; color: var(--pencil); }
+.st { display: inline-flex; align-items: center; gap: 4px; flex: none; }
+button.st { height: 34px; padding-inline: 2px; border-radius: 7px; }
+.sub .st { margin-inline-start: auto; } /* below each cover at the same place */
+.sub .st + .tm { margin-inline-start: 0; }
+.sign { display: grid; color: var(--pencil); }
+.sign.busy { color: var(--act); }
+.sign.bad { color: var(--bad); }
+.sign.away { opacity: .7; }
+.sign.away path { stroke-dasharray: 2.4 2.9; }
+.says { padding: 2px 10px 4px; }
+.says p { display: flex; align-items: flex-start; gap: 13px; margin: 0; padding: 5px 0; font-size: 14.5px; line-height: 1.4; }
+.says .ic { flex: none; color: var(--pencil); }
+.says .bad .ic { color: var(--bad); }
+.says .busy .ic { color: var(--act); }
+.says .away path { stroke-dasharray: 2.4 2.9; }
 .ring { width: 17px; height: 17px; border-radius: 50%; background: conic-gradient(var(--act) calc(var(--p) * 1turn), var(--rule) 0); -webkit-mask: radial-gradient(circle, transparent 5px, #000 5.5px); mask: radial-gradient(circle, transparent 5px, #000 5.5px); }
 .line { display: flex; align-items: center; gap: 6px; border-bottom: 1px solid var(--rule); }
 .lopen { flex: 1; display: grid; grid-template-columns: 40px minmax(0, 1fr) 130px 100px; align-items: center; gap: 14px; min-height: 62px; }
@@ -369,7 +380,7 @@ body.drop::after { content: "Drop PDFs or folders to add them"; position: fixed;
 .rtitle { display: none; flex: 0 1 auto; min-width: 0; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-height: 40px; padding: 0 6px; max-width: 46vw; }
 .chip { flex: none; display: flex; align-items: center; gap: 6px; min-height: 36px; padding: 0 9px; border-radius: 6px; font-size: 13px; color: var(--pencil); font-variant-numeric: tabular-nums; }
 .chip.bad { color: var(--bad); font-weight: 500; }
-.chip.busy .ic { animation: turn 1.6s linear infinite; }
+.chip.busy > .ic { animation: turn 1.6s linear infinite; }
 @keyframes turn { to { transform: rotate(1turn); } }
 .pageno { flex: none; min-height: 40px; padding: 0 10px; font-weight: 500; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .dock { display: flex; align-items: center; min-height: 50px; padding: 0 calc(8px + env(safe-area-inset-right)) 0 calc(8px + env(safe-area-inset-left)); border-block: 1px solid var(--rule); overflow-x: auto; scrollbar-width: none; }
@@ -923,7 +934,7 @@ body.paired #reader.stacked { grid-template: auto minmax(0, var(--one, 1fr)) 13p
 }
 /* An open PDF with as little room as on a phone: also one of two side by side */
 @container reader (max-width: 700px) {
-  .roomy { display: none; }
+  .roomy, .chip .here { display: none; }
   .reader { grid-template-rows: auto auto minmax(0, 1fr) auto; }
   .desk { grid-row: 3; }
   .dock { grid-row: 4; flex-direction: column-reverse; align-items: stretch; overflow: visible; padding: 0 0 env(safe-area-inset-bottom); border-bottom: 0; }

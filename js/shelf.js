@@ -22,10 +22,11 @@ import { shrinker, chooseSize, askSmaller } from "./shrink.js";
 import { hasBoxes } from "./paper.js";
 import { tags } from "./tags.js";
 import { kit } from "./kit.js";
+import { drawn, inWords, says } from "./signs.js";
 import { FACES, family } from "./type.js";
 import { flag, editTag, tagPdfs, choosePdfs } from "./tagging.js";
 
-export const VERSION = "2.3";
+export const VERSION = "2.4";
 export const HOME = "InkShelf Drive"; // the library, with its folders
 const SHOWN = 200; // search results on one screen
 const urls = new Map(); // cover pictures
@@ -456,20 +457,15 @@ export class Shelf {
     else { box.load = stored; near.observe(box); }
     return box;
   }
-  #badge(d) {
-    const p = sync.progress.get(d.id);
-    if (p) return h("i.ring", { title: { up: "Uploading", down: "Downloading", fit: "Making it smaller" }[p.kind], style: { "--p": p.part } });
-    if (d.err || d.note) return h("i.badge.bad", { title: d.err || d.note }, icon("warn", 17));
-    if (d.local && !d.up) return h("i.badge", { title: "Only on this device" }, icon("device", 17));
-    if (d.up || d.small || (d.inkRev || 0) !== (d.inkPushed || 0) || (d.edited && settings.publish === "close")) return h("i.badge", { title: "Waiting to upload" }, icon("cloudup", 17));
-    if (!d.has) return h("i.badge.dim", { title: "In Google Drive, not on this device" }, icon("cloud", 17));
-    return d.pin === true ? h("i.badge", { title: "Kept on this device" }, icon("pin", 17)) : "";
+  #status(d) { // the two signs, see signs.js. A tap says what they mean. While PDFs are chosen they are only a picture
+    return this.picked ? h("span.st", drawn(d)) : h("button.st", { type: "button", "aria-label": inWords(d), onclick: e => menu(e.currentTarget, [says(d), "-", ...this.#storing(d)], { title: cleanName(d.name) }) }, drawn(d));
   }
+  #brief(d) { return d.pages && d.opened ? `${(d.last || 0) + 1} / ${d.pages}` : d.pages ? `${d.pages} pages` : fmtBytes(d.size); } // below a cover there is little room
   #meta(d) { return d.err ? "Not uploaded" : d.pages && d.opened ? `Page ${(d.last || 0) + 1} of ${d.pages}` : d.pages ? `${d.pages} pages` : fmtBytes(d.size); }
   #where(d) { return this.far ? lib.folders.get(lib.place(d.parent))?.name || HOME : ""; }
   #kept = new Map(); // id -> tile or row, so that redrawing a big library is quick
   #same(d, make) {
-    const p = sync.progress.get(d.id), look = [settings.view, d.name, this.#meta(d), d.coverAt, d.err, d.note, d.local, d.up, d.edited, (d.inkRev || 0) === (d.inkPushed || 0), d.has, d.pin, p?.kind, settings.publish, settings.view === "list" && fmtAgo(d.opened || d.mtime), this.#where(d), tags.of(d).map(t => t.c + t.name).join(), this.picked ? this.picked.has(d.id) : ""].join("\n"), old = this.#kept.get(d.id);
+    const p = sync.progress.get(d.id), look = [settings.view, d.name, this.#meta(d), d.coverAt, d.err, d.note, d.local, d.up, d.edited, d.small, d.stale, auth.connected, navigator.onLine, (d.inkRev || 0) === (d.inkPushed || 0), d.has, d.pin, p?.kind, settings.publish, settings.view === "list" && fmtAgo(d.opened || d.mtime), this.#where(d), tags.of(d).map(t => t.c + t.name).join(), this.picked ? this.picked.has(d.id) : ""].join("\n"), old = this.#kept.get(d.id);
     if (old?.look === look) return old.el;
     const el = make.call(this, d);
     this.#kept.set(d.id, { look, el });
@@ -479,7 +475,7 @@ export class Shelf {
     const name = cleanName(d.name), on = this.picked?.has(d.id), go = e => this.#tap(e, d.id, () => this.openDoc(d)), where = this.#where(d);
     const el = h(`.tile${on ? ".chosen" : ""}`, { dataset: { id: d.id }, ...this.#middle(d), oncontextmenu: e => { e.preventDefault(); if (!this.picked) this.docMenu(e.currentTarget.querySelector(".tm"), d); } },
       h("button.stand", { type: "button", "aria-label": this.picked ? `Select ${name}` : `Open ${name}`, "aria-pressed": this.picked ? String(!!on) : null, onclick: go }, this.#cover(d), this.#flags(d), this.picked && h("i.tick", on && icon("check", 16))),
-      h(".cap", h("button.name", { type: "button", tabIndex: -1, title: name, onclick: go }, name), where && h("small.where", { title: lib.path(d.parent).map(f => f.name).join(" / ") }, icon("folder", 14), h("span", where)), h(".sub", h("span", this.#meta(d)), h("span.st", this.#badge(d)), !this.picked && btn("more", `Options for ${name}`, e => this.docMenu(e.currentTarget, d), { className: "ib tm" }))));
+      h(".cap", h("button.name", { type: "button", tabIndex: -1, title: name, onclick: go }, name), where && h("small.where", { title: lib.path(d.parent).map(f => f.name).join(" / ") }, icon("folder", 14), h("span", where)), h(".sub", h("span", { title: this.#meta(d) }, this.#brief(d)), this.#status(d), !this.picked && btn("more", `Options for ${name}`, e => this.docMenu(e.currentTarget, d), { className: "ib tm" }))));
     this.#grip(el, d.id);
     return el;
   }
@@ -490,12 +486,12 @@ export class Shelf {
   #row(d) {
     const name = cleanName(d.name), on = this.picked?.has(d.id), where = this.#where(d);
     const el = h(`.line${on ? ".chosen" : ""}`, { dataset: { id: d.id }, ...this.#middle(d), oncontextmenu: e => { e.preventDefault(); if (!this.picked) this.docMenu(e.currentTarget.lastChild, d); } }, this.picked && h("i.tick", on && icon("check", 16)),
-      h("button.lopen", { type: "button", "aria-pressed": this.picked ? String(!!on) : null, onclick: e => this.#tap(e, d.id, () => this.openDoc(d)) }, this.#cover(d), h("span.name", name, this.#flags(d, true)), h("small", where ? `${this.#meta(d)}, in ${where}` : this.#meta(d)), h("small.when", fmtAgo(d.opened || d.mtime))), h("span.st", this.#badge(d)), !this.picked && btn("more", `Options for ${name}`, e => this.docMenu(e.currentTarget, d)));
+      h("button.lopen", { type: "button", "aria-pressed": this.picked ? String(!!on) : null, onclick: e => this.#tap(e, d.id, () => this.openDoc(d)) }, this.#cover(d), h("span.name", name, this.#flags(d, true)), h("small", where ? `${this.#meta(d)}, in ${where}` : this.#meta(d)), h("small.when", fmtAgo(d.opened || d.mtime))), this.#status(d), !this.picked && btn("more", `Options for ${name}`, e => this.docMenu(e.currentTarget, d)));
     this.#grip(el, d.id);
     return el;
   }
   #middle(d) { return { onmousedown: e => { if (e.button === 1) e.preventDefault(); }, onauxclick: e => { if (e.button === 1 && !this.picked) this.pdfs.add(d); } }; } // the middle mouse button: a tab in the background, as in a browser
-  #tileStatus(id) { const d = lib.docs.get(id); if (d) for (const el of this.main.querySelectorAll(`[data-id="${CSS.escape(id)}"] .st`)) fill(el, this.#badge(d)); }
+  #tileStatus(id) { const d = lib.docs.get(id); if (d) for (const el of this.main.querySelectorAll(`[data-id="${CSS.escape(id)}"] .st`)) { fill(el, drawn(d)); if (el.matches("button")) el.setAttribute("aria-label", inWords(d)); } }
 
   // ---------- adding ----------
   add(anchor) {
@@ -599,8 +595,16 @@ export class Shelf {
 
   #mate(d) { const { last, list } = this.pdfs; return canPair() && last && last !== d.id && list.includes(last) ? lib.docs.get(last) : null; } // the PDF that was in front last
   // ---------- menus ----------
-  docMenu(a, d) {
+  #storing(d) { // where a PDF is kept
     const waiting = d.up || d.edited || d.small || (d.inkRev || 0) !== (d.inkPushed || 0);
+    return [
+      d.local ? { icon: "cloudup", label: "Upload to Google Drive", hint: d.up ? "Waiting to upload" : auth.connected ? "Then it syncs with your other devices" : "Sign in to Google Drive first", off: !!d.up || !auth.connected, run: () => this.upload([d]) } : { icon: "cloudup", label: "Update the PDF in Drive now", hint: d.err || (d.edited ? "Has annotations that are not in the Drive PDF yet" : "Up to date"), off: !auth.connected || d.readOnly, run: () => { sync.publishSoon(d); toast("Uploading"); } },
+      !d.local && { icon: "pin", label: "Keep on this device", hint: d.has ? "" : `Downloads it now, ${fmtBytes(d.size)}`, on: !!d.pin, run: async () => { await lib.save(d, { pin: !d.pin, err: undefined }); if (d.pin && !d.has) sync.download(d).catch(e => toast(`Not downloaded: ${e.message}`, { kind: "bad" })); } },
+      !d.local && d.has && { icon: "clouddown", label: "Remove download", hint: waiting ? "Wait until it is uploaded" : `Frees ${fmtBytes(d.base?.size)}, stays in Drive`, off: waiting, run: () => lib.dropFile(d) },
+    ];
+  }
+  docMenu(a, d) {
+    const [up, ...keep] = this.#storing(d);
     menu(a, [
       { icon: "file", label: "Open", run: () => this.openDoc(d) },
       this.#mate(d) && { icon: "split", label: "Open side by side", hint: `Beside ${cleanName(this.#mate(d).name)}`, run: () => this.pdfs.join(d) },
@@ -612,10 +616,9 @@ export class Shelf {
         { icon: "share", label: "Share", hint: /Mac/.test(navigator.platform) ? "AirDrop, Mail, Messages and other apps" : "Mail and other apps", off: !d.has && !auth.connected, run: () => exportDoc(d, false, "share") },
         { icon: "save", label: "Save a copy", off: !d.has && !auth.connected, run: () => exportDoc(d, false, "save") }]),
       "-",
-      d.local ? { icon: "cloudup", label: "Upload to Google Drive", hint: d.up ? "Waiting to upload" : auth.connected ? "Then it syncs with your other devices" : "Sign in to Google Drive first", off: !!d.up || !auth.connected, run: () => this.upload([d]) } : { icon: "cloudup", label: "Update the PDF in Drive now", hint: d.err || (d.edited ? "Has annotations that are not in the Drive PDF yet" : "Up to date"), off: !auth.connected || d.readOnly, run: () => { sync.publishSoon(d); toast("Uploading"); } },
+      up,
       !d.readOnly && { icon: "smaller", label: "Make smaller", hint: d.shrink ? "Waiting to be made smaller" : `Now ${fmtBytes(d.size)}`, off: !!d.shrink || PREVIEW, run: () => askSmaller(d) },
-      !d.local && { icon: "pin", label: "Keep on this device", on: !!d.pin, run: async () => { await lib.save(d, { pin: !d.pin, err: undefined }); if (d.pin && !d.has) sync.download(d).catch(e => toast(`Not downloaded: ${e.message}`, { kind: "bad" })); } },
-      !d.local && d.has && { icon: "clouddown", label: "Remove download", hint: waiting ? "Wait until it is uploaded" : `Frees ${fmtBytes(d.base?.size)}, stays in Drive`, off: waiting, run: () => lib.dropFile(d) },
+      ...keep,
       "-",
       { icon: "trash", label: "Delete", danger: true, run: () => this.#remove([d.id]) },
     ], { title: cleanName(d.name) });

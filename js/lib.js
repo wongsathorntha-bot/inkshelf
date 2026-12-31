@@ -20,7 +20,7 @@
 //        rename    true: it has a new name here;  moved  the folder it is still in on Drive;  paint  true: a new colour
 //        color     one of Drive's own folder colours, or none
 import { db, settings, under } from "./db.js";
-import { Emitter, uid, debounce, PREVIEW } from "./util.js";
+import { Emitter, uid, debounce, sleep, PREVIEW } from "./util.js";
 import { Model, newer } from "./model.js";
 import { split, baseId } from "./pdfdoc.js";
 import { files, fromBlob } from "./files.js";
@@ -188,6 +188,16 @@ class Library extends Emitter {
     await this.save(doc);
     this.emit("kick");
     return doc;
+  }
+  // The system may take stored PDFs away, or a part of them. Then they are no longer called "stored on this device", and what shall stay here is downloaded again
+  async checkFiles() {
+    const all = [...this.docs.values()].filter(d => d.base?.key), was = all.map(d => [d, d.base.key]), whole = await files.tidy(new Map(all.map(d => [d.base.key, d.base.size])));
+    const gone = ([d, key]) => d.has && d.driveId && d.base?.key === key && !whole.has(key);
+    if (!was.some(gone)) return 0;
+    await sleep(1500); // another window may just have put a newer version in its place
+    const lost = was.filter(gone);
+    for (const [d] of lost) await this.save(d, { has: false });
+    return lost.length;
   }
   async dropFile(doc) { const { key, ...base } = doc.base; await this.save(doc, { has: false, pin: false, base }); await files.remove(key); }
   async usage() {

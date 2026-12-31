@@ -33,6 +33,7 @@ import { tags } from "./tags.js";
 import { lock } from "./lock.js";
 import { tagPdfs } from "./tagging.js";
 import { nameByItself, tell } from "./naming.js";
+import { says } from "./signs.js";
 import { uid } from "./util.js";
 
 const WORK = { pen: "pen", shape: "pen", hl: "marker", mark: "marker", text: "text", img: "image" }; // what was added to a page, and its sign in the tab Annotated
@@ -386,32 +387,33 @@ export class Reader {
     if (!this.chip) return;
     const d = this.doc, p = sync.progress.get(d.id), s = sync.status.state;
     let ic = "cloudok", t = "Saved to Drive", c = "";
-    if (PREVIEW || (!d.driveId && !d.up)) { ic = "device"; t = "On this device only"; }
+    if (PREVIEW || (!d.driveId && !d.up)) { ic = "cloudoff"; t = "On this device only"; }
     else if (p?.kind === "up") { ic = "cloudup"; t = `Uploading ${Math.round(p.part * 100)}%`; c = "busy"; }
     else if (d.err) { ic = "warn"; t = "Not uploaded"; c = "bad"; }
     else if (s === "auth" || s === "off") { ic = "warn"; t = "Connect Drive"; c = "bad"; }
     else if (s === "offline") { ic = "cloudoff"; t = "Offline, saved here"; }
     else if (s === "error") { ic = "warn"; t = "Sync problem"; c = "bad"; }
     else if (d.up || (d.inkRev || 0) !== (d.inkPushed || 0) || this.model?.saver?.pending()) { ic = "sync"; t = "Syncing"; c = "busy"; }
-    if (this.chip.dataset.t === t) return;
-    this.chip.dataset.t = t;
+    const here = !d.has ? "Not stored on this device" : ic === "cloudoff" && !d.driveId ? "Stored on this device" : "Also stored on this device", now = `${t}, ${here}`; // the same two signs as in the library
+    if (this.chip.dataset.t === now) return;
+    Object.assign(this.chip.dataset, { t: now, says: t });
     this.chip.className = `chip ${c}`;
-    fill(this.chip, icon(ic, 18), h("span", t));
-    this.chip.title = d.err || t;
+    fill(this.chip, icon(ic, 18), h(`i.sign.here${d.has ? "" : ".away"}`, { title: here }, icon(d.has ? "deviceok" : "device", 17)), h("span", t));
+    this.chip.title = `${d.err || t}. ${here}`;
   }
   #syncMenu(a) {
     const d = this.doc;
-    if (d.local && !d.up) return menu(a, [
+    if (d.local && !d.up) return menu(a, [says(d), "-",
       { icon: "cloudup", label: "Upload to Google Drive", hint: auth.connected ? "Then it syncs with your other devices" : "Sign in to Google Drive first", off: !auth.connected, run: () => this.tabs.shelf.upload([d]) },
       { icon: "save", label: "Save a copy", hint: "As a PDF with everything you wrote", run: () => this.export() },
       !PREVIEW && { icon: "settings", label: "Where new files are kept", hint: settings.newIn === "drive" ? "Now also in Google Drive" : "Now only on this device", run: () => this.tabs.library("settings") },
-    ], { title: "On this device only" });
-    menu(a, [
+    ]);
+    menu(a, [says(d, false), "-",
       sync.status.state === "auth" && { icon: "cloud", label: "Sign in to Google Drive", run: () => this.tabs.library("settings") },
       { icon: "sync", label: "Sync now", hint: d.err || `Annotations sync by themselves within seconds`, run: () => sync.kick() },
       { icon: "cloudup", label: "Update the PDF in Drive now", hint: d.edited ? "Your latest annotations are not inside the PDF yet" : "The PDF in Drive has all your annotations", off: d.readOnly, run: () => this.#publish() },
       { icon: "pin", label: "Keep on this device", hint: d.pin ? "Always available offline" : "May be removed when you free up space", on: !!d.pin, run: () => lib.save(d, { pin: !d.pin }) },
-    ], { title: this.chip.dataset.t });
+    ], { title: this.chip.dataset.says });
   }
   async #publish() {
     if (!auth.connected) return toast("Sign in to Google Drive first.");
