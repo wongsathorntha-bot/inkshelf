@@ -166,3 +166,4 @@ boot().catch(e => { console.error(e); document.getElementById("splash")?.replace
 
 // For looking into problems from the console
 self.inkshelf = { db, settings, auth, lock, backup, lib, kit, sync, indexer, shrinker, tabs, get reader() { return tabs.reader; }, get shelf() { return shelf; } };
+db.get("kv", "inkmeter").then(on => on && import("./inkmeter.js").then(m => m.measure(true)), () => {}); // see there

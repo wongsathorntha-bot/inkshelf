@@ -29,7 +29,7 @@ import { drawn, inWords, says } from "./signs.js";
 import { FACES, family } from "./type.js";
 import { flag, editTag, tagPdfs, choosePdfs } from "./tagging.js";
 
-export const VERSION = "2.8.5", NAME = "";
+export const VERSION = "2.9", NAME = "";
 export const HOME = "InkShelf Drive"; // the library, with its folders
 const LOOSE = "Not in a folder"; // with all folders at the left: the PDFs beside the folders
 const narrow = () => innerWidth <= 700; // a phone: no sidebar
@@ -919,7 +919,7 @@ export class Shelf {
       const groups = [[]];
       for (const x of parts) x.length ? groups.at(-1).push(x) : groups.push([]);
       fill(this.main, this.#top("Settings"), h(".settings", { dataset: { of: "" } }, groups.map(g => h(".setlist", g.map(([k, ic, label, hint, warn]) => h("button.setrow", { type: "button", onclick: () => { this.setTop = this.main.scrollTop; this.show(`s:${k}`); } }, icon(ic, 22), h("span", h("b", label), h(`small${warn ? ".bad" : ""}`, hint)), icon("down", 16))))),
-        h("p.fine", `InkShelf V${VERSION}${NAME && ` ${NAME}`}. Built with PDF.js, Tesseract.js, HarfBuzz and free fonts, among them Bai Jamjuree and Sarabun.`)));
+        h("p.fine", { onclick: e => { const p = e.currentTarget; p.taps = e.timeStamp - p.at < 900 ? p.taps + 1 : 1; p.at = e.timeStamp; if (p.taps === 7) { p.taps = 0; import("./inkmeter.js").then(m => toast(m.measure() ? "The pen is measured now. Write something." : "The pen is not measured any more.")); } } }, `InkShelf V${VERSION}${NAME && ` ${NAME}`}. Built with PDF.js, Tesseract.js, HarfBuzz and free fonts, among them Bai Jamjuree and Sarabun.`)));
     }
     this.main.scrollTop = top;
   }
