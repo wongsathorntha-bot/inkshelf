@@ -54,7 +54,7 @@ class Backup extends Emitter {
   get due() { const { conf } = this; return !!conf && (!!conf.half || (!!conf.how && Date.now() - (conf.last?.t || 0) > SPAN[conf.how])); }
   // Is it time? Only while everything else is quiet
   async look() {
-    if (!auth.connected || navigator.onLine === false || this.busy || !lib.root || !["ok", "warn"].includes(sync.status.state)) return;
+    if (!auth.connected || navigator.onLine === false || this.busy || sync.holds || !lib.root || !["ok", "warn"].includes(sync.status.state)) return;
     this.#looked = Date.now();
     if (Date.now() - this.#failed < HOUR) return;
     await this.refresh();

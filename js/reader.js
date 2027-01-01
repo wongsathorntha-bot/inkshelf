@@ -109,6 +109,7 @@ export class Reader {
       await lib.save(doc, { opened: Date.now(), pages: this.pdf.count, note: undefined });
       if (query) this.find(query, page);
       this.pen.mend();
+      sync.kick(); // is there something new from another device?
       if (type && this.view.pages[0].fl) this.pen.editFlow(this.view.pages[0]);
       this.#prepare();
     } catch (e) {
@@ -178,12 +179,13 @@ export class Reader {
     lib.save(doc, { last });
     this.tidy = (async () => {
       await lib.flush(doc);
+      sync.kick(); // what was written goes to Drive now
       if (doc.unnamed) tell([await nameByItself(doc, this.pdf)]); // a text that was typed: now it has a first line
       if (!done) await sleep(1500); // first the PDF that is wanted now
       if (!this.resting && !this.closed) return;
       if (doc.edited || !(await db.get("thumbs", doc.id))) await this.#cover();
       if (done) await this.#send();
-    })().catch(e => console.warn("resting", e));
+    })().catch(e => console.warn("resting", e)).finally(() => sync.kick());
   }
   async wake(at = {}) {
     if (this.closed || !this.resting) return;
@@ -203,6 +205,7 @@ export class Reader {
     this.#pageNo();
     this.#status();
     this.#prepare();
+    sync.kick();
   }
   // Writes the annotations into the PDF in Drive, while it is still open here (so it is not opened twice)
   async #send() {
@@ -399,6 +402,7 @@ export class Reader {
     else if (s === "auth" || s === "off") { ic = "warn"; t = "Connect Drive"; c = "bad"; }
     else if (s === "offline") { ic = "cloudoff"; t = "Offline, saved here"; }
     else if (s === "error") { ic = "warn"; t = "Sync problem"; c = "bad"; }
+    else if (sync.kept(d)) { if (d.up || (d.inkRev || 0) !== (d.inkPushed || 0)) { ic = "cloudup"; t = "Syncs when you leave"; } }
     else if (d.up || (d.inkRev || 0) !== (d.inkPushed || 0) || this.model?.saver?.pending()) { ic = "sync"; t = "Syncing"; c = "busy"; }
     const here = !d.has ? "Not stored on this device" : ic === "cloudoff" && !d.driveId ? "Stored on this device" : "Also stored on this device", now = `${t}, ${here}`; // the same two signs as in the library
     if (this.chip.dataset.t === now) return;
@@ -416,7 +420,7 @@ export class Reader {
     ]);
     menu(a, [says(d, false), "-",
       sync.status.state === "auth" && { icon: "cloud", label: "Sign in to Google Drive", run: () => this.tabs.library("s:drive") },
-      { icon: "sync", label: "Sync now", hint: d.err || `Annotations sync by themselves within seconds`, run: () => sync.kick() },
+      { icon: "sync", label: "Sync now", hint: d.err || (settings.syncWhen === "write" ? "Annotations sync by themselves within seconds" : "It also happens when you leave this PDF"), run: () => sync.atOnce() },
       { icon: "cloudup", label: "Update the PDF in Drive now", hint: d.edited ? "Your latest annotations are not inside the PDF yet" : "The PDF in Drive has all your annotations", off: d.readOnly, run: () => this.#publish() },
       !lib.archived(d) && { icon: "pin", label: "Keep on this device", hint: d.pin ? "Always available offline" : "May be removed when you free up space", on: !!d.pin, run: () => lib.save(d, { pin: !d.pin }) },
     ], { title: this.chip.dataset.says });

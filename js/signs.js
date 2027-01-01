@@ -11,6 +11,7 @@ export function signsOf(d) {
   const drive = p && p.kind !== "down" ? ["", p.kind === "fit" ? "Making it smaller for Google Drive" : "Uploading to Google Drive"]
     : d.err || d.note ? ["warn", d.err || d.note, "bad"]
     : d.local && !d.up ? ["cloudoff", "Only on this device, not in Google Drive"]
+    : waits && auth.connected && sync.kept(d) ? ["cloudup", "Saved on this device, goes to Google Drive when you leave the PDF"]
     : waits ? ["cloudup", `Waiting to upload to Google Drive${!auth.connected ? ", it goes on when you sign in" : navigator.onLine === false ? ", it goes on when there is internet" : ""}`, "busy"]
     : !auth.connected ? ["cloudoff", "Not syncing until you sign in to Google Drive"]
     : d.stale ? ["clouddown", "A newer version is in Google Drive, it is loaded when you open it", "busy"]

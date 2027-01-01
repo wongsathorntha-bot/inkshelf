@@ -6,7 +6,7 @@
 //                 <file id>.text  text of the PDF, including OCR, so every device can search it
 //                 <file id>.img.* pictures placed on pages
 //                 library.tags    the tags, and which PDFs have them
-// Annotations travel within seconds through the small .ink file. The PDF itself is rewritten less often
+// Annotations travel through the small .ink file, when their PDF is left or, if somebody wants that, within seconds (see holds). The PDF itself is rewritten less often
 // (when you close it), so a 100 MB textbook is not uploaded after every pen stroke.
 import { db, settings } from "./db.js";
 import { auth, AuthNeeded } from "./auth.js";
@@ -45,18 +45,26 @@ class Sync extends Emitter {
   #fails = 0;
   #uploadNow = new Set();
   #left = false;
+  #asked = false; // somebody or something wants it now, it is not only the clock
+  #all = false;   // also the PDF that is open
+  #whole = false; // that is happening right now
   #heard = 0; // when annotations from another device last arrived
 
   shows(doc) { return this.fronts.has(doc.id); }
+  // While a PDF is open, Google Drive waits: nothing may come between the pencil and the page. Everything is saved on this device meanwhile. It goes
+  // to Drive when the PDF is left: to the library, to another tab, closed, or when the app goes to the background
+  get holds() { return settings.syncWhen !== "write" && this.fronts.size > 0 && !document.hidden; }
+  kept(doc) { return this.holds && this.shows(doc) && !this.#whole; }
+  atOnce() { this.#all = true; this.kick(); } // "Sync now"
 
   async start() {
     this.sides = (await db.get("kv", "sides")) || {};
     this.status.last = (await db.get("kv", "lastSync")) || 0;
-    this.kick = debounce(() => this.run(), 400);
+    this.kick = debounce(() => this.run(true), 400);
     lib.on("kick", () => this.kick());
     lib.on("ink", id => { // big notebooks wait for a longer pause, their file takes longer to send
       const size = this.sides[`${lib.docs.get(id)?.driveId}.ink`]?.size || 0;
-      this.#soon(Math.min(20000, 1800 + size / 400));
+      this.#soon(document.hidden ? 0 : Math.min(20000, 1800 + size / 400)); // in the background there may be little time left
     });
     tags.on("due", () => this.#soon(1200));
     auth.on("change", () => this.kick());
@@ -64,7 +72,7 @@ class Sync extends Emitter {
     addEventListener("offline", () => this.#set("offline"));
     addEventListener("focus", () => this.kick());
     document.addEventListener("visibilitychange", () => { this.kick(); if (document.hidden) this.kick.flush(); });
-    this.run();
+    this.run(true);
   }
   kick = () => {};
   #polite = 0;
@@ -75,7 +83,7 @@ class Sync extends Emitter {
   }
   pending() {
     let n = 0;
-    for (const d of lib.docs.values()) if (d.up || d.trash || d.rename || (d.driveId && (d.moved || this.#inkDue(d) || this.#pdfDue(d)))) n++;
+    for (const d of lib.docs.values()) if (!this.kept(d) && (d.up || d.trash || d.rename || (d.driveId && (d.moved || this.#inkDue(d) || this.#pdfDue(d))))) n++;
     for (const f of lib.folders.values()) if ((f.up && !f.wait) || f.rename || f.moved || f.paint) n++;
     return n + (tags.due ? 1 : 0);
   }
@@ -83,15 +91,20 @@ class Sync extends Emitter {
   #pdfDue(d) { return d.edited && settings.publish === "close" || !!d.small || this.#uploadNow.has(d.id); }
 
   // ---------- the loop ----------
-  async run() {
+  async run(asked = false) {
+    if (asked) this.#asked = true;
     if (this.#running) { this.#again = true; return; }
     clearTimeout(this.#timer);
-    if (!ink.rests() && !document.hidden && this.#polite++ < 60) return this.#soon(500); // somebody writes: that comes first, for half a minute at most
+    if (this.holds && !this.#asked) return; // whoever leaves the PDF asks again
+    if (!ink.rests() && !document.hidden && (this.holds || this.#polite++ < 60)) return this.#soon(500); // somebody writes: that comes first, for half a minute at most
     this.#polite = 0;
     if (!auth.connected && !(auth.expired && (await auth.quietly()))) return this.#set(auth.who || lib.root ? "auth" : "off");
     if (this.#running) return;
     if (!online()) return this.#set("offline");
     this.#running = true;
+    this.#asked = false;
+    this.#whole = this.#all;
+    this.#all = false;
     // Look often while another device is writing, less often when nothing happens
     let wait = document.hidden ? 60000 : Date.now() - this.#heard < 90000 ? 3000 : this.fronts.size ? 8000 : 15000;
     try {
@@ -107,7 +120,7 @@ class Sync extends Emitter {
       if (e instanceof AuthNeeded) { this.#set("auth", e.message); wait = 0; }
       else if (e instanceof Offline) { this.#set("offline"); wait = 15000; }
       else { console.error("sync", e); this.#fails++; this.#set("error", e.message); wait = Math.min(300000, 8000 * 2 ** this.#fails); }
-    } finally { this.#running = false; }
+    } finally { this.#running = this.#whole = false; }
     if (this.#again) { this.#again = false; wait = 500; }
     if (wait) this.#soon(wait);
   }
@@ -118,12 +131,12 @@ class Sync extends Emitter {
     await this.#pushFolders();
     const docs = [...lib.docs.values()];
     await pool(docs.filter(d => d.trash), 4, d => this.#each(d, () => this.#trash(d)));
-    for (const d of docs) if (d.up && !d.trash && (!d.shrink || this.fronts.size)) await this.#each(d, () => this.#firstUpload(d)); // one that is just being made smaller comes a little later
+    for (const d of docs) if (d.up && !d.trash && !this.kept(d) && (!d.shrink || this.fronts.size)) await this.#each(d, () => this.#firstUpload(d)); // one that is just being made smaller comes a little later
     for (const d of docs) if (d.rename && d.driveId) await this.#each(d, async () => { const name = d.rename; await drive.patch(d.driveId, { name }); if (d.rename === name) await lib.save(d, { rename: undefined }); });
     await pool(docs.filter(d => d.moved && d.driveId && !d.trash), 4, d => this.#each(d, () => this.#pushMove(d)));
     await this.#pushTags();
-    for (const d of docs) if (d.driveId && this.#inkDue(d)) await this.#each(d, () => this.#pushInk(d));
-    for (const d of docs) if (d.driveId && (d.textRev || 0) !== (d.textPushed || 0)) await this.#each(d, () => this.#pushText(d));
+    for (const d of docs) if (d.driveId && this.#inkDue(d) && !this.kept(d)) await this.#each(d, () => this.#pushInk(d));
+    for (const d of docs) if (d.driveId && (d.textRev || 0) !== (d.textPushed || 0) && !this.kept(d)) await this.#each(d, () => this.#pushText(d));
     for (const d of docs) if (d.driveId && d.has && !d.stale && d.md5 && d.fileMd5 && d.md5 !== d.fileMd5) await this.#each(d, () => this.#checkContent(d));
     for (const d of docs) if (d.stale && d.has && d.driveId && !this.shows(d) && !lib.archived(d) && (this.#pdfDue(d) || d.pin || settings.offlineAll || d.size < 30e6)) await this.#each(d, () => this.download(d));
     for (const d of docs) if (d.driveId && this.#pdfDue(d) && this.#canPublish(d)) await this.#each(d, () => this.publish(d));
@@ -161,7 +174,7 @@ class Sync extends Emitter {
   }
   // Fetch what other devices know, quietly, a few seconds at a time. True when there is more to fetch.
   async #background(docs) {
-    const until = Date.now() + 6000, stop = () => this.#again || Date.now() > until;
+    const until = Date.now() + 6000, stop = () => this.#again || this.holds || Date.now() > until;
     for (const [name, side] of Object.entries(this.sides)) {
       if (side.md5 === side.seen || !name.endsWith(".text")) continue;
       const d = lib.byDrive(name.slice(0, -5));
@@ -570,6 +583,8 @@ class Sync extends Emitter {
   #canPublish(doc) {
     if (doc.readOnly || !doc.has || doc.stale) return false;
     if (this.#uploadNow.has(doc.id)) return true;
+    if (this.kept(doc)) return false;
+    if (settings.syncWhen !== "write" && document.hidden && doc.size < 25e6) return true; // the app was left
     // Still open: only after a quiet minute. The one in front also only when it is small enough not to matter
     const front = this.shows(doc);
     return !(front || this.waits(doc.id)) || (Date.now() - (doc.touched || 0) > 75000 && (!front || doc.size < 25e6));

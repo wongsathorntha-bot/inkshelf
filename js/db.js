@@ -65,6 +65,7 @@ export const db = {
 
 // Settings with defaults, cached in memory
 const DEFAULTS = {
+  syncWhen: "leave",     // notes go to Drive when somebody leaves the PDF, or also while they "write"
   publish: "close",      // when annotations are written into the PDF on Drive: "close" | "manual"
   newIn: "drive",        // notebooks, text documents and PDFs added on this device: synced with "drive", or only on this "device"
   keepNew: true,         // new PDFs, from wherever they come, are also stored on this device (see sync.js)

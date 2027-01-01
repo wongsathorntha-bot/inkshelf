@@ -29,7 +29,7 @@ import { drawn, inWords, says } from "./signs.js";
 import { FACES, family } from "./type.js";
 import { flag, editTag, tagPdfs, choosePdfs } from "./tagging.js";
 
-export const VERSION = "2.9", NAME = "";
+export const VERSION = "3.0", NAME = "";
 export const HOME = "InkShelf Drive"; // the library, with its folders
 const LOOSE = "Not in a folder"; // with all folders at the left: the PDFs beside the folders
 const narrow = () => innerWidth <= 700; // a phone: no sidebar
@@ -954,7 +954,8 @@ export class Shelf {
         pick("autoName", "Name them by their title", [["code", "Only unclear names"], ["all", "Always"], ["off", "Never"]], "ehab368.pdf becomes 2021 ESC Guidelines for heart failure. For PDFs you have already: Select several, then Rename.")];
     }
     if (id === "saving") return [
-        pick("publish", "When I leave a PDF", [["close", "Update it in Drive"], ["manual", "Only when I say so"]], "Handwriting syncs between your devices within seconds either way. This is about the PDF file itself."),
+        pick("syncWhen", "Sync my notes", [["leave", "When I leave the PDF"], ["write", "Also while it is open"]], "They are saved on this device at once. Leaving is: back to the library, another tab, closing the PDF, or another app. With the second choice your other devices show them within seconds, but writing may be less smooth.", () => sync.kick()),
+        pick("publish", "When I leave a PDF", [["close", "Update it in Drive"], ["manual", "Only when I say so"]], "This is about the PDF file itself, for other programs. InkShelf on your other devices gets your notes either way."),
         pick("fit", "PDF size when saving to Drive", [["ask", "Ask for large PDFs"], ["keep", "Keep as it is"], ["small", "Smaller"], ["mid", "Much smaller"], ["tiny", "Smallest"]], "Stores the pictures in a PDF with less detail. Text stays sharp, and the original outside the app folder stays as it is.")];
     if (id === "storage") {
       const say = u => (this.usage = `${fmtBytes(u.files) || "Nothing"} of PDFs stored${u.quota ? `, ${fmtBytes(u.quota - u.used)} available` : ""}`), used = h("span", this.usage || "Counting");
