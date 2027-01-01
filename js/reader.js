@@ -979,12 +979,13 @@ export class Reader {
       const el = queue.values().next().value;
       if (!el) return;
       queue.delete(el);
-      busy = true;
       const c = this.#cards.get(el.dataset.key);
-      if (c) c.drawn = true;
+      if (c?.el !== el) return next(); // another one has taken its place
+      busy = true;
+      c.drawn = true;
       try { await this.#thumb(el, this.view.pages.find(p => p.key === el.dataset.key)); keep(el); }
       catch (e) { // its picture may still be on the way, or the page was just being drawn in another size: once more in a moment
-        if (c && !this.closed) { c.drawn = false; c.tries = (c.tries || 0) + 1; if (c.tries < 5) setTimeout(() => { if (near.has(el) && !c.drawn) { queue.add(el); next(); } }, 300 * c.tries); else console.warn("a small page", e); }
+        if (!this.closed) { c.drawn = false; c.tries = (c.tries || 0) + 1; if (c.tries < 5) setTimeout(() => { if (near.has(el) && !c.drawn) { queue.add(el); next(); } }, 300 * c.tries); else console.warn("a small page", e); }
       }
       busy = false;
       next();
