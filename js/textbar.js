@@ -51,7 +51,7 @@ export class TextBar {
     set(lists.b, now.l === "b"); set(lists.n, now.l === "n");
     say(this.head.firstChild, now.k ? HEADS[now.k].name : "Text");
     const f = FACES[now.ff] || FACES[FIRST];
-    say(this.face.firstChild, f.name);
+    say(this.face.firstChild, f.shown || f.name);
     this.face.firstChild.style.fontFamily = family(now.ff);
     say(this.size, String(Math.round(now.fs * 10) / 10));
     this.ink.style.setProperty("--tip", now.c || now.auto || "transparent");
@@ -64,7 +64,7 @@ export class TextBar {
     this.std.title = now.std ? "New text boxes look like this. Tap to take that back" : "Let new text boxes look like this one";
   }
   #styles(a) { menu(a, [["", "Text", 1], ...Object.entries(HEADS).map(([k, x]) => [k, x.name, x.z])].map(([k, label, z]) => ({ icon: k ? "heading" : "text", label, look: { fontSize: `${Math.min(22, 13.5 * z)}px`, fontWeight: k ? 700 : 400 }, on: this.now.k === k, run: () => this.act.rich()?.kind(k) })), { still: true }); }
-  #fonts(a) { menu(a, Object.entries(FACES).map(([k, f]) => ({ icon: "letter", label: f.name, hint: f.like, look: { fontFamily: family(k), fontSize: "17px" }, on: this.now.ff === k, run: () => this.act.look({ ff: k }) })), { still: true }); }
+  #fonts(a) { menu(a, Object.entries(FACES).map(([k, f]) => ({ icon: "letter", label: f.shown || f.name, hint: f.like, look: { fontFamily: family(k), fontSize: "17px" }, on: this.now.ff === k, run: () => this.act.look({ ff: k }) })), { still: true }); }
   #sizes(a) { menu(a, SIZES.map(v => ({ icon: "letter", label: String(v), on: Math.abs(this.now.fs - v) < 0.05, run: () => this.act.look({ fs: v }) })), { still: true }); }
   #colours(a, what) {
     const { act, page } = this, ink = c => (what === "c" ? inkOn(page, c) : c), base = what === "c" ? [...(this.kind === "flow" ? [""] : []), PENS[0], ...kit.pens, ...act.colours()] : ["", ...kit.marks], auto = this.now.auto || "#000000", now = this.now[what];

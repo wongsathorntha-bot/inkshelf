@@ -69,7 +69,7 @@ const DEFAULTS = {
   newIn: "drive",        // notebooks, text documents and PDFs added on this device: synced with "drive", or only on this "device"
   keepNew: true,         // new PDFs, from wherever they come, are also stored on this device (see sync.js)
   autoName: "code",      // a new PDF is named by its title: "code" when its own name says nothing, "all" always, "off"
-  fit: "ask",            // PDFs saved to Drive: "keep" their size, "small", "tiny", or "ask" for large ones
+  fit: "ask",            // PDFs saved to Drive: "keep" their size, "small", "mid", "tiny", or "ask" for large ones
   offlineAll: false,     // keep every library PDF on this device, also the older ones
   flow: "y",             // pages scroll "y" up and down, or "x" sideways one by one
   driveView: "grid",     // PDFs in the Google Drive view as covers ("grid") or as a "list"
@@ -95,6 +95,8 @@ const DEFAULTS = {
   flat: false,           // a folder also shows the PDFs of its subfolders
   side: false,           // all folders and subfolders are at the left, and only PDFs in the middle
   sideWide: 0,           // how wide the left side is, in pixels. 0: as it comes
+  bar: "sky",            // the colour of the bar with the open PDFs, see BARS in shelf.js
+  thumbs: 1,             // how large the pages are when many of them are shown at once: 0, 1 or 2
   motion: true,          // folders, settings, windows and PDFs open with a short movement
   tabs: 0,               // so many tabs are seen, those used last. The others stay open. 0: all
   searchIn: "all",       // searching looks in "names", "text", or both

@@ -67,7 +67,20 @@ function fountain(o) {
   return out;
 }
 const K = 0.5522847498;
+// Stamps: shapes that are put on the page with one tap. pts is the square they fill, r how they are turned (they stand upright on a turned page), w the width of the line
+export const STAMPS = { star: 0.05, check: 0.17, cross: 0.17 }; // and how wide that line is, for a square of 1
+const MARKS = {
+  star: [0, ...Array.from({ length: 10 }, (_, i) => { const a = -Math.PI / 2 + i * Math.PI / 5, r = i % 2 ? 0.205 : 0.47; return [0.5 + r * Math.cos(a), 0.525 + r * Math.sin(a)]; }).flatMap(([x, y], i) => (i ? [1, x, y] : [x, y])), 4],
+  check: [0, 0.12, 0.55, 1, 0.4, 0.84, 1, 0.88, 0.17],
+  cross: [0, 0.16, 0.16, 1, 0.84, 0.84, 0, 0.84, 0.16, 1, 0.16, 0.84],
+};
+function stampPath({ s, pts: [x0, y0, x1, y1], r = 0 }) {
+  const out = [], put = (a, b) => { const [u, v] = r === 90 ? [1 - b, a] : r === 180 ? [1 - a, 1 - b] : r === 270 ? [b, 1 - a] : [a, b]; out.push(x0 + (x1 - x0) * u, y0 + (y1 - y0) * v); };
+  eachOp(MARKS[s], (op, i) => { out.push(op); for (let k = 0; k < LEN[op]; k += 2) put(MARKS[s][i + k], MARKS[s][i + k + 1]); });
+  return out;
+}
 function shapePath(o) {
+  if (STAMPS[o.s]) return stampPath(o);
   const p = o.pts;
   if (o.s === "line") return [0, p[0], p[1], 1, p[2], p[3]];
   if (o.s === "arrow") {
@@ -109,7 +122,7 @@ export function paint(o) {
       const q = o.q[0];
       return { path: markPath(o), stroke: o.c, width: Math.max(0.7, Math.hypot(q[6] - q[0], q[7] - q[1]) * 0.07), cap: "butt" };
     }
-    case "shape": return { path: shapePath(o), stroke: o.c, width: o.w, cap: "round", ...(o.f && { fill: o.f, fillAlpha: 0.22 }) };
+    case "shape": return { path: shapePath(o), stroke: o.c, width: o.w, cap: "round", ...(o.s === "star" && { fill: o.c }), ...(o.f && { fill: o.f, fillAlpha: 0.22 }) };
   }
   return null;
 }
@@ -175,7 +188,7 @@ function outlinePts(o) { // points of the drawn line, for hit tests
 export function hit(o, x, y, r) {
   const b = bounds(o);
   if (x < b[0] - r || x > b[2] + r || y < b[1] - r || y > b[3] + r) return false;
-  if (o.k === "text" || o.k === "img") return true;
+  if (o.k === "text" || o.k === "img" || STAMPS[o.s]) return true;
   if (o.k === "mark") return o.q.some(q => inPoly(x, y, q) || [0, 2, 4, 6].some(i => segDist(x, y, q[i], q[i + 1], q[(i + 2) % 8], q[(i + 3) % 8]) < r));
   const p = outlinePts(o), near = r + (o.w || 1) / 2;
   if (p.length === 2) return Math.hypot(x - p[0], y - p[1]) < near;
@@ -184,7 +197,7 @@ export function hit(o, x, y, r) {
 }
 export function inLasso(o, poly) {
   const b = bounds(o);
-  if (o.k === "text" || o.k === "img") return inPoly((b[0] + b[2]) / 2, (b[1] + b[3]) / 2, poly);
+  if (o.k === "text" || o.k === "img" || STAMPS[o.s]) return inPoly((b[0] + b[2]) / 2, (b[1] + b[3]) / 2, poly);
   const pts = o.k === "mark" ? o.q.map(q => [(q[0] + q[4]) / 2, (q[1] + q[5]) / 2]).flat() : outlinePts(o);
   let n = 0;
   for (let i = 0; i < pts.length; i += 2) if (inPoly(pts[i], pts[i + 1], poly)) n++;

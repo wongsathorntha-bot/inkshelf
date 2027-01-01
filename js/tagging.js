@@ -51,7 +51,7 @@ export function tagPdfs(docs) {
 // The PDFs with this tag, from the whole library. home: how the top of the library is called
 export function choosePdfs(id, home) {
   return new Promise(done => {
-    const t = tags.get(id), at = d => Math.max(d.opened || 0, d.added || 0), all = [...lib.docs.values()].filter(d => !d.trash).map(d => ({ d, name: cleanName(d.name), on: tags.has(d, id) })).sort((a, b) => b.on - a.on || at(b.d) - at(a.d));
+    const t = tags.get(id), at = d => Math.max(d.opened || 0, d.added || 0), all = [...lib.docs.values()].filter(d => !d.trash && !lib.archived(d)).map(d => ({ d, name: cleanName(d.name), on: tags.has(d, id) })).sort((a, b) => b.on - a.on || at(b.d) - at(a.d));
     for (const x of all) x.fold = fold(x.name).s;
     const list = h(".taglist.pdfs"), find = h("input", { type: "search", placeholder: "Find by name", "aria-label": "Find a PDF by its name", autocomplete: "off", autocapitalize: "off", spellcheck: false, oninput: () => draw() }), n = h("small.chosen2");
     const count = () => { const k = tags.docs(id).length; n.textContent = k ? `${k} ${k === 1 ? "PDF has" : "PDFs have"} this tag` : "No PDF has this tag yet"; };

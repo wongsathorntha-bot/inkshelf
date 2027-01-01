@@ -49,8 +49,8 @@ class Tags extends Emitter {
     return !!v?.[0] && !!this.t[id] && !this.t[id].x;
   }
   of(doc) { return keys(doc).some(k => this.d[k]) ? this.list.filter(t => this.has(doc, t.id)) : []; }
-  docs(id) { return [...lib.docs.values()].filter(d => !d.trash && this.has(d, id)); }
-  count() { const n = new Map(); for (const d of lib.docs.values()) if (!d.trash) for (const t of this.of(d)) n.set(t.id, (n.get(t.id) || 0) + 1); return n; }
+  docs(id) { return [...lib.docs.values()].filter(d => !d.trash && !lib.archived(d) && this.has(d, id)); }
+  count() { const n = new Map(); for (const d of lib.docs.values()) if (!d.trash && !lib.archived(d)) for (const t of this.of(d)) n.set(t.id, (n.get(t.id) || 0) + 1); return n; }
 
   async make(name, c) { const id = uid(8); this.t[id] = { n: name, c, u: Date.now() }; await this.#changed(); return id; }
   async change(id, { name, c }) { const v = this.t[id]; this.t[id] = { n: name ?? v.n, c: c ?? v.c, u: Math.max(Date.now(), v.u + 1) }; await this.#changed(); }

@@ -244,7 +244,7 @@ export class RichEditor extends Emitter {
     const part = tidy(take(blocks, from, to)), { ff, fs } = this.base;
     let n = 0;
     e.clipboardData.setData("text/plain", part.map(b => { n = b.l === "n" && !b.v ? n + 1 : b.l ? n : 0; return (part.length > 1 && b.l ? `${"  ".repeat(b.v || 0)}${b.l === "n" && !b.v ? `${n}. ` : "- "}` : "") + textOf(b); }).join("\n"));
-    e.clipboardData.setData("text/html", `<div data-ink="${part.length}" style="font-family:${FACES[ff].name};font-size:${fs}pt">${html(part, this.base)}</div>`);
+    e.clipboardData.setData("text/html", `<div data-ink="${part.length}" style="font-family:${FACES[ff].shown || FACES[ff].name};font-size:${fs}pt">${html(part, this.base)}</div>`);
     if (e.type === "cut") this.remove();
   }
   #paste(e) {

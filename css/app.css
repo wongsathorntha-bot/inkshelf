@@ -18,10 +18,19 @@
   color-scheme: light;
   --paper: #fff; --ink: #17233b; --pencil: #5b667a; --rule: #c9d3e6; --wash: #f1f4fa; --desk: #dadcd9;
   --margin: #d8454b; --swipe: #ffe552; --onswipe: #17233b; --act: #1f49c7; --onact: #fff; --bad: #b3262d; --shade: rgba(23, 35, 59, .16);
-  --tab: #b5dcf9; --tabmid: #cae6fa; --tablow: #e3f1fc; --ontab: #17233b; --rim: rgba(23, 35, 59, .14);
+  --rim: rgba(23, 35, 59, .14);
+  /* The bar with the open PDFs: everything in it is made of one colour. --hue: see BARS in js/shelf.js */
+  --hue: #4f8df5; --bar: color-mix(in srgb, var(--hue) 19%, var(--paper)); --baredge: color-mix(in srgb, var(--hue) 38%, var(--paper)); --barink: color-mix(in srgb, var(--ink) 78%, var(--hue));
+  --tab: var(--paper); --tablow: color-mix(in srgb, var(--paper) 40%, transparent); --tabmid: color-mix(in srgb, var(--paper) 72%, transparent); --ontab: var(--ink);
 }
-@media (prefers-color-scheme: dark) { :root:not([data-theme=light]) { color-scheme: dark; --paper: #1b1e24; --ink: #e9edf3; --pencil: #9da7b6; --rule: #343d4f; --wash: #262a32; --desk: #111317; --margin: #a8434a; --swipe: #f0d64a; --act: #8fabff; --onact: #10172a; --bad: #ff9096; --tab: #9accf2; --tabmid: #3a5a76; --tablow: #22384c; --ontab: #10202f; --rim: rgba(233, 237, 243, .38); --shade: rgba(0, 0, 0, .5); } }
-:root[data-theme=dark] { color-scheme: dark; --paper: #1b1e24; --ink: #e9edf3; --pencil: #9da7b6; --rule: #343d4f; --wash: #262a32; --desk: #111317; --margin: #a8434a; --swipe: #f0d64a; --act: #8fabff; --onact: #10172a; --bad: #ff9096; --tab: #9accf2; --tabmid: #3a5a76; --tablow: #22384c; --ontab: #10202f; --rim: rgba(233, 237, 243, .38); --shade: rgba(0, 0, 0, .5); }
+:root[data-bar=lilac] { --hue: #8b7cf0; }
+:root[data-bar=mint] { --hue: #22b08f; }
+:root[data-bar=rose] { --hue: #ea6a93; }
+:root[data-bar=sand] { --hue: #d99a3d; }
+:root[data-bar=stone] { --hue: #7c8798; }
+:root[data-bar=navy] { --hue: #3d5a96; --bar: #17233b; --baredge: #17233b; --barink: #c6d1e6; --tab: #fff; --tablow: rgba(255, 255, 255, .11); --tabmid: rgba(255, 255, 255, .26); --ontab: #17233b; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme=light]) { color-scheme: dark; --paper: #1b1e24; --ink: #e9edf3; --pencil: #9da7b6; --rule: #343d4f; --wash: #262a32; --desk: #111317; --margin: #a8434a; --swipe: #f0d64a; --act: #8fabff; --onact: #10172a; --bad: #ff9096; --tab: color-mix(in srgb, var(--hue) 42%, var(--paper)); --tablow: rgba(255, 255, 255, .05); --tabmid: rgba(255, 255, 255, .12); --rim: rgba(233, 237, 243, .38); --shade: rgba(0, 0, 0, .5); } }
+:root[data-theme=dark] { color-scheme: dark; --paper: #1b1e24; --ink: #e9edf3; --pencil: #9da7b6; --rule: #343d4f; --wash: #262a32; --desk: #111317; --margin: #a8434a; --swipe: #f0d64a; --act: #8fabff; --onact: #10172a; --bad: #ff9096; --tab: color-mix(in srgb, var(--hue) 42%, var(--paper)); --tablow: rgba(255, 255, 255, .05); --tabmid: rgba(255, 255, 255, .12); --rim: rgba(233, 237, 243, .38); --shade: rgba(0, 0, 0, .5); }
 
 *, *::before, *::after { box-sizing: border-box; min-width: 0; }
 html, body { height: 100%; margin: 0; overflow: hidden; overscroll-behavior: none; }
@@ -63,18 +72,24 @@ body.reading #reader { display: block; }
 .rhost.on { visibility: visible; }
 body.drop::after { content: "Drop PDFs or folders to add them"; position: fixed; inset: 14px; z-index: 60; display: grid; place-content: center; font-size: 24px; font-weight: 600; background: color-mix(in srgb, var(--paper) 88%, transparent); border: 3px dashed var(--act); border-radius: 12px; }
 
-/* ---------- the open PDFs: one row of names on light blue, the one in front stronger ---------- */
+/* ---------- the open PDFs: a row of names on a bar in a soft colour, the one in front is white paper ---------- */
+.rbar, .splitbar, .openrow > span, .openrow .tabslot { background: var(--bar); }
+:root[data-bar=navy] :is(.rbar, .splitbar, .openrow) { --ink: #eef2fa; --pencil: #b7c3da; --act: #a9c0ff; --wash: rgba(255, 255, 255, .1); --rule: rgba(255, 255, 255, .16); --bad: #ff9ca1; }
+.strip .lately, .strip .plus, .strip .every { color: var(--barink); }
+.strip .lately { width: 38px; }
+@media (min-width: 701px) and (max-width: 800px) { .rbar .strip .lately { display: none; } } /* no room beside the tabs: it is in the menu there */
 .strip { display: flex; align-items: center; height: 50px; }
 .tabslot { min-width: 0; }
 .tabs { position: relative; display: flex; overflow-x: auto; scrollbar-width: none; overscroll-behavior-x: contain; }
 .tabs::-webkit-scrollbar { display: none; }
 .tab { position: relative; z-index: 0; flex: 0 1 auto; min-width: 128px; max-width: 290px; height: 50px; display: flex; align-items: center; }
 .tab:only-child { max-width: 440px; }
-.tab::before { content: ""; position: absolute; z-index: -1; inset: 7px 3px; background: var(--tablow); border-radius: 3px 9px 4px 8px / 9px 4px 8px 3px; transform: skewX(-5deg) rotate(-.5deg); }
-.tab.on::before { background: var(--tab); }
-.tname { flex: 1; align-self: stretch; padding-inline: 14px 2px; font-size: 14px; font-weight: 500; line-height: 50px; color: var(--pencil); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tab::before { content: ""; position: absolute; z-index: -1; inset: var(--in, 7px) 3px; background: var(--tablow); border-radius: 9px; transition: background .15s; }
+.tab.on::before { background: var(--tab); box-shadow: 0 1px 2px rgba(23, 35, 59, .16), 0 2px 8px rgba(23, 35, 59, .08); }
+.tab.on::after { content: ""; position: absolute; z-index: -1; left: 17px; right: 17px; bottom: var(--in, 7px); height: 2.5px; border-radius: 2px 2px 0 0; background: var(--hue); }
+.tname { flex: 1; align-self: stretch; padding-inline: 14px 2px; font-size: 14px; font-weight: 500; line-height: 50px; color: var(--barink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tab.on .tname { color: var(--ontab); }
-.tab .ib { width: 32px; height: 36px; margin-inline-end: 4px; color: var(--pencil); border-radius: 6px; }
+.tab .ib { width: 32px; height: 36px; margin-inline-end: 4px; color: var(--barink); border-radius: 6px; }
 .tab .ib .ic { width: 17px; height: 17px; }
 .tab.on .ib { color: var(--ontab); }
 .tab :focus-visible { outline-offset: -4px; }
@@ -87,8 +102,8 @@ body.drop::after { content: "Drop PDFs or folders to add them"; position: fixed;
 .openrow { display: none; }
 .openrow .plus { display: none; }
 .tabbed .openrow { display: contents; }
-.openrow > span { display: flex; align-items: center; justify-content: flex-end; padding: env(safe-area-inset-top) 14px 0 calc(14px + env(safe-area-inset-left)); font-size: 13px; color: var(--pencil); border-inline-end: 1.5px solid var(--margin); border-bottom: 1px solid var(--rule); }
-.openrow .tabslot { padding: env(safe-area-inset-top) calc(20px + env(safe-area-inset-right)) 0 10px; border-bottom: 1px solid var(--rule); }
+.openrow > span { display: flex; align-items: center; justify-content: flex-end; padding: env(safe-area-inset-top) 14px 0 calc(14px + env(safe-area-inset-left)); font-size: 13px; color: var(--pencil); border-inline-end: 1.5px solid var(--margin); border-bottom: 1px solid var(--baredge); }
+.openrow .tabslot { padding: env(safe-area-inset-top) calc(20px + env(safe-area-inset-right)) 0 10px; border-bottom: 1px solid var(--baredge); }
 
 /* ---------- library ---------- */
 .shelf { --top: env(safe-area-inset-top); position: relative; height: 100%; display: grid; grid-template: minmax(0, 1fr) / var(--rail, 248px) minmax(0, 1fr); }
@@ -118,6 +133,14 @@ body.drop::after { content: "Drop PDFs or folders to add them"; position: fixed;
 .tabbar { display: none; }
 .banner { display: flex; align-items: center; gap: 14px; padding: 12px 16px; margin-bottom: 18px; border-block: 1px solid var(--rule); }
 .banner p { flex: 1; }
+.banner.quiet { margin-bottom: 26px; border: 0; border-radius: 10px; background: var(--wash); color: var(--pencil); font-size: 14px; }
+.emptyit { color: var(--bad); }
+.wipebox { display: grid; gap: 14px; }
+.wipewhere { display: flex; flex-wrap: wrap; gap: 8px 22px; }
+.wipewhat { display: grid; gap: 2px; padding: 8px 0; border-block: 1px solid var(--rule); }
+.wipewhat .check { min-height: 42px; }
+.wipewhat .check span { flex: 1; }
+.wipewhat em { font-style: normal; color: var(--pencil); font-variant-numeric: tabular-nums; }
 .newfold { flex: none; margin-inline-start: 4px; padding: 0 15px 0 12px; }
 .way { margin: -14px 0 16px; }
 .crumbs i { font-style: normal; color: var(--pencil); }
@@ -139,7 +162,7 @@ body.drop::after { content: "Drop PDFs or folders to add them"; position: fixed;
 .fold.chosen { --edge: var(--act); }
 .paints { display: grid; grid-template-columns: repeat(auto-fill, minmax(46px, 1fr)); gap: 8px; padding: 6px 0 4px; }
 .paint { display: grid; place-items: center; height: 40px; border-radius: 0 7px 7px 7px; background: var(--tint, var(--paper)); color: #17233b; box-shadow: inset 0 0 0 1px var(--shade); }
-.paint:first-child { color: var(--ink); background: linear-gradient(to top left, transparent calc(50% - 1px), var(--margin) calc(50% - 1px) calc(50% + 1px), transparent calc(50% + 1px)); }
+.paints.few { grid-template-columns: repeat(8, minmax(0, 1fr)); padding-top: 14px; }
 .paint.on { box-shadow: 0 0 0 2.5px var(--paper), 0 0 0 5px var(--act); }
 .over, .fold.over { background: var(--swipe); color: var(--onswipe); }
 
@@ -155,6 +178,9 @@ body.drop::after { content: "Drop PDFs or folders to add them"; position: fixed;
 .tagbar { display: none; }
 .hues { display: grid; grid-template-columns: repeat(6, 1fr); gap: 9px; padding: 14px 0 4px; }
 .hue { display: grid; place-items: center; height: 42px; border-radius: 8px; background: var(--tint); color: #17233b; }
+.barset { flex-wrap: wrap; }
+.barhues { display: flex; gap: 11px; padding: 6px 4px; }
+.barhues .hue { width: 34px; height: 34px; border-radius: 50%; }
 .hue.on { box-shadow: 0 0 0 2.5px var(--paper), 0 0 0 5px var(--act); }
 .taglist { max-height: min(46vh, 400px); overflow-y: auto; overscroll-behavior: contain; }
 .tagrow { display: flex; align-items: center; border-bottom: 1px solid var(--rule); }
@@ -665,7 +691,25 @@ button.st { height: 34px; padding-inline: 2px; border-radius: 7px; }
 .stabs .ib { display: none; margin-inline-start: auto; }
 .slist { flex: 1; overflow-y: auto; padding: 8px 8px calc(16px + env(safe-area-inset-bottom)); overscroll-behavior: contain; }
 .slist .empty { padding: 14px 8px; font-size: 14px; }
-.thumbs { display: grid; grid-template-columns: 1fr 1fr; gap: 12px 10px; padding: 6px; }
+.thumbs { position: relative; display: grid; grid-template-columns: 1fr 1fr; gap: 12px 10px; padding: 6px; }
+/* Many pages at once: the panel takes the place of the PDF */
+.overbar { flex: none; display: flex; align-items: center; gap: 10px; padding: 7px 10px 5px; }
+.overbar .many { flex: 1; }
+.overbar > :not(.many) { display: none; }
+.desk { position: relative; }
+.side.large { position: absolute; z-index: 5; inset: 0; width: auto; border: 0; }
+.large .overbar { padding: 8px 14px; border-bottom: 1px solid var(--rule); }
+.large .overbar .many { flex: none; order: 3; }
+.large .overbar > :not(.many) { display: flex; }
+.large .overbar .pageslide { flex: 1; min-width: 60px; height: 34px; margin: 0; accent-color: var(--act); }
+.slideno { flex: none; min-width: 92px; justify-content: center; font-size: 14px; font-variant-numeric: tabular-nums; color: var(--pencil); }
+.sizes { flex: none; }
+.sizes .ib { width: 40px; height: 38px; }
+.large .slist { position: relative; padding: 10px 14px calc(20px + env(safe-area-inset-bottom)); background: var(--desk); }
+.large .thumbs { grid-template-columns: repeat(auto-fill, minmax(var(--tw, 138px), 1fr)); gap: 8px 12px; align-items: end; }
+.large .thumb > div { min-height: 26px; }
+.large .stabs .ib { display: grid; }
+.slist { position: relative; }
 .thumb { position: relative; }
 .tp { display: block; width: 100%; background: #fff; box-shadow: 0 0 0 1px var(--shade); }
 /* The bookmark on a page: a pale outline until it is tapped, then a red ribbon that hangs over the edge */
@@ -816,6 +860,7 @@ legend { padding: 0; margin-bottom: 2px; font-weight: 600; font-size: 14px; }
 :root[data-theme=dark] .toast { box-shadow: 0 0 0 1px #3a475f, 0 6px 24px rgba(0, 0, 0, .5); }
 
 /* ---------- tablet ---------- */
+@media (max-width: 700px) { .large .overbar { gap: 6px; } .large .overbar .many span { display: none; } .large .overbar .many { padding: 0 11px; } }
 @media (max-width: 1180px) { .seg span { display: none; } .seg button { padding: 0 11px; } }
 @container reader (max-width: 1180px) { .seg span { display: none; } .seg button { padding: 0 11px; } }
 /* Held upright there is no room for the colours beside the tools: what a tool can do gets a row of its own */
@@ -853,7 +898,7 @@ legend { padding: 0; margin-bottom: 2px; font-weight: 600; font-size: 14px; }
   .several:not(.paired) .rbar .tabslot { margin-top: -3px; }
   .several:not(.paired) .rbar .strip, .several .rbar .tab { height: 44px; }
   .several:not(.paired) .rbar .tname { line-height: 44px; }
-  .several:not(.paired) .rbar .tab::before { inset: 4px 3px; }
+  .several:not(.paired) .rbar .tab { --in: 4px; }
   .several:not(.paired) .rtitle { display: block; max-width: 60vw; }
 }
 
@@ -861,7 +906,7 @@ legend { padding: 0; margin-bottom: 2px; font-weight: 600; font-size: 14px; }
 .splitbar { grid-area: 1 / 1 / 2 / -1; display: flex; align-items: center; gap: 2px; height: calc(46px + env(safe-area-inset-top)); padding: env(safe-area-inset-top) calc(6px + env(safe-area-inset-right)) 0 calc(4px + env(safe-area-inset-left)); background: var(--paper); border-bottom: 1px solid var(--rule); }
 .splitbar .strip, .splitbar .tab { height: 45px; }
 .splitbar .tname { line-height: 45px; }
-.splitbar .tab::before { inset: 5px 3px; }
+.splitbar .tab { --in: 5px; }
 body.paired #reader { display: grid; grid-template: auto minmax(0, 1fr) / minmax(0, var(--one, 1fr)) 13px minmax(0, var(--other, 1fr)); background: var(--paper); }
 body.paired #reader.stacked { grid-template: auto minmax(0, var(--one, 1fr)) 13px minmax(0, var(--other, 1fr)) / minmax(0, 1fr); }
 .paired .rhost.one, .paired .rhost.two { position: relative; inset: auto; min-width: 0; min-height: 0; }
@@ -890,7 +935,7 @@ body.paired #reader.stacked { grid-template: auto minmax(0, var(--one, 1fr)) 13p
 .paired .rbar .rtop .ib { width: 40px; }
 .paired .toasts { bottom: calc(112px + env(safe-area-inset-bottom)); }
 .paired .rtitle { position: relative; z-index: 0; display: block; max-width: none; margin-inline-start: 4px; padding: 0 13px; font-weight: 500; font-size: 14.5px; color: var(--pencil); }
-.paired .rtitle::before { content: ""; position: absolute; z-index: -1; inset: 5px 2px; background: var(--tablow); border-radius: 3px 9px 4px 8px / 9px 4px 8px 3px; transform: skewX(-5deg) rotate(-.5deg); }
+.paired .rtitle::before { content: ""; position: absolute; z-index: -1; inset: 5px 2px; background: var(--tablow); border-radius: 9px; }
 .paired .focus .rtitle { color: var(--ontab); }
 .paired .focus .rtitle::before { background: var(--tab); }
 .paired .chip span { display: none; }
@@ -900,7 +945,7 @@ body.paired #reader.stacked { grid-template: auto minmax(0, var(--one, 1fr)) 13p
 .overkeys .paired #reader.stacked:has(.two .editor) { grid-template-rows: auto minmax(0, 7fr) 13px minmax(0, 13fr); }
 .overkeys .paired .stacked .rhost:not(:has(.editor)) :is(.rbar, .dock) { height: 0; min-height: 0; padding: 0; border: 0; overflow: hidden; }
 .tab.beside::before { background: var(--tabmid); }
-.tab.beside :is(.tname, .ib) { color: var(--ink); }
+.tab.beside :is(.tname, .ib) { color: var(--barink); }
 
 /* ---------- phone: tools and tabs at the bottom, within reach of the thumb ---------- */
 @keyframes drawer { from { transform: translateX(-100%); } }
@@ -913,7 +958,7 @@ body.paired #reader.stacked { grid-template: auto minmax(0, var(--one, 1fr)) 13p
   .strip, .tab { height: 42px; }
   .tname { line-height: 42px; }
   .tab { min-width: 112px; max-width: 210px; }
-  .tab::before { inset: 5px 3px; }
+  .tab { --in: 5px; }
   .many .rbar { display: block; height: auto; }
   .many .rtop { display: flex; align-items: center; gap: 2px; height: 48px; }
   .many .rbar .tabslot { margin-top: -3px; }
@@ -932,7 +977,7 @@ body.paired #reader.stacked { grid-template: auto minmax(0, var(--one, 1fr)) 13p
   .topbar .state.auth span, .topbar .state.off span { display: none; }
   .add { width: 44px; padding: 0; margin-inline-start: 4px; }
   .add span { display: none; }
-  .tabbar { display: grid; grid-template-columns: repeat(4, 1fr); padding: 4px 6px calc(4px + env(safe-area-inset-bottom)); border-top: 1.5px solid var(--margin); }
+  .tabbar { display: grid; grid-template-columns: repeat(5, auto); padding: 4px 6px calc(4px + env(safe-area-inset-bottom)); border-top: 1.5px solid var(--margin); }
   .tabbar button { display: grid; justify-items: center; gap: 1px; padding: 6px 0 3px; font-size: clamp(9.8px, 3.1vw, 12.5px); font-weight: 500; color: var(--pencil); }
   .tabbar span { position: relative; z-index: 0; padding: 0 6px; white-space: nowrap; }
   .roomy, .selects { display: none; }

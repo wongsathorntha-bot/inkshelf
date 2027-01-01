@@ -1,4 +1,4 @@
-// Smaller PDFs for Google Drive. The PDF worker writes a copy in which only the pictures changed (tools/worker-shrink.js).
+// Smaller PDFs for Google Drive. The PDF worker writes a copy in which the pictures changed (tools/worker-shrink.js).
 // Before that copy takes the place of the PDF it is opened again and compared with the original, page by page.
 import { db, settings } from "./db.js";
 import { lib } from "./lib.js";
@@ -9,18 +9,19 @@ import { files } from "./files.js";
 import { dialog } from "./ui.js";
 import { h, Emitter, fmtBytes, cleanName, isIOS } from "./util.js";
 
-const LEVELS = { small: { dpi: 180, quality: 0.78 }, tiny: { dpi: 120, quality: 0.62 } };
-export const SIZES = [["small", "Smaller", "For reading and zooming in: pictures at 180 dpi"], ["tiny", "Smallest", "For slides and quick notes: pictures at 120 dpi"]];
+// dpi: on a page as large as A4, whatever size the page says it has (a page made of a photo says it is 1.4 m wide)
+const LEVELS = { small: { dpi: 150, quality: 0.72 }, mid: { dpi: 120, quality: 0.56, bare: true }, tiny: { dpi: 100, quality: 0.42, bare: true } };
+export const SIZES = [["small", "Smaller", "Pictures stay clear when you zoom in"], ["mid", "Much smaller", "Good for slides and scanned books"], ["tiny", "Smallest", "Easy to read, but fine detail in pictures is lost, as in an ECG or an X-ray"]];
 const LIMIT = isIOS ? 170e6 : 800e6; // the memory of a phone or tablet does not allow more
 
 const levels = (now, pick, keep) => h("fieldset", [...(keep ? [["", ...keep]] : []), ...SIZES].map(([v, label, hint]) => h("label.pick", h("input", { type: "radio", name: "size", checked: v === now, onchange: () => pick(v) }), h("span", label, hint && h("small", hint)))));
 
-// A large PDF is on its way to Drive: as it is, or smaller? Resolves with "", "small" or "tiny".
+// A large PDF is on its way to Drive: as it is, or smaller? Resolves with "", "small", "mid" or "tiny".
 export function chooseSize(name, bytes) {
   if (settings.fit !== "ask") return Promise.resolve(settings.fit === "keep" || bytes < 1e6 ? "" : settings.fit);
   if (bytes < 8e6) return Promise.resolve("");
   return new Promise(done => {
-    let v = "small", always = false, ok = false;
+    let v = "mid", always = false, ok = false;
     dialog({
       title: "Save it smaller in Drive?",
       body: h("div", h("p", `${name} takes ${fmtBytes(bytes)}. The pictures in it can be stored with less detail. Text stays sharp.`), levels(v, x => (v = x), ["Keep it as it is", fmtBytes(bytes)]), h("label.check", h("input", { type: "checkbox", onchange: e => (always = e.target.checked) }), h("span", "Do the same with every PDF from now on"))),
@@ -31,7 +32,7 @@ export function chooseSize(name, bytes) {
 }
 // The same for a PDF that is in the library already
 export function askSmaller(doc) {
-  let v = "small";
+  let v = "mid";
   dialog({
     title: "Make this PDF smaller", body: h("div", h("p", `${cleanName(doc.name)} takes ${fmtBytes(doc.size)}. The pictures in it are stored with less detail, text and your annotations stay as they are.${doc.driveId ? " Google Drive keeps the larger version for 30 days." : ""}`), levels(v, x => (v = x))),
     actions: [{ label: "Cancel" }, { label: "Make smaller", kind: "primary", run: () => { lib.save(doc, { shrink: v }).then(() => shrinker.run(doc)); } }],
@@ -54,7 +55,7 @@ async function smaller(base, level, { onProgress, signal }) { // -> { key, size,
     port.on("InkShelfProgress", ({ part }) => onProgress?.(part * 0.95));
     const r = await until(port.sendWithPromise("InkShelfShrink", { ...LEVELS[level], size: base.size }));
     if (r.skip) return { kept: r.skip === "locked" ? "it is protected" : "it is signed, and a signature allows no changes" };
-    if (r.size > base.size * 0.9) return { kept: "it is already compact" };
+    if (r.size > base.size * 0.95) return { kept: "it is as small as it can be. It holds text and drawings, or pictures with little detail" };
     const made = { key: w.key, size: r.size }, now = await until(openPdf(files.open(made)));
     opened.push(now);
     await until(compare(old, now));
@@ -67,6 +68,12 @@ async function smaller(base, level, { onProgress, signal }) { // -> { key, size,
     if (!good) files.remove(w.key).catch(() => {});
   }
 }
+// The average colour of every square of 4 by 4 points. Single points say little: letters in a scan fall a little differently on them when the scan has other pixels
+function squares(c) {
+  const d = c.getContext("2d").getImageData(0, 0, c.width, c.height).data, w = Math.ceil(c.width / 4), sum = new Float32Array(w * Math.ceil(c.height / 4) * 3), n = new Uint8Array(sum.length);
+  for (let y = 0, i = 0; y < c.height; y++) for (let x = 0; x < c.width; x++, i += 4) { const k = ((y >> 2) * w + (x >> 2)) * 3; for (let j = 0; j < 3; j++) { sum[k + j] += d[i + j]; n[k + j]++; } }
+  return sum.map((v, k) => v / n[k]);
+}
 // Throws unless the new file shows the same: every page has its size, and a sample of pages has the same text and looks alike
 async function compare(a, b) {
   const wrong = what => { throw new Error(`the smaller copy was not right (${what})`); }, n = a.count;
@@ -74,17 +81,17 @@ async function compare(a, b) {
   const step = Math.max(1, Math.floor(n / 400));
   for (let i = 0; i < n; i += step) { const x = await a.info(i), y = await b.info(i); if (["w", "h", "rot", "unit"].some(k => Math.abs(x[k] - y[k]) > 0.02)) wrong(`page ${i + 1}`); }
   const look = async (d, i) => {
-    const page = await d.page(i), v = page.getViewport({ scale: 1 }), viewport = page.getViewport({ scale: 144 / Math.max(v.width, v.height) }), c = document.createElement("canvas");
+    const page = await d.page(i), v = page.getViewport({ scale: 1 }), viewport = page.getViewport({ scale: 288 / Math.max(v.width, v.height) }), c = document.createElement("canvas");
     c.width = Math.ceil(viewport.width); c.height = Math.ceil(viewport.height);
     await d.render(page, c, viewport).promise;
-    return { text: (await page.getTextContent()).items.map(t => t.str).join(""), px: c.getContext("2d").getImageData(0, 0, c.width, c.height).data };
+    return { text: (await page.getTextContent()).items.map(t => t.str).join(""), px: squares(c) };
   };
   for (const i of new Set([0, n - 1, ...Array.from({ length: 10 }, (_, k) => Math.floor((k + 0.5) * n / 10))])) {
     const x = await look(a, i), y = await look(b, i);
     if (x.text !== y.text) wrong(`text on page ${i + 1}`);
     let sum = 0, far = 0;
-    for (let k = 0; k < x.px.length; k++) { const d = Math.abs(x.px[k] - y.px[k]); sum += d; if (d > 70) far++; }
-    if (sum / x.px.length > 6 || far > x.px.length * 0.004) wrong(`picture on page ${i + 1}`);
+    for (let k = 0; k < x.px.length; k++) { const d = Math.abs(x.px[k] - y.px[k]); sum += d; if (d > 60) far++; } // sound copies, also of grainy scans in the smallest size: up to 3.5 and no square beyond 32
+    if (sum / x.px.length > 7 || far > x.px.length * 0.001) wrong(`picture on page ${i + 1}`);
   }
 }
 

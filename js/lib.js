@@ -7,7 +7,7 @@
 //        has, base:{id,size,key}   the original PDF is stored here (see files.js);  stale = Drive has a newer one
 //        fileMd5, pubFp, pubOcr  what the PDF on Drive currently contains
 //        edited    annotated here since the PDF on Drive was last rewritten
-//        shrink    "small" | "tiny": waits to be made smaller;   small  { id, size } of the larger original that Drive still has
+//        shrink    "small" | "mid" | "tiny": waits to be made smaller;   small  { id, size } of the larger original that Drive still has
 //        orig      id of the original before it was made smaller
 //        inkRev/inkPushed, textRev/textPushed   counters: different = something to upload
 //        txt       which original its searchable text was read from;   notes  typed notes [[page key, text, 1: a page of typed text]...]
@@ -19,6 +19,7 @@
 //        up        waiting to be created there;   make  the id it will get;   wait  not before something in it goes to Drive
 //        rename    true: it has a new name here;  moved  the folder it is still in on Drive;  paint  true: a new colour
 //        color     one of Drive's own folder colours, or none
+//        arch      the archive: what is in it is kept only in Google Drive, and is neither searched nor read
 import { db, settings, under } from "./db.js";
 import { Emitter, uid, debounce, sleep, PREVIEW } from "./util.js";
 import { Model, newer } from "./model.js";
@@ -83,13 +84,17 @@ class Library extends Emitter {
     this.emit("change");
   }
   // ----- folders inside folders. Outside syncing the top is "", and whatever is in an unknown folder is at the top. -----
+  get archive() { let a = null; for (const f of this.folders.values()) if (f.arch && (!a || (a.up && !f.up) || (!a.up === !f.up && f.id < a.id))) a = f; return a; } // two devices may have made one each
+  inArchive(id) { for (let f = this.folders.get(this.place(id)), n = 0; f && n < 60; f = this.folders.get(this.place(f.parent)), n++) if (f.arch) return true; return false; }
+  archived(doc) { return this.inArchive(doc.parent); }
   place(id) { return id && id !== this.root && this.folders.has(id) ? id : ""; }
-  // { kids: folders in each folder, by name;  docs: PDFs in each folder;  total: PDFs in it and everything below }
+  // { kids: folders in each folder, by name;  docs: PDFs in each folder;  total: PDFs in it and everything below }. The archive is beside the others, in no list of kids
   tree() {
     const kids = new Map([["", []]]), docs = new Map([["", []]]), total = new Map(), seen = new Set();
     const dirs = [...this.folders.values()].filter(f => f.id !== this.root);
     for (const f of dirs) { kids.set(f.id, []); docs.set(f.id, []); }
-    for (const f of dirs) kids.get(this.place(f.parent)).push(f);
+    const put = this.archive; // a second one, made by another device at the same time, is shown inside the first
+    for (const f of dirs) if (f !== put) kids.get(f.arch ? put.id : this.place(f.parent)).push(f);
     for (const d of this.docs.values()) if (!d.trash) docs.get(this.place(d.parent)).push(d);
     const walk = id => {
       const own = kids.get(id).filter(f => !seen.has(f.id)).sort(byName);
@@ -100,11 +105,13 @@ class Library extends Emitter {
       return n;
     };
     walk("");
+    if (put && !seen.has(put.id)) { seen.add(put.id); walk(put.id); }
     // Two devices can put two folders into each other at the same moment. Until Drive has decided, they are at the top.
     for (const f of dirs) if (!seen.has(f.id)) { seen.add(f.id); kids.get("").push(f); total.set("", total.get("") + walk(f.id)); }
     return { kids, docs, total };
   }
   inside(id, { kids } = this.tree()) { const all = new Set([id]); for (const i of all) for (const f of kids.get(i) || []) all.add(f.id); return all; } // the folder and everything below it
+  recent(n) { return [...this.docs.values()].filter(d => d.opened && !d.trash && !this.archived(d)).sort((a, b) => b.opened - a.opened).slice(0, n); } // the PDFs opened last
   path(id) { const way = []; for (let f = this.folders.get(this.place(id)); f && !way.includes(f); f = this.folders.get(this.place(f.parent))) way.unshift(f); return way; }
 
   async forget(doc) {

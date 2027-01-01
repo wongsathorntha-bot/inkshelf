@@ -2,7 +2,7 @@
 // then the one used last is in front, and the other one is awake beside it.
 // The others keep their place, their zoom and what can be undone. Those used last also keep their PDF in memory and are
 // back at once. The rest only keep the tab and are opened again when it is tapped, so that many tabs fit into an iPad.
-import { h, clamp, debounce, cleanName, canPair, isIOS, isWebKit } from "./util.js";
+import { h, clamp, debounce, cleanName, fmtAgo, canPair, isIOS, isWebKit } from "./util.js";
 import { btn, icon, menu, toast } from "./ui.js";
 import { db, settings } from "./db.js";
 import { appear, fly } from "./motion.js";
@@ -34,7 +34,7 @@ export class Tabs {
     Object.assign(this, { host, shelfHost, onopen, onshelf }); // onopen: a PDF comes to the front;  onshelf: the library does
     this.row = h(".tabs", { role: "tablist", "aria-label": "Open PDFs" });
     this.every = h("button.ib.every", { type: "button", title: "All open PDFs", "aria-label": "All open PDFs", onclick: e => this.#all(e.currentTarget) }, (this.more = h("span")), icon("down"));
-    this.strip = h(".strip", this.row, this.every, btn("plus", "Open another PDF", e => this.#another(e.currentTarget), { className: "ib plus" }));
+    this.strip = h(".strip", btn("clock", "Recently used", e => this.#recent(e.currentTarget), { className: "ib lately" }), this.row, this.every, btn("plus", "Open another PDF", e => this.#another(e.currentTarget), { className: "ib plus" }));
     this.row.addEventListener("wheel", e => { if (!e.deltaX && e.deltaY && !e.ctrlKey) { e.preventDefault(); this.row.scrollLeft += e.deltaY; } }, { passive: false });
     this.row.addEventListener("scroll", () => this.#fits(), { passive: true });
     new ResizeObserver(() => { this.#fits(); this.#sight(); }).observe(this.row);
@@ -45,6 +45,7 @@ export class Tabs {
     // Zooming beside the page, on the toolbar for example, would make the browser enlarge the whole app
     for (const t of ["gesturestart", "gesturechange"]) host.addEventListener(t, e => e.preventDefault(), { passive: false });
     host.addEventListener("wheel", e => { if (e.ctrlKey) e.preventDefault(); }, { passive: false });
+    sync.tabbed = id => this.list.includes(id);
     sync.waits = id => !!this.front && this.list.includes(id); // also one that is just being opened. While the library is shown nobody writes on them
     lib.on("change", id => this.#changed(id));
     addEventListener("keydown", e => { // in a browser window these keys belong to the browser, in the installed app they arrive here
@@ -212,7 +213,7 @@ export class Tabs {
     if (id !== this.front) { this.front = id; this.#use(id); this.#draw(); this.#store(); }
     for (const r of this.awake) r.focus(r.doc.id === id);
   }
-  #lately(n) { return [...lib.docs.values()].filter(d => d.opened && !d.trash && !this.list.includes(d.id)).sort((x, y) => y.opened - x.opened).slice(0, n); }
+  #lately(n) { return [...lib.docs.values()].filter(d => d.opened && !d.trash && !lib.archived(d) && !this.list.includes(d.id)).sort((x, y) => y.opened - x.opened).slice(0, n); }
   #swap() { this.pair?.reverse(); settings.set("share", 1 - settings.share); this.#lay(); this.#store(); }
   get stacked() { return settings.stack === "auto" ? innerHeight > innerWidth : settings.stack === "yes"; } // one above the other: on an iPad held upright, or as it was chosen
   #turnPair() { const to = !this.stacked; settings.set("stack", to === innerHeight > innerWidth ? "auto" : to ? "yes" : "no"); this.#lay(); }
@@ -384,6 +385,14 @@ export class Tabs {
       rest.length > 0 && { icon: "close", label: rest.length === 1 ? "Close the one without a tab" : `Close the ${rest.length} without a tab`, run: () => this.close(...rest) },
       { icon: "close", label: "Close all", run: () => this.close(...this.list) },
     ], { title: `${this.list.length} open PDFs` });
+  }
+  #recent(a) { // the last 20, also those that are open now
+    const now = new Set(this.list), list = lib.recent(20);
+    menu(a, [
+      ...list.map(d => ({ icon: now.has(d.id) ? "tabs" : "file", label: cleanName(d.name), hint: `${now.has(d.id) ? "Open, " : ""}${fmtAgo(d.opened)}`, on: d.id === this.front, run: () => (now.has(d.id) ? this.show(d.id, { tool: this.#tool() }) : this.open(d)) })),
+      !list.length && h("p.empty", "PDFs that you open are listed here."), list.length > 0 && "-",
+      { icon: "clock", label: "Show them in the library", run: () => this.library("recent") },
+    ].filter(Boolean), { title: "Recently used" });
   }
   #another(a) {
     const last = this.#lately(6);

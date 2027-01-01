@@ -2,7 +2,7 @@
 import { Emitter, h, uid, clamp, isTouch, isIOS } from "./util.js";
 import { db, settings } from "./db.js";
 import { packed, unpacked } from "./files.js";
-import { bounds, union, hit, inLasso, moved, eraseAt, simplify, recognize, straight, stacked, frameOf, boxPoint, fitIn, fillMode } from "./objects.js";
+import { STAMPS, bounds, union, hit, inLasso, moved, eraseAt, simplify, recognize, straight, stacked, frameOf, boxPoint, fitIn, fillMode } from "./objects.js";
 import { PENS, MARKERS, inkOn } from "./inks.js";
 import { kit, PLAIN, tidy, alike } from "./kit.js";
 import { posAfter, spotsAfter } from "./model.js";
@@ -21,6 +21,7 @@ const DEFAULT = {
   free: { s: "hand", c: MARKERS[0], w: 12 }, // anywhere. s: hand | line | box
   erase: { part: false, r: 9, only: false },
   shape: { s: "rect", c: PENS[2], w: 1.6, f: false },
+  stamp: { s: "star", z: 28, star: "#F2A900", check: "#17803D", cross: "#D8343B" }, // z: how large. Each has a colour of its own
   text: { c: PENS[0], fs: 13, bg: "", ff: FIRST },
   colors: [], // of text, mixed by oneself. Those of the pens and highlighters are in kit.js
 };
@@ -116,7 +117,7 @@ export class Pen extends Emitter {
     el.classList.toggle("glide", this.glides);
     el.dataset.tool = t;
     const r = Math.round(this.opts.erase.r);
-    el.style.setProperty("--cur", t === "erase" ? `url("data:image/svg+xml,${encodeURIComponent(`<svg xmlns='http://www.w3.org/2000/svg' width='${2 * r + 2}' height='${2 * r + 2}'><circle cx='${r + 1}' cy='${r + 1}' r='${r}' fill='rgba(255,255,255,.5)' stroke='#17233B'/></svg>`)}") ${r + 1} ${r + 1}, cell` : t === "text" || t === "cursor" ? "text" : t === "read" ? "grab" : "crosshair");
+    el.style.setProperty("--cur", t === "erase" ? `url("data:image/svg+xml,${encodeURIComponent(`<svg xmlns='http://www.w3.org/2000/svg' width='${2 * r + 2}' height='${2 * r + 2}'><circle cx='${r + 1}' cy='${r + 1}' r='${r}' fill='rgba(255,255,255,.5)' stroke='#17233B'/></svg>`)}") ${r + 1} ${r + 1}, cell` : t === "text" || t === "cursor" || t === "hl" ? "text" : t === "read" ? "grab" : "crosshair");
   }
   // The mouse points at links
   #hover({ clientX: x, clientY: y }) {
@@ -169,7 +170,7 @@ export class Pen extends Emitter {
       if (tool === "read") act = this.#read(e, had);
       else if (type === "touch" && !this.fingerDraws) act = this.glides ? this.#read(e, had, tool === "cursor") : this.#pan(e, had);
       else if (tool === "cursor") act = this.#choose(e, had);
-      else act = { pen: this.#ink, hl: this.#marker, free: this.#freely, erase: this.#erase, lasso: this.#lasso, shape: this.#shape, text: this.#pan }[tool].call(this, e);
+      else act = { pen: this.#ink, hl: this.#marker, free: this.#freely, erase: this.#erase, lasso: this.#lasso, shape: this.#shape, stamp: this.#stamp, text: this.#pan }[tool].call(this, e);
       if (slot && ["pen", "hl", "free", "shape"].includes(tool)) this.#orTap(act, e, fill);
       if (act && !["read", "cursor", "text"].includes(tool) && (type !== "touch" || this.fingerDraws)) { act.writes = true; this.view.pause(true); }
     }
@@ -454,6 +455,7 @@ export class Pen extends Emitter {
     if (tool === "lasso") { const o = objs.find(x => hit(x, at.x, at.y, r)); if (note && (!o || o.tx !== undefined)) return type(); if (!o && empty) return this.#openBox(at.page, box.i); this.select(o ? { page: at.page, ids: [o.id] } : null); return; }
     if (!this.reads) { // the finger does not draw: its taps still reach the picture boxes
       if (e.pointerType !== "touch" || this.fingerDraws) return;
+      if (this.opts.tool === "stamp" && at.inside) return this.model.add(this.#stamped(at)); // the pencil draws, a finger moves the page: a tap is meant for the stamp all the same
       if (note) type(); else if (box) empty ? this.#openBox(at.page, box.i) : this.select({ page: at.page, ids: [box.o.id] });
       return;
     }
@@ -643,6 +645,22 @@ export class Pen extends Emitter {
         frame ||= requestAnimationFrame(() => { frame = 0; v.sketch(page, (ctx, on) => on(ctx, obj)); });
       },
       up: () => { cancelAnimationFrame(frame); const p = obj.pts; if (Math.hypot(p[2] - p[0], p[3] - p[1]) * v.S > 5) this.#add(page, obj); v.clearLive(); },
+      cancel: () => cancelAnimationFrame(frame),
+    };
+  }
+
+  // ---------- stamps ----------
+  // One tap puts it there, and as long as the finger or the pencil stays down it can be moved
+  #stamped({ page, x, y }) { const { s, z, [s]: c } = this.opts.stamp, d = z / 2; return { k: "shape", p: page.key, s, c: inkOn(page, c), w: Math.round(z * STAMPS[s] * 100) / 100, r: (360 - page.rot) % 360, pts: [x - d, y - d, x + d, y + d].map(v => Math.round(v * 100) / 100) }; }
+  #stamp(e) {
+    const v = this.view, at = v.at(e.clientX, e.clientY), page = at.page;
+    if (!at.inside) return this.#pan(e);
+    let obj = this.#stamped(at), frame = 0;
+    const draw = () => { frame = 0; v.sketch(page, (ctx, on) => on(ctx, obj)); };
+    draw();
+    return {
+      move: (_, m) => { obj = this.#stamped({ ...v.at(m.clientX, m.clientY, page), page }); frame ||= requestAnimationFrame(draw); },
+      up: () => { cancelAnimationFrame(frame); this.model.add(obj); v.clearLive(); },
       cancel: () => cancelAnimationFrame(frame),
     };
   }

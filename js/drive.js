@@ -103,7 +103,7 @@ export const drive = {
   inData: id => listAll({ q: `'${esc(id)}' in parents and trashed=false` }, 50000),
   findMarked: value => listAll({ q: `mimeType='${FOLDER}' and trashed=false and appProperties has { key='inkshelf' and value='${value}' }`, orderBy: "createdTime" }),
   findNamed: (name, parent) => listAll({ q: `mimeType='${FOLDER}' and trashed=false and name='${esc(name)}' and '${esc(parent)}' in parents`, orderBy: "createdTime" }),
-  createFolder: (name, parent, mark, id) => json(`${API}/files?${qs({ supportsAllDrives: "true", fields: FILE })}`, send("POST", { id, name, mimeType: FOLDER, parents: [parent || "root"], ...(mark && { appProperties: { inkshelf: mark } }) })),
+  createFolder: (name, parent, mark, id, color) => json(`${API}/files?${qs({ supportsAllDrives: "true", fields: FILE })}`, send("POST", { id, name, mimeType: FOLDER, parents: [parent || "root"], ...(mark && { appProperties: { inkshelf: mark } }), ...(color && { folderColorRgb: color }) })),
   newId: async () => (await json(`${API}/files/generateIds?count=1&space=drive&type=files`)).ids[0], // known before creating, so a repeated try cannot make a second folder
   allIn: id => listAll({ q: `'${esc(id)}' in parents and trashed=false and (mimeType='${PDF}' or mimeType='${FOLDER}' or mimeType='${SHORTCUT}')` }, 10000),
 

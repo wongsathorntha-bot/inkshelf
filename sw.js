@@ -1,13 +1,13 @@
 // Keeps a copy of the app on the device, so it opens without internet.
 // Raise CORE after changing files in js/, css/, icons/ or index.html, and the number behind js/main.js in index.html with it. Raise the others only when vendor/ changes.
-const CORE = "inkshelf-core-31", PDF = "inkshelf-pdf-6.5.438c", OCR = "inkshelf-ocr-7.0.0", TYPE = "inkshelf-type-1";
+const CORE = "inkshelf-core-32", PDF = "inkshelf-pdf-6.5.438d", OCR = "inkshelf-ocr-7.0.0", TYPE = "inkshelf-type-1";
 const FILES = {
   [CORE]: ["./", "config.js", "manifest.webmanifest", "css/app.css", "css/type.css", "icons/icon.svg", "icons/icon-192.png", "icons/apple-touch-icon.png",
     ...["main", "util", "db", "files", "auth", "connection", "frame", "drive", "lib", "sync", "model", "objects", "paper", "inks", "letters", "blocks", "type", "typefaces", "rich", "editor", "textbox", "textbar", "flow", "settle", "pagesetup", "pdftext", "keyboard", "text", "toc", "contents", "title", "naming", "pdfdoc", "view", "pen", "crop", "reader", "tabs", "shelf", "setup", "search", "ocr", "notebook", "camera", "shrink", "peek", "ways", "tags", "tagging", "ui", "backup", "backupview", "cover", "covers", "folders", "lock", "kit", "palette", "signs", "clip", "motion"].map(f => `js/${f}.js`),
     ...["ui-latin-400", "ui-latin-500", "ui-latin-600", "ui-thai-400", "ui-thai-500", "ui-thai-600", "ui-extra-400", "note-latin-400", "note-thai-400", "note-extra-400"].map(f => `vendor/fonts/${f}.woff2`), "vendor/type/sarabun-400.woff", "vendor/type/sarabun-700.woff", "vendor/freehand.js", "vendor/qr.js"],
   [PDF]: ["pdf.min.mjs", "pdf.worker.min.mjs", "pdf.renderer.min.mjs", "cmaps.pack", "fonts.pack"].map(f => `vendor/pdfjs/${f}`),
   [OCR]: ["tesseract.esm.min.js", "worker.min.js", "tesseract-core-simd-lstm.wasm.js", "eng.traineddata.gz", "tha.traineddata.gz"].map(f => `vendor/ocr/${f}`),
-  [TYPE]: [...["sarabun", "arimo", "inksans", "tinos", "caladea", "cousine", "trirong", "prompt", "kanit", "niramit", "k2d", "mali"].flatMap(f => ["400", "700", "400i", "700i"].map(s => `type/${f}-${s}.woff`)), "type/signs.woff", "type/maths.woff", "shape.js", "harfbuzz.wasm"].map(f => `vendor/${f}`), // the other fonts for typed text: kept when somebody types for the first time
+  [TYPE]: [...["sarabun", "arimo", "heros", "inksans", "apodi", "tinos", "caladea", "cousine", "trirong", "prompt", "kanit", "niramit", "k2d", "mali"].flatMap(f => ["400", "700", "400i", "700i"].map(s => `type/${f}-${s}.woff`)), "type/signs.woff", "type/maths.woff", "shape.js", "harfbuzz.wasm"].map(f => `vendor/${f}`), // the other fonts for typed text: kept when somebody types for the first time
 };
 async function fill(name) { // the name in the address: the servers of GitHub may hand out the previous version of a file for up to 10 minutes, but not under an address that is new
   const cache = await caches.open(name);

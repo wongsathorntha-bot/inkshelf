@@ -65,7 +65,7 @@ class Indexer extends Emitter {
   failed = new Set();
   todo() {
     const old = d => d.has && d.txt && d.txt !== d.base.id;
-    return [...lib.docs.values()].filter(d => (old(d) || (!d.txt && !(d.driveId && sync.sides[`${d.driveId}.text`]))) && !d.trash && !this.failed.has(d.id) && (d.has || (d.driveId && auth.connected && navigator.onLine)) && (d.size || 0) < (isIOS ? 60e6 : 400e6));
+    return [...lib.docs.values()].filter(d => (old(d) || (!d.txt && !(d.driveId && sync.sides[`${d.driveId}.text`]))) && !d.trash && !lib.archived(d) && !this.failed.has(d.id) && (d.has || (d.driveId && auth.connected && navigator.onLine)) && (d.size || 0) < (isIOS ? 60e6 : 400e6));
   }
   // PDFs that would have to be downloaded for reading, when that is so much that the person should decide
   get waiting() {
@@ -117,9 +117,9 @@ export const indexer = new Indexer();
 export function searchNames(q) {
   const query = parseQuery(q), list = [];
   if (!query.terms.length) return list;
-  for (const doc of lib.docs.values()) if (!doc.trash) { const name = cleanName(doc.name), at = nameHits(name, query); if (at) list.push({ doc, name, at }); }
+  for (const doc of lib.docs.values()) if (!doc.trash && !lib.archived(doc)) { const name = cleanName(doc.name), at = nameHits(name, query); if (at) list.push({ doc, name, at }); }
   for (const tag of tags.list) { const at = nameHits(tag.name, query); if (at) list.push({ tag, name: tag.name, at }); }
-  for (const folder of lib.folders.values()) if (folder.id !== lib.root) { const at = nameHits(folder.name, query); if (at) list.push({ folder, name: folder.name, at }); }
+  for (const folder of lib.folders.values()) if (folder.id !== lib.root && !lib.inArchive(folder.id)) { const at = nameHits(folder.name, query); if (at) list.push({ folder, name: folder.name, at }); }
   return list.sort((a, b) => (a.at[0][0] > 0) - (b.at[0][0] > 0) || (b.doc?.opened || 0) - (a.doc?.opened || 0) || byName(a, b));
 }
 // The words inside. Calls onResult({ doc, hits:[{ page, n, before, hit, after }], total }) as PDFs are found; only the first three hits
@@ -128,7 +128,7 @@ export async function searchAll(q, onResult, signal, onProgress) {
   const query = parseQuery(q);
   if (!query.terms.length) return { searched: 0, missing: 0 };
   let searched = 0, missing = 0;
-  const docs = [...lib.docs.values()].filter(d => !d.trash).sort((a, b) => (b.opened || 0) - (a.opened || 0));
+  const docs = [...lib.docs.values()].filter(d => !d.trash && !lib.archived(d)).sort((a, b) => (b.opened || 0) - (a.opened || 0));
   const ahead = []; // texts are loaded a few in advance
   for (const [at, doc] of docs.entries()) {
     if (signal?.aborted) return null;

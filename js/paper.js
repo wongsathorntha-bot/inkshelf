@@ -17,9 +17,10 @@ export const NAMES = {
   day: "Day", week: "Week", month: "Month", music: "Music", tab: "Guitar tab",
   box12: "2 pictures, 1 × 2", box12n: "2 pictures with text, 1 × 2", box13n: "3 pictures with text, 1 × 3", box22: "4 pictures, 2 × 2", box23: "6 pictures, 2 × 3",
   dots: "Dotted", grid: "Grid", // of the first versions: their pattern breaks off at the end of a page. Pages made with them stay as they are
-  box12t: "2 pictures with text, 1 × 2", // until version 1.7: upright boxes for the pictures, no lines for the text
+  box12u: "2 pictures with text, 1 × 2",
+  box12t: "2 pictures with text, 1 × 2", // until version 1.7: upright boxes for the pictures, no lines for the text. And box12n until 2.7: text also beside the pictures
 };
-export const NEWER = { box12t: "box12n" }; // the page after one of these gets the new paper
+export const NEWER = { box12t: "box12u", box12n: "box12u" }; // the page after one of these gets the new paper
 export const LIKE = { dots: "dots5", grid: "grid5", ...NEWER }; // offered in their place
 export const GROUPS = [
   ["To type on, like in Word", ["doc"]],
@@ -27,14 +28,14 @@ export const GROUPS = [
   ["Notes", ["cornell", "cols2", "cols3", "legal", "todo", "meeting", "table"]],
   ["Planner", ["day", "week", "month"]],
   ["Music", ["music", "tab"]],
-  ["Pictures", ["box12", "box12n", "box13n", "box22", "box23"]],
+  ["Pictures", ["box12", "box12u", "box13n", "box22", "box23"]],
 ];
 export const isDark = pc => pc === "d" || (!!DYES[pc] && isDeep(pc)); // the colour of a cover counts too
 export const toneOf = pc => TONES[pc || ""] || (DYES[pc] ? { ...TONES[isDeep(pc) ? "d" : ""], bg: dyeOf(pc) } : TONES[""]);
 export const hasBoxes = tpl => !!GRID[tpl];
 
 // ---------- pages with picture boxes ----------
-const GRID = { box12: [1, 2], box12n: [1, 2], box13n: [1, 3], box22: [2, 2], box23: [2, 3], box12t: [1, 2], box13: [1, 3], box14: [1, 4] }; // columns and rows of an upright page. The last three are not offered any more, pages made with them stay as they are
+const GRID = { box12: [1, 2], box12u: [1, 2], box12n: [1, 2], box13n: [1, 3], box22: [2, 2], box23: [2, 3], box12t: [1, 2], box13: [1, 3], box14: [1, 4] }; // columns and rows of an upright page. The last three are not offered any more, pages made with them stay as they are
 const TEXT = 0.3; // beside a picture: this much of the width is for text
 const texts = tpl => tpl === "box12n" || tpl === "box12t";
 function cells(tpl, w, ht) { // [left, top, right, bottom] of each. On a wide page there are as many columns as there were rows, except with text
@@ -58,8 +59,15 @@ function noted3(w, ht) {
   const high = rows * step, g = (all - 3 * high) / 2, x = m + Math.min(most, high * 16 / 9), r = w - m;
   return { step, all: [0, 1, 2].map(i => { const y = m + i * (high + g); return { box: [m, y, x, y + high], side: [x + g0, y, r, y + high] }; }) };
 }
-const LINED = { box12n: noted, box13n: noted3 };
-export const whole = tpl => tpl === "box13n"; // pictures are put in there as they are, with nothing cut off
+// Two pictures as wide as the page, with lined text only below each of them. On a wide page they are side by side
+function noted2(w, ht) {
+  const m = Math.min(28, Math.min(w, ht) * 0.05), g = m * 0.72, gap = 6, flat = w > ht, wide = flat ? (w - 2 * m - g) / 2 : w - 2 * m, high = flat ? ht - 2 * m : (ht - 2 * m - g) / 2, step = 18;
+  let n = Math.max(3, Math.floor((high - gap - wide * 0.75) / step)); // as many lines as fit below a picture of 4:3, else as few as leave room for one of 16:9
+  if (n === 3 && wide / (high - gap - 4 * step) < 1.85) n = 4;
+  return { step, all: [0, 1].map(i => { const x = m + (flat ? i * (wide + g) : 0), y = m + (flat ? 0 : i * (high + g)), z = y + high - n * step; return { box: [x, y, x + wide, z - gap], low: [x, z, x + wide, y + high] }; }) };
+}
+const LINED = { box12u: noted2, box12n: noted, box13n: noted3 };
+export const whole = tpl => tpl === "box13n" || tpl === "box12u"; // pictures are put in there as they are, with nothing cut off
 const parts = (tpl, w, ht) => (LINED[tpl] ? LINED[tpl](w, ht).all : cells(tpl, w, ht).map(([a, b, c, d, g]) => { if (!texts(tpl)) return { box: [a, b, c, d] }; const x = a + (c - a) * (1 - TEXT); return { box: [a, b, x - g / 2, d], side: [x + g / 2, b, c, d] }; }));
 export const boxes = (tpl, w, ht) => parts(tpl, w, ht).map(p => p.box.map(r2)); // for the pictures
 export const notes = (tpl, w, ht) => { const all = parts(tpl, w, ht); return [...all.map(p => p.side), ...all.map(p => p.low)].filter(Boolean).map(r => r.map(r2)); }; // for text: first the places beside the pictures, then those under them

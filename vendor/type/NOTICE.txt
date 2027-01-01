@@ -1,5 +1,5 @@
 Fonts for typed text.
-The files are parts (subsets) of the original fonts, made by tools/fonts.py. Each font is licensed under the SIL Open Font License, Version 1.1, which follows below.
+The files are parts (subsets) of the original fonts, made by tools/fonts.py. Each font is licensed under the SIL Open Font License, Version 1.1, which follows below, except Ink Heros: its licence is at the end.
 
 Arimo: Copyright 2020 The Arimo Project Authors (https://github.com/googlefonts/arimo)
 Caladea: Copyright 2012 The Caladea Project Authors (https://github.com/huertatipografica/Caladea)
@@ -15,6 +15,8 @@ Tinos: Copyright 2026 The Tinos Project Authors (https://github.com/googlefonts/
 Trirong: Copyright (c) 2015, Cadson Demak (info@cadsondemak.com)
 maths.woff, from noto-sans-math: Copyright 2022 Google LLC. All Rights Reserved.
 signs.woff, from noto-sans-symbols-2: Copyright 2022 The Noto Project Authors (https://github.com/notofonts/symbols)
+Apodi: Copyright 2026 The Apodi Project Authors (https://github.com/Prelude-LTDA/apodi), built from Open Sans and Noto
+Ink Heros, a changed part of TeX Gyre Heros: Copyright 2007-2018 B. Jackowski and J. M. Nowacki (on behalf of TeX Users Groups)
 
 
 -----------------------------------------------------------
@@ -103,3 +105,40 @@ INCLUDING ANY GENERAL, SPECIAL, INDIRECT, INCIDENTAL, OR CONSEQUENTIAL
 DAMAGES, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
 FROM, OUT OF THE USE OR INABILITY TO USE THE FONT SOFTWARE OR FROM
 OTHER DEALINGS IN THE FONT SOFTWARE.
+
+
+-----------------------------------------------------------
+Ink Heros: this work is a changed version of TeX Gyre Heros 2.004 (only some characters, TrueType curves, another name).
+The original: http://www.gust.org.pl/projects/e-foundry/tex-gyre/heros
+-----------------------------------------------------------
+
+% This is a preliminary version (2006-09-30), barring acceptance from
+% the LaTeX Project Team and other feedback, of the GUST Font License.
+% (GUST is the Polish TeX Users Group, http://www.gust.org.pl)
+%
+% For the most recent version of this license see
+% http://www.gust.org.pl/fonts/licenses/GUST-FONT-LICENSE.txt
+% or
+% http://tug.org/fonts/licenses/GUST-FONT-LICENSE.txt
+%
+% This work may be distributed and/or modified under the conditions
+% of the LaTeX Project Public License, either version 1.3c of this
+% license or (at your option) any later version.
+% 
+% Please also observe the following clause:
+% 1) it is requested, but not legally required, that derived works be
+%    distributed only after changing the names of the fonts comprising this
+%    work and given in an accompanying "manifest", and that the
+%    files comprising the Work, as listed in the manifest, also be given
+%    new names. Any exceptions to this request are also given in the
+%    manifest.
+%    
+%    We recommend the manifest be given in a separate file named
+%    MANIFEST-<fontid>.txt, where <fontid> is some unique identification
+%    of the font family. If a separate "readme" file accompanies the Work, 
+%    we recommend a name of the form README-<fontid>.txt.
+%
+% The latest version of the LaTeX Project Public License is in
+% http://www.latex-project.org/lppl.txt and version 1.3c or later
+% is part of all distributions of LaTeX version 2006/05/20 or later.
+

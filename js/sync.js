@@ -25,6 +25,7 @@ const DATA_FOLDER = "_InkShelf data (do not edit)", TAGS = "library.tags";
 const READS = 2; // grows when more is wanted to know about each file than before: then the whole library is read once more
 // Google Drive's own folder colours. Any other one would be replaced there by the closest of these.
 export const TINTS = ["#ac725e", "#d06b64", "#f83a22", "#fa573c", "#ff7537", "#ffad46", "#fad165", "#fbe983", "#b3dc6c", "#7bd148", "#16a765", "#42d692", "#92e1c0", "#9fe1e7", "#9fc6e7", "#4986e7", "#9a9cff", "#b99aff", "#a47ae2", "#cd74e6", "#f691b2", "#cca6ac", "#cabdbf", "#c2c2c2"];
+export const PAINTS = ["#9fc6e7", "#92e1c0", "#fad165", "#f691b2", "#b99aff", "#ffad46", "#7bd148", "#9a9cff"]; // new folders get one of these
 const PLAIN = "#8f8f8f"; // what Drive says about a folder without a colour
 const tint = c => { c = (c || "").toLowerCase(); return c && c !== PLAIN ? c : undefined; };
 const online = () => navigator.onLine !== false;
@@ -34,6 +35,8 @@ class Sync extends Emitter {
   sides = {};        // helper files: name -> { id, md5, seen, size }
   fronts = new Map(); // the PDFs on the screen, one or two: doc id -> PdfDoc. Set by the reader
   open = new Map();  // the PDFs that are open in memory: doc id -> PdfDoc
+  tabbed = () => false; // is this doc id open in a tab at all? - set by the tabs
+  parked = new Map(); // doc id -> when it was put into the archive here
   waits = () => false; // is this doc id open in a tab, and somebody is using the tabs? - set by the tabs
   progress = new Map(); // doc id -> { kind: "up" | "down", part }
   #timer = 0;
@@ -119,12 +122,27 @@ class Sync extends Emitter {
     for (const d of docs) if (d.driveId && this.#inkDue(d)) await this.#each(d, () => this.#pushInk(d));
     for (const d of docs) if (d.driveId && (d.textRev || 0) !== (d.textPushed || 0)) await this.#each(d, () => this.#pushText(d));
     for (const d of docs) if (d.driveId && d.has && !d.stale && d.md5 && d.fileMd5 && d.md5 !== d.fileMd5) await this.#each(d, () => this.#checkContent(d));
-    for (const d of docs) if (d.stale && d.has && d.driveId && !this.shows(d) && (this.#pdfDue(d) || d.pin || settings.offlineAll || d.size < 30e6)) await this.#each(d, () => this.download(d));
+    for (const d of docs) if (d.stale && d.has && d.driveId && !this.shows(d) && !lib.archived(d) && (this.#pdfDue(d) || d.pin || settings.offlineAll || d.size < 30e6)) await this.#each(d, () => this.download(d));
     for (const d of docs) if (d.driveId && this.#pdfDue(d) && this.#canPublish(d)) await this.#each(d, () => this.publish(d));
+    for (const d of docs) if (this.#parkable(d)) await lib.dropFile(d);
     this.status.last = Date.now();
     db.put("kv", "lastSync", this.status.last);
     this.#set(docs.some(d => d.err) ? "warn" : "ok");
     return this.#background(docs);
+  }
+  // In the archive a PDF is only in Google Drive. Its copy on this device goes as soon as Drive has everything and nobody reads it
+  #parkable(d) {
+    return d.has && !!d.driveId && !d.trash && !d.up && !d.moved && !d.rename && !d.err && !d.shrink && !this.#inkDue(d) && !this.#pdfDue(d) && (d.textRev || 0) === (d.textPushed || 0) && lib.archived(d)
+      && !this.shows(d) && !this.open.has(d.id) && !this.tabbed(d.id) && !this.progress.has(d.id) && Date.now() - (this.parked.get(d.id) || 0) > 9000; // a moment for "Undo"
+  }
+  async archive() { // its folder, made when it is needed for the first time
+    const old = lib.archive;
+    if (old) return old.id;
+    const f = { id: "L" + uid(12), name: "Archive", parent: lib.root, up: true, arch: true, color: "#c2c2c2" };
+    lib.folders.set(f.id, f);
+    await lib.saveFolders();
+    this.kick();
+    return f.id;
   }
   // One PDF's problem must not stop the others.
   async #each(doc, fn) {
@@ -149,7 +167,7 @@ class Sync extends Emitter {
       await this.#each(d, () => this.#pullText(d, side));
     }
     const writing = [...this.fronts.keys()].some(id => Date.now() - (lib.docs.get(id)?.touched || 0) < 15000); // somebody writes: large downloads can wait
-    for (const d of docs.filter(d => d.driveId && !d.has && (d.pin || settings.offlineAll) && !d.trash && !d.err).sort((a, b) => (b.added || 0) - (a.added || 0))) {
+    for (const d of docs.filter(d => d.driveId && !d.has && (d.pin || settings.offlineAll) && !d.trash && !d.err && !lib.archived(d)).sort((a, b) => (b.added || 0) - (a.added || 0))) {
       if (d.pin === "new" && !settings.offlineAll && (writing || !(await this.#room(d.size)))) continue;
       if (stop()) return true;
       await this.#each(d, () => this.download(d));
@@ -289,7 +307,7 @@ class Sync extends Emitter {
   // Takes over what Drive says about a folder. A name or place that was changed here and not sent yet stays.
   #folder(f) {
     const old = lib.folders.get(f.id), at = f.parents[0], away = old?.moved && old.parent !== at && lib.folders.has(old.parent);
-    lib.folders.set(f.id, { id: f.id, name: old?.rename ? old.name : f.name, parent: away ? old.parent : at, ...(old?.rename && { rename: true }), ...(away && { moved: at }), ...(old?.paint ? { color: old.color, paint: true } : { color: tint(f.folderColorRgb) }) });
+    lib.folders.set(f.id, { id: f.id, name: old?.rename ? old.name : f.name, parent: away ? old.parent : at, ...(old?.rename && { rename: true }), ...(away && { moved: at }), ...(old?.paint ? { color: old.color, paint: true } : { color: tint(f.folderColorRgb) }), ...(f.appProperties?.inkshelf === "archive" && { arch: true }) });
   }
   // A folder is gone from Drive, and everything in it. What was only put there on this device goes back or to the top.
   async #dropFolder(id) {
@@ -337,6 +355,7 @@ class Sync extends Emitter {
     const now = { name: doc.rename || f.name, parent: away ? doc.parent : at, moved: away ? at : undefined, size: +f.size, md5: f.md5Checksum, mtime: Date.parse(f.modifiedTime), thumb: f.thumbnailLink, src: f.appProperties?.src, readOnly: f.capabilities?.canEdit === false || undefined };
     const same = known && Object.keys(now).every(k => k === "thumb" || doc[k] === now[k]);
     Object.assign(doc, now);
+    if (!known && doc.pin && lib.archived(doc)) delete doc.pin;
     return same ? null : doc;
   }
   // Gone from the Drive folder: deleted, or moved out of it. If this device still has work that was never uploaded, keep it here.
@@ -668,8 +687,13 @@ class Sync extends Emitter {
     if (list.length) await lib.saveMany(list);
     this.kick();
   }
-  async newFolder(name, place = "", wait, more) { // wait: it is made in Drive as soon as something in it goes there. more: others follow at once, the last one stores them all
-    const f = { id: "L" + uid(12), name, parent: lib.place(place) || lib.root, up: true, ...(wait && { wait }) };
+  // A colour for a new folder: that of the folder around it, or at the top the one that is used least there
+  paintFor(place = "") {
+    const up = lib.folders.get(lib.place(place)), n = c => [...lib.folders.values()].filter(f => !lib.place(f.parent) && f.color === c).length;
+    return up?.color || PAINTS.reduce((a, b) => (n(b) < n(a) ? b : a));
+  }
+  async newFolder(name, place = "", wait, more, color = this.paintFor(place)) { // wait: it is made in Drive as soon as something in it goes there. more: others follow at once, the last one stores them all
+    const f = { id: "L" + uid(12), name, parent: lib.place(place) || lib.root, up: true, ...(color && { color }), ...(wait && { wait }) };
     lib.folders.set(f.id, f);
     if (more) return f.id;
     await lib.saveFolders();
@@ -751,7 +775,7 @@ class Sync extends Emitter {
     f.make ||= await drive.newId();
     await lib.saveFolders();
     const { id: old, name, make: id } = f, to = lib.place(f.parent) || lib.root;
-    await drive.createFolder(name, to, null, id).catch(e => { if (e.status !== 409) throw e; }); // 409: it was created before, only the answer got lost
+    const got = await drive.createFolder(name, to, f.arch ? "archive" : null, id, f.color).catch(e => { if (e.status !== 409) throw e; }); // 409: it was created before, only the answer got lost
     this.#became.set(old, id);
     const now = lib.folders.get(old), docs = [...lib.docs.values()].filter(d => d.parent === old);
     if (!now) { drive.trash(id).catch(() => {}); return; } // deleted here in the meantime
@@ -759,7 +783,7 @@ class Sync extends Emitter {
     if (docs.length) await lib.saveMany(docs);
     for (const k of lib.folders.values()) if (k.parent === old) k.parent = id;
     lib.folders.delete(old);
-    lib.folders.set(id, { id, name: now.name, parent: lib.place(now.parent) || lib.root, ...(now.color && { color: now.color, paint: true }) });
+    lib.folders.set(id, { id, name: now.name, parent: lib.place(now.parent) || lib.root, ...(now.color && { color: now.color, ...(tint(got?.folderColorRgb) !== now.color && { paint: true }) }), ...(now.arch && { arch: true }) });
     if (now.name !== name) lib.folders.get(id).rename = true;
     if ((lib.place(now.parent) || lib.root) !== to) lib.folders.get(id).moved = to;
     this.emit("folder", { old, id });

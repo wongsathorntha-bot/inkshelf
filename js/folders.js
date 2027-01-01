@@ -2,7 +2,7 @@
 import { h, fill } from "./util.js";
 import { icon, dialog, toast } from "./ui.js";
 import { lib } from "./lib.js";
-import { sync } from "./sync.js";
+import { sync, PAINTS } from "./sync.js";
 
 const MOST = 300, STEP = "    ", low = s => s.toLowerCase();
 
@@ -38,7 +38,8 @@ function compare(rows, place) {
 export function newFolders(place = "", home = "") {
   return new Promise(done => {
     const here = () => lib.place(sync.now(place)), title = `New folder${here() ? ` in ${lib.folders.get(here())?.name || home}` : ""}`;
-    let many = false, out = null;
+    let many = false, out = null, paint = sync.paintFor(here());
+    const paints = h(".paints.few", { role: "group", "aria-label": "Colour of the folder" }), colour = () => fill(paints, [...new Set([paint, ...PAINTS])].sort((a, b) => PAINTS.indexOf(a) - PAINTS.indexOf(b)).map((c, i) => h(`button.paint${c === paint ? ".on" : ""}`, { type: "button", "aria-label": `Colour ${i + 1}`, "aria-pressed": String(c === paint), style: { "--tint": c }, onmousedown: e => e.preventDefault(), onclick: () => { paint = c; colour(); } }, c === paint && icon("check", 18))));
     const props = { autocomplete: "off", autocapitalize: "off", spellcheck: false };
     const one = h("input", { type: "text", "aria-label": "Name of the folder", ...props });
     const text = h("textarea", { rows: 7, "aria-label": "Names of the folders, one per line", placeholder: "Cardiology\n    ECG\n    Echo\nNephrology", oninput: () => draw(), ...props });
@@ -74,7 +75,7 @@ export function newFolders(place = "", home = "") {
     const set = on => {
       many = on;
       if (on && one.value.trim()) text.value = `${one.value.trim()}\n`; else if (!on) one.value = plan(text.value)[0]?.name || one.value;
-      fill(box, on ? h("div", h("label.field", h("span", "One name per line"), text), h(".steps2", h("button.plain.small", { type: "button", onclick: () => shift(1) }, icon("indent", 18), "Subfolder"), h("button.plain.small", { type: "button", onclick: () => shift(-1) }, icon("outdent", 18), "Back")), count, list) : h("label.field", h("span", "Name"), one),
+      fill(box, on ? h("div", h("label.field", h("span", "One name per line"), text), h(".steps2", h("button.plain.small", { type: "button", onclick: () => shift(1) }, icon("indent", 18), "Subfolder"), h("button.plain.small", { type: "button", onclick: () => shift(-1) }, icon("outdent", 18), "Back")), count, list) : h("div", h("label.field", h("span", "Name"), one), paints),
         h("button.linky.infold", { type: "button", "aria-pressed": String(on), onclick: () => set(!on) }, icon(on ? "folder" : "folderadd", 18), h("span", on ? "Only one folder" : "Several folders at once")));
       if (on) draw(); else { yes.textContent = "Create"; yes.disabled = false; }
       (on ? text : one).focus();
@@ -85,11 +86,12 @@ export function newFolders(place = "", home = "") {
       if (!all.length) return many ? false : undefined;
       if (!many && !fresh) toast(`There is already a folder "${lib.folders.get(all[0].id)?.name}" here.`);
       let left = fresh;
-      for (const r of all) ids.push(r.id ?? (await sync.newFolder(r.name, r.up < 0 ? here() : sync.now(ids[r.up]), false, --left > 0)));
+      for (const r of all) ids.push(r.id ?? (await sync.newFolder(r.name, r.up < 0 ? here() : sync.now(ids[r.up]), false, --left > 0, many ? undefined : paint)));
       if (many) toast(`${fresh} ${fresh === 1 ? "folder" : "folders"} created`);
       out = ids.filter((_, i) => all[i].up < 0);
     };
     const d = dialog({ title, body: box, actions: [{ label: "Cancel" }, { label: "Create", kind: "primary", run: create }], onclose: () => done(out) }), yes = d.querySelector("footer .primary");
+    colour();
     set(false);
   });
 }
