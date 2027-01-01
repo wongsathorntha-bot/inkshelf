@@ -20,6 +20,7 @@ import { backup, OFTEN } from "./backup.js";
 import { backupRows, backupLine } from "./backupview.js";
 import { renameOne, renameMany, nameAll, wantsName } from "./naming.js";
 import { shrinker, chooseSize, askSmaller } from "./shrink.js";
+import { showProps } from "./props.js";
 import { hasBoxes } from "./paper.js";
 import { tags } from "./tags.js";
 import { kit } from "./kit.js";
@@ -28,7 +29,7 @@ import { drawn, inWords, says } from "./signs.js";
 import { FACES, family } from "./type.js";
 import { flag, editTag, tagPdfs, choosePdfs } from "./tagging.js";
 
-export const VERSION = "2.8", NAME = "";
+export const VERSION = "2.8.1", NAME = "";
 export const HOME = "InkShelf Drive"; // the library, with its folders
 const LOOSE = "Not in a folder"; // with all folders at the left: the PDFs beside the folders
 const narrow = () => innerWidth <= 700; // a phone: no sidebar
@@ -724,6 +725,7 @@ export class Shelf {
       up,
       !d.readOnly && { icon: "smaller", label: "Make smaller", hint: d.shrink ? "Waiting to be made smaller" : `Now ${fmtBytes(d.size)}`, off: !!d.shrink || PREVIEW, run: () => askSmaller(d) },
       ...keep,
+      { icon: "info", label: "Properties", hint: [d.pages && `${d.pages} ${d.pages === 1 ? "page" : "pages"}`, fmtBytes(d.size)].filter(Boolean).join(", "), run: () => showProps(d) },
       "-",
       { icon: "trash", label: "Delete", danger: true, run: () => this.#remove([d.id]) },
     ], { title: cleanName(d.name) });

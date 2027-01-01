@@ -123,6 +123,11 @@ export class PdfDoc {
     this.hidden.set(i, ids);
     for (const id of ids) this.pdf.annotationStorage.setValue(id, { noView: true, noPrint: true });
   }
+  // What the PDF says about itself. Dates in milliseconds, 0 when it has none
+  async about() {
+    const { info = {} } = await this.pdf.getMetadata(), say = k => (typeof info[k] === "string" ? info[k].trim() : ""), at = k => { const ours = /^D:(1\d{12})$/.exec(info[k] || "")?.[1], t = ours ? +ours : pdfjs.PDFDateString.toDateObject(info[k])?.getTime() || 0; return t > 6e11 ? t : 0; }; // ours: how notebooks were dated up to version 2.8. Nothing is older than PDF itself
+    return { title: say("Title"), author: say("Author"), subject: say("Subject"), keywords: say("Keywords"), creator: say("Creator"), producer: say("Producer"), version: say("PDFFormatVersion"), created: at("CreationDate"), changed: at("ModDate"), guarded: !!info.EncryptFilterName };
+  }
   // Size and coordinates of a page: w,h in points before rotation
   async info(i) {
     const p = await this.page(i), [x0, y0, x1, y1] = p.view, u = p.userUnit || 1;

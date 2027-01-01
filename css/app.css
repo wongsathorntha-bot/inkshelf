@@ -407,6 +407,12 @@ button.st { height: 34px; padding-inline: 2px; border-radius: 7px; }
 .ways b { font-weight: 600; }
 .ways p { margin-top: 3px; color: var(--pencil); line-height: 1.45; }
 .ways + .fine { margin-top: 20px; }
+.props { display: grid; gap: 18px; -webkit-user-select: text; user-select: text; }
+.propname { font-weight: 600; font-size: 16.5px; overflow-wrap: anywhere; }
+.props h3 { font-size: 13.5px; font-weight: 600; color: var(--pencil); padding-bottom: 5px; border-bottom: 1px solid var(--rule); }
+.props dl { display: grid; grid-template-columns: clamp(112px, 34%, 142px) 1fr; gap: 7px 14px; margin: 9px 0 0; font-size: 15px; line-height: 1.4; }
+.props dt { color: var(--pencil); }
+.props dd { margin: 0; overflow-wrap: anywhere; }
 .field { display: grid; gap: 5px; width: 100%; max-width: 480px; }
 .field > span { font-weight: 500; font-size: 14px; }
 .field input, .field textarea { width: 100%; min-height: 46px; padding: 9px 12px; border: 1.5px solid var(--rule); border-radius: 7px; background: var(--paper); font-size: 16px; }

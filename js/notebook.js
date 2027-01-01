@@ -71,7 +71,7 @@ export const blankPdf = (tpl, w, h, pc = "") => bound([{ tpl, pc }], w, h); // a
 function bound(sheets, w = 595, h = 842) { // the same with a page for each of these: { tpl, pc }
   const n = sheets.length, at = i => 3 + 2 * i, objs = ["<< /Type /Catalog /Pages 2 0 R >>", `<< /Type /Pages /Kids [${sheets.map((_, i) => `${at(i)} 0 R`).join(" ")}] /Count ${n} >>`];
   sheets.forEach(({ tpl, pc }, i) => { const ops = paperPdf(tpl, w, h, pc); objs.push(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${w} ${h}] /Resources << >> /Contents ${at(i) + 1} 0 R >>`, `<< /Length ${ops.length} >>\nstream\n${ops}\nendstream`); });
-  objs.push(`<< /Producer (InkShelf) /CreationDate (D:${Date.now()}) >>`);
+  objs.push(`<< /Producer (InkShelf) /CreationDate (D:${new Date().toISOString().slice(0, 19).replace(/\D/g, "")}Z) /Made (${Date.now()}) >>`); // Made: two notebooks are never the same file
   let out = "%PDF-1.7\n%\xE2\xE3\xCF\xD3\n";
   const places = objs.map((o, i) => { const p = out.length; out += `${i + 1} 0 obj\n${o}\nendobj\n`; return p; }), xref = out.length;
   out += `xref\n0 ${objs.length + 1}\n0000000000 65535 f \n${places.map(p => `${String(p).padStart(10, "0")} 00000 n \n`).join("")}trailer\n<< /Size ${objs.length + 1} /Root 1 0 R /Info ${objs.length} 0 R >>\nstartxref\n${xref}\n%%EOF\n`;

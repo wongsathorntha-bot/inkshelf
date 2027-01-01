@@ -7,6 +7,7 @@ import { lib } from "./lib.js";
 import { sync } from "./sync.js";
 import { auth } from "./auth.js";
 import { openPdf } from "./pdfdoc.js";
+import { showProps } from "./props.js";
 import { files, toFile } from "./files.js";
 import { Viewer, PULL } from "./view.js";
 import { Pen } from "./pen.js";
@@ -839,6 +840,7 @@ export class Reader {
       { icon: `up${view.up}`, label: "View", hint: `${UPS.find(x => x[0] === view.up)?.[1]}, ${view.flow === "y" ? "fit to width" : FITS.find(x => x[0] === view.fits)[2].toLowerCase()}`, items: this.#viewItems() },
       view.flow === "y" && (view.up === 1 ? this.#wideItem() : { icon: "fit", label: "Fit whole pages", run: () => view.fitSoft() }),
       canPair() && (this.tabs.pair ? { icon: "whole", label: "Only this PDF", hint: "The other one keeps its tab", run: () => this.tabs.single(d.id) } : { icon: "split", label: "Two PDFs side by side", run: () => this.tabs.beside(a) }),
+      { icon: "info", label: "Properties", hint: "Dates, size, pages and more", run: () => { this.pen.endText(); showProps(d, this.pdf); } },
       lock.set && { icon: "lock", label: "Lock InkShelf", run: () => lock.now() },
     ]);
   }
