@@ -28,9 +28,10 @@
 :root[data-bar=rose] { --hue: #ea6a93; }
 :root[data-bar=sand] { --hue: #d99a3d; }
 :root[data-bar=stone] { --hue: #7c8798; }
-:root[data-bar=navy] { --hue: #3d5a96; --bar: #17233b; --baredge: #17233b; --barink: #c6d1e6; --tab: #fff; --tablow: rgba(255, 255, 255, .11); --tabmid: rgba(255, 255, 255, .26); --ontab: #17233b; }
+:root[data-bar=navy] { --hue: #3d5a96; --bar: #17233b; --baredge: #17233b; --barink: #c6d1e6; }
 @media (prefers-color-scheme: dark) { :root:not([data-theme=light]) { color-scheme: dark; --paper: #1b1e24; --ink: #e9edf3; --pencil: #9da7b6; --rule: #343d4f; --wash: #262a32; --desk: #111317; --margin: #a8434a; --swipe: #f0d64a; --act: #8fabff; --onact: #10172a; --bad: #ff9096; --tab: color-mix(in srgb, var(--hue) 42%, var(--paper)); --tablow: rgba(255, 255, 255, .05); --tabmid: rgba(255, 255, 255, .12); --rim: rgba(233, 237, 243, .38); --shade: rgba(0, 0, 0, .5); } }
 :root[data-theme=dark] { color-scheme: dark; --paper: #1b1e24; --ink: #e9edf3; --pencil: #9da7b6; --rule: #343d4f; --wash: #262a32; --desk: #111317; --margin: #a8434a; --swipe: #f0d64a; --act: #8fabff; --onact: #10172a; --bad: #ff9096; --tab: color-mix(in srgb, var(--hue) 42%, var(--paper)); --tablow: rgba(255, 255, 255, .05); --tabmid: rgba(255, 255, 255, .12); --rim: rgba(233, 237, 243, .38); --shade: rgba(0, 0, 0, .5); }
+:root:root[data-bar=navy] { --tab: #f4f7fc; --tablow: rgba(255, 255, 255, .11); --tabmid: rgba(255, 255, 255, .26); --ontab: #17233b; } /* in the dark theme as well */
 
 *, *::before, *::after { box-sizing: border-box; min-width: 0; }
 html, body { height: 100%; margin: 0; overflow: hidden; overscroll-behavior: none; }
@@ -74,7 +75,7 @@ body.drop::after { content: "Drop PDFs or folders to add them"; position: fixed;
 
 /* ---------- the open PDFs: a row of names on a bar in a soft colour, the one in front is white paper ---------- */
 .rbar, .splitbar, .openrow > span, .openrow .tabslot { background: var(--bar); }
-:root[data-bar=navy] :is(.rbar, .splitbar, .openrow) { --ink: #eef2fa; --pencil: #b7c3da; --act: #a9c0ff; --wash: rgba(255, 255, 255, .1); --rule: rgba(255, 255, 255, .16); --bad: #ff9ca1; }
+:root[data-bar=navy] :is(.rbar, .splitbar, .openrow) { --ink: #eef2fa; --pencil: #b7c3da; --act: #a9c0ff; --wash: rgba(255, 255, 255, .1); --rule: rgba(255, 255, 255, .16); --bad: #ff9ca1; color: var(--ink); }
 .strip .lately, .strip .plus, .strip .every { color: var(--barink); }
 .strip .lately { width: 38px; }
 @media (min-width: 701px) and (max-width: 800px) { .rbar .strip .lately { display: none; } } /* no room beside the tabs: it is in the menu there */
