@@ -35,27 +35,98 @@ export function heal(pts, st, w) {
   return out;
 }
 
-// The positions come in whole pixels, which makes steps in a slow line, and a hand trembles. Every point moves to the average of what lies
-// right before and after it on the line. Both ends stay where they are, so the line still ends at the tip. px: the size of a pixel
-export function soften(pts, st, px) {
-  const n = pts.length / st;
-  if (n < 4) return pts;
-  const s = new Float64Array(n), out = pts.slice();
-  for (let i = 1; i < n; i++) s[i] = s[i - 1] + Math.hypot(pts[i * st] - pts[(i - 1) * st], pts[i * st + 1] - pts[(i - 1) * st + 1]);
-  const end = s[n - 1];
-  for (let i = 1; i < n - 1; i++) {
-    const a = Math.max(0, i - 2), b = Math.min(n - 1, i + 2), g = Math.min(7 * px, Math.max(2 * px, 0.9 * (s[b] - s[a]) / (b - a)), s[i] / 2.5, (end - s[i]) / 2.5);
-    if (g < 0.05 * px) continue;
-    let sum = 0, x = 0, y = 0, p = 0;
-    const eat = j => {
-      const d = (s[j] - s[i]) / g, w = Math.exp(-d * d / 2) * (s[Math.min(n - 1, j + 1)] - s[Math.max(0, j - 1)]);
-      sum += w; x += w * pts[j * st]; y += w * pts[j * st + 1]; if (st === 3) p += w * pts[j * st + 2];
-    };
-    for (let j = i; j >= 0 && s[i] - s[j] < 2.5 * g; j--) eat(j);
-    for (let j = i + 1; j < n && s[j] - s[i] < 2.5 * g; j++) eat(j);
-    if (sum > 0) { out[i * st] = x / sum; out[i * st + 1] = y / sum; if (st === 3) out[i * st + 2] = p / sum; }
+// A hand trembles, and Safari before 26.2 tells positions in whole pixels only, which makes steps in a slow line. So every point moves to where a
+// parabola runs that is fitted to what lies right before and after it on the line. Unlike an average this keeps corners and the size of small letters. It
+// looks further where the line is fast, as the points are further apart there. px: the size of a pixel, fine: the positions have decimals
+const REACH = 2.5;
+function fitAt(src, s, i, n, px, fine, out) { // -> how far it has looked along the line
+  const k = i * 3, a = Math.max(0, i - 2), b = Math.min(n - 1, i + 2), gap = (s[b] - s[a]) / (b - a || 1), g = fine ? Math.min(6 * px, Math.max(2 * px, gap)) : Math.min(12 * px, Math.max(2.5 * px, 1.8 * gap)), X = src[k], Y = src[k + 1];
+  let s0 = 0, s1 = 0, s2 = 0, s3 = 0, s4 = 0, x0 = 0, x1 = 0, x2 = 0, y0 = 0, y1 = 0, y2 = 0, p = 0, m = 0;
+  for (let way = -1; way <= 1; way += 2) for (let j = way < 0 ? i : i + 1; j >= 0 && j < n; j += way) {
+    const u = (s[j] - s[i]) / g;
+    if (u > REACH || u < -REACH) break;
+    const w = Math.exp(-u * u / 2) * (s[Math.min(n - 1, j + 1)] - s[Math.max(0, j - 1)] || 1e-6), wu = w * u, wuu = wu * u, x = src[j * 3] - X, y = src[j * 3 + 1] - Y;
+    m++; s0 += w; s1 += wu; s2 += wuu; s3 += wuu * u; s4 += wuu * u * u; x0 += w * x; x1 += wu * x; x2 += wuu * x; y0 += w * y; y1 += wu * y; y2 += wuu * y; p += w * src[j * 3 + 2];
   }
-  return out;
+  const c0 = s2 * s4 - s3 * s3, c1 = s2 * s3 - s1 * s4, c2 = s1 * s3 - s2 * s2, det = s0 * c0 + s1 * c1 + s2 * c2, ok = m >= 5 && det > 1e-9 * s0 * s0 * s0;
+  out[k] = ok ? X + (x0 * c0 + x1 * c1 + x2 * c2) / det : X;
+  out[k + 1] = ok ? Y + (y0 * c0 + y1 * c1 + y2 * c2) / det : Y;
+  out[k + 2] = s0 ? p / s0 : src[k + 2];
+  return REACH * g;
+}
+export function soften(pts, st, px, fine = false) { // a whole line at once
+  const n = pts.length / st;
+  if (n < 5) return pts;
+  const src = st === 3 ? pts : Array.from({ length: n * 3 }, (_, i) => (i % 3 < 2 ? pts[(i / 3 | 0) * 2 + i % 3] : 0.5)), s = [0], out = src.slice();
+  for (let i = 1; i < n; i++) s.push(s[i - 1] + Math.hypot(src[i * 3] - src[i * 3 - 3], src[i * 3 + 1] - src[i * 3 - 2]));
+  for (let i = 1; i < n - 1; i++) fitAt(src, s, i, n, px, fine, out);
+  return st === 3 ? out : out.filter((_, i) => i % 3 < 2);
+}
+
+// A line that is being written. raw: as it was reported, out: what is drawn. Both hold x, y and the pressure. Only its last bit still changes: that is why every frame takes the same short time, however long the line gets
+export class Line {
+  raw = []; out = []; s = []; t = [];
+  done = 0;      // so many points of out stay as they are
+  fine = false;  // positions with decimals
+  #p = 0.5; #force = false;
+  constructor(w, px) { this.w = w; this.px = px; this.size = w * 1.7; }
+  get n() { return this.t.length; }
+  add(x, y, p, t) { // p: 0 to 1, or null when nothing is known about it
+    const { raw, n } = this, k = n * 3 - 3, d = n ? Math.hypot(x - raw[k], y - raw[k + 1]) : 0, dt = n ? Math.min(50, Math.max(1, t - this.t[n - 1] || 1)) : 8;
+    if (p !== null && !this.#force) { this.#force = true; this.#p = p; for (let i = 2; i < raw.length; i += 3) raw[i] = p; this.done = 0; } // the first ones may come without
+    const q = p !== null ? p : this.#force ? this.#p : this.#slower(d * 8 / dt, dt);
+    if (n && d < (this.fine ? 0.35 : 0.7) * this.px) { if (n === 1 && p > raw[2]) raw[2] = this.#p = p; return false; }
+    this.#p = this.#force ? (n ? this.#p + (q - this.#p) * (1 - Math.exp(-dt / 10)) : q) : q; // the pressure jumps less than it is reported
+    raw.push(x, y, this.#p);
+    this.s.push(n ? this.s[n - 1] + d : 0);
+    this.t.push(t);
+    return true;
+  }
+  #slower(d, dt) { const sp = Math.min(1, d / this.size); return Math.min(1, this.#p + (1 - sp - this.#p) * (1 - (1 - sp * 0.275) ** (dt / 8))); } // without pressure, a fast line is thin
+  // more: points that are only expected. -> how many points there are now
+  smooth(more = []) {
+    const { raw, out, s, px, fine, n } = this;
+    for (let i = 0; i < more.length; i += 3) { const k = raw.length; s.push(s[s.length - 1] + Math.hypot(more[i] - raw[k - 3], more[i + 1] - raw[k - 2])); raw.push(more[i], more[i + 1], more[i + 2]); }
+    const m = raw.length / 3, end = s[n - 1];
+    let still = true;
+    out.length = m * 3;
+    for (let i = this.done; i < m; i++) {
+      if (i === 0 || i === m - 1) { out[i * 3] = raw[i * 3]; out[i * 3 + 1] = raw[i * 3 + 1]; out[i * 3 + 2] = raw[i * 3 + 2]; still &&= i === 0 && n > 3; }
+      else { const reach = fitAt(raw, s, i, m, px, fine, out); still &&= i + 3 < n && end - s[i] > reach * 1.05; }
+      if (still) this.done = i + 1;
+    }
+    if (more.length) { raw.length = n * 3; s.length = n; }
+    return m;
+  }
+  // Where the pencil will be in the next milliseconds: the screen shows a picture only some time after the touch. It is drawn until the real points come
+  ahead(ms = 16) {
+    const { raw, t, s, n } = this;
+    if (n < 4) return [];
+    const T = t[n - 1], k = n * 3 - 3, X = raw[k], Y = raw[k + 1];
+    let a = n - 2;
+    while (a > 0 && T - t[a] < 12) a--;
+    const speed = (s[n - 1] - s[a]) / Math.max(1, T - t[a]), bent = this.fine || speed > 0.3 * this.px; // slow lines in whole pixels tell nothing about bends
+    let s0 = 0, s1 = 0, s2 = 0, s3 = 0, s4 = 0, x0 = 0, x1 = 0, x2 = 0, y0 = 0, y1 = 0, y2 = 0;
+    for (let i = n - 1; i >= 0 && n - i <= 12 && T - t[i] <= 40; i--) {
+      const u = (t[i] - T) / 16, w = Math.exp(u), x = raw[i * 3] - X, y = raw[i * 3 + 1] - Y;
+      s0 += w; s1 += w * u; s2 += w * u * u; s3 += w * u ** 3; s4 += w * u ** 4; x0 += w * x; x1 += w * u * x; x2 += w * u * u * x; y0 += w * y; y1 += w * u * y; y2 += w * u * u * y;
+    }
+    let vx, vy, bx = 0, by = 0;
+    const c = s0 * (s2 * s4 - s3 * s3) - s1 * (s1 * s4 - s2 * s3) + s2 * (s1 * s3 - s2 * s2);
+    if (bent && c > 1e-7) {
+      const row1 = (b0, b1, b2) => (-(s1 * s4 - s2 * s3) * b0 + (s0 * s4 - s2 * s2) * b1 - (s0 * s3 - s1 * s2) * b2) / c, row2 = (b0, b1, b2) => ((s1 * s3 - s2 * s2) * b0 - (s0 * s3 - s1 * s2) * b1 + (s0 * s2 - s1 * s1) * b2) / c;
+      vx = row1(x0, x1, x2); vy = row1(y0, y1, y2); bx = row2(x0, x1, x2); by = row2(y0, y1, y2);
+    } else { const d = s0 * s2 - s1 * s1; if (d < 1e-9) return []; vx = (s0 * x1 - s1 * x0) / d; vy = (s0 * y1 - s1 * y0) / d; }
+    const out = [];
+    for (let at = 4; at <= ms; at += 4) { // not all the way: too short is hardly seen, too far is
+      const u = at / 16;
+      let dx = (vx * u + bx * u * u) * 0.75, dy = (vy * u + by * u * u) * 0.75;
+      const d = Math.hypot(dx, dy), most = speed * at * 1.3;
+      if (d > most) { dx *= most / d; dy *= most / d; }
+      out.push(X + dx, Y + dy, raw[k + 2]);
+    }
+    return Math.hypot(out.at(-3) - X, out.at(-2) - Y) < 0.5 * this.px ? [] : out;
+  }
 }
 
 // How the line goes around point i: where the bend begins and ends, as parts of the way to the points beside it, and how much it turns. In
@@ -71,8 +142,8 @@ const mended = (pts, st, w) => { const p = heal(pts, st, w); return p === pts ? 
 const between = (pts, st, i, j, t, k) => pts[i * st + k] + (pts[j * st + k] - pts[i * st + k]) * t;
 
 // A line of even width
-export function even(pts, st, w) {
-  pts = mended(pts, st, w);
+export function even(pts, st, w, whole = true) { // whole: not only a piece of one that is being written
+  if (whole) pts = mended(pts, st, w);
   const n = pts.length / st;
   if (!n) return [];
   const out = [0, pts[0], pts[1]], c = Math.max(0.5, w * 0.6);
@@ -91,8 +162,8 @@ export function even(pts, st, w) {
 // A line whose width follows the pressure. The widths follow perfect-freehand, (c) Stephen Ruiz, MIT licence. The outline is built here: the
 // line is cut into pieces wherever one side of it would run backwards, each with round ends. All pieces go around the same way, so they add up where
 // they lie on each other. One outline for everything has holes there
-export function brush(pts, w, { size = w * 1.7, thin = 0.62, even: simulate = false } = {}) {
-  pts = mended(pts, 3, w);
+export function brush(pts, w, { size = w * 1.7, thin = 0.62, even: simulate = false, whole = true } = {}) {
+  if (whole) pts = mended(pts, 3, w);
   const n = pts.length / 3, X = i => pts[i * 3], Y = i => pts[i * 3 + 1], R = new Float64Array(n), radius = p => Math.max(0.02, size * (0.5 - thin * (0.5 - p)));
   if (!n) return [];
   const far = i => (i ? Math.hypot(X(i) - X(i - 1), Y(i) - Y(i - 1)) : 0), slower = (p, d) => { const sp = Math.min(1, d / size); return Math.min(1, p + (Math.min(1, 1 - sp) - p) * sp * 0.275); }; // without pressure, a fast line is thin

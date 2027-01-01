@@ -16,8 +16,7 @@ export function svgD(path) {
   });
   return d;
 }
-function trace(ctx, path) {
-  ctx.beginPath();
+export function trace(ctx, path) {
   eachOp(path, (op, i) => {
     if (op === 0) ctx.moveTo(path[i], path[i + 1]);
     else if (op === 1) ctx.lineTo(path[i], path[i + 1]);
@@ -106,6 +105,7 @@ export function drawOn(ctx, o) {
   const p = paint(o);
   if (!p) return;
   ctx.save();
+  ctx.beginPath();
   trace(ctx, p.path);
   ctx.globalAlpha = p.alpha ?? 1;
   if (p.blend) ctx.globalCompositeOperation = p.blend;

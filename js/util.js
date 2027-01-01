@@ -118,6 +118,19 @@ export function hash(str, seed = 0) {
 export const PREVIEW = !!self.INKSHELF_CONFIG?.preview; // a copy to try the app without Google Drive
 export const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
 export const isWebKit = /AppleWebKit/.test(navigator.userAgent) && !/Chrom(e|ium)\//.test(navigator.userAgent); // Safari, and every browser on iPhone and iPad
+// When somebody writes, and when that was the last time: work that can wait does so
+export const ink = { down: false, at: -1e9, rests: (ms = 1200) => !ink.down && performance.now() - ink.at > ms, async pause(most = 15000) { const t = performance.now(); while (!ink.rests(500) && !document.hidden && performance.now() - t < most) await new Promise(r => setTimeout(r, 200)); } };
+export const meter = { on: null }; // measures the pen, for whoever works on it: see inkmeter.js
+// The same as gzJSON(json) for the notes of a PDF, { v, objs: [...] }, in small steps: thousands of lines at once would stop the pen for a moment
+export async function gzInk({ objs, ...rest }) {
+  const parts = [`${JSON.stringify(rest).slice(0, -1)},"objs":[`];
+  for (let i = 0, t = performance.now(); i < objs.length; i += 60) {
+    parts.push((i ? "," : "") + objs.slice(i, i + 60).map(o => JSON.stringify(o)).join());
+    if (performance.now() - t > 5) { await new Promise(r => setTimeout(r, 0)); if (ink.down) await ink.pause(4000); t = performance.now(); }
+  }
+  parts.push("]}");
+  return pipe(new Blob(parts), new CompressionStream("gzip"));
+}
 export const isTouch = matchMedia("(pointer: coarse)").matches || navigator.maxTouchPoints > 1;
 export const isTablet = matchMedia("(pointer: coarse)").matches; // or a phone: fingers are what it is made for, unlike a computer whose screen can be touched too
 export const isPhone = isTablet && Math.min(screen.width, screen.height) < 600;

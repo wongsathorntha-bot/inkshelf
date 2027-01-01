@@ -1,9 +1,9 @@
 // Everything the pencil, fingers and mouse do on the page.
-import { Emitter, h, uid, clamp, isTouch, isIOS } from "./util.js";
+import { Emitter, h, uid, clamp, isTouch, isIOS, meter } from "./util.js";
 import { db, settings } from "./db.js";
 import { packed, unpacked } from "./files.js";
-import { STAMPS, bounds, union, hit, inLasso, moved, eraseAt, simplify, recognize, straight, stacked, frameOf, boxPoint, fitIn, fillMode } from "./objects.js";
-import { heal, soften } from "./stroke.js";
+import { STAMPS, paint, bounds, union, hit, inLasso, moved, eraseAt, simplify, recognize, straight, stacked, frameOf, boxPoint, fitIn, fillMode } from "./objects.js";
+import { heal, soften, Line } from "./stroke.js";
 import { PENS, MARKERS, inkOn } from "./inks.js";
 import { kit, PLAIN, tidy, alike } from "./kit.js";
 import { posAfter, spotsAfter } from "./model.js";
@@ -93,6 +93,7 @@ export class Pen extends Emitter {
     if (this.editor || this.crop) this.endText();
     if (t !== this.opts.tool) { this.last = this.opts.tool; this.select(null); this.clearText(); if (t === "text") this.#fresh(); }
     this.opts.tool = t;
+    if (t === "pen" || t === "free") this.view.wet.warm(); else this.view.wet.dry();
     this.mode();
     if (t === "hl" || this.reads) for (const p of this.view.pages) if (p.el && !p.g) this.view.geo(p).then(g => { p.g = g; }, () => {});
     this.save();
@@ -166,6 +167,7 @@ export class Pen extends Emitter {
     else if (e.button === 0 || e.button === 5) {
       const tool = e.button === 5 || e.buttons & 32 ? "erase" : this.opts.tool; // the eraser end of a Windows pen
       const had = this.sel || this.textSel;
+      if (tool !== "pen") this.view.wet.dry();
       if (tool !== "read" && tool !== "text" && !(type === "touch" && !this.fingerDraws)) this.view.finish();
       if (had && tool !== "lasso") { this.select(null); this.clearText(); }
       if (tool === "read") act = this.#read(e, had);
@@ -203,7 +205,9 @@ export class Pen extends Emitter {
       Object.assign(a, { seen: t, sx: x, sy: y });
       return true;
     });
-    return out.length || !(e.timeStamp > a.seen) ? out : [e];
+    const news = out.length || !(e.timeStamp > a.seen) ? out : [e];
+    meter.on?.news(e, all, news);
+    return news;
   }
   #up(e) {
     this.#palm.delete(e.pointerId);
@@ -504,32 +508,56 @@ export class Pen extends Emitter {
   #ink(e) {
     const v = this.view, start = v.at(e.clientX, e.clientY), page = start.page, o = this.opts.pen;
     if (!start.inside) return this.#pan(e);
-    const real = e.pointerType === "pen" && e.pressure > 0, pts = [], S = v.S;
-    const c = inkOn(page, o.c), obj = { k: "pen", p: page.key, s: o.s, c, w: o.w, pts, ...(!real && { np: 1 }) };
-    const press = p => (real ? Math.min(1, Math.max(0.04, p) ** 0.62) : 0.5);
-    let shape = null, frame = 0, hold = 0, hx = e.clientX, hy = e.clientY;
-    const add = ev => { const q = v.at(ev.clientX, ev.clientY, page), n = pts.length; if (n && Math.hypot(q.x - pts[n - 3], q.y - pts[n - 2]) * S < 0.7) return; pts.push(q.x, q.y, press(ev.pressure)); };
-    const neat = more => simplify(soften(heal(more?.length ? pts.concat(more) : pts, 3, o.w), 3, 1 / S), 3, 0.15 / S);
-    const draw = more => { frame = 0; v.sketch(page, (ctx, on) => on(ctx, shape || { ...obj, pts: neat(more) })); };
-    const wait = () => { clearTimeout(hold); hold = setTimeout(() => { const r = recognize(flat(heal(pts, 3, o.w))); if (r) { shape = { k: "shape", p: page.key, c, w: o.w, ...r }; draw(); navigator.vibrate?.(8); } }, 560); };
-    add(e); draw(); wait();
+    const pen = e.pointerType === "pen", px = 1 / page.s, line = new Line(o.w, px), c = inkOn(page, o.c), obj = { k: "pen", p: page.key, s: o.s, c, w: o.w };
+    const live = v.wet.start(page, { s: o.s, c, w: o.w }, line);
+    let shape = null, frame = 0, hold = 0, hx = e.clientX, hy = e.clientY, last = null, done = false;
+    const draw = () => { frame = 0; if (shape) return v.sketch(page, (ctx, on) => on(ctx, shape)); const t0 = meter.on && performance.now(), m = last, more = pen && m ? this.#expected(line, m, v.lens(page), act) : []; live.draw(more); if (more.length) this.#still(() => last === m && !done && !frame && !shape, () => live.draw()); if (t0) meter.on?.drawn(line, more, t0, more.theirs); };
+    const wait = () => { clearTimeout(hold); hold = setTimeout(() => { const r = recognize(flat(heal(line.raw, 3, o.w))); if (r) { shape = { k: "shape", p: page.key, c, w: o.w, ...r }; live.hide(); draw(); navigator.vibrate?.(8); } }, 560); };
     const act = {
       keep: true,
       move: (all, m) => {
-        if (shape) { if (shape.s === "line") { const q = v.at(m.clientX, m.clientY, page); shape.pts = straight(shape.pts[0], shape.pts[1], q.x, q.y); frame ||= requestAnimationFrame(() => draw()); } return; }
-        for (const ev of all) add(ev);
+        const at = v.lens(page);
+        if (shape) { if (shape.s === "line") { shape.pts = straight(shape.pts[0], shape.pts[1], ...at(m.clientX, m.clientY)); frame ||= requestAnimationFrame(draw); } return; }
+        for (const ev of all) this.#put(line, ev, at, pen);
+        last = m;
         if (Math.hypot(m.clientX - hx, m.clientY - hy) > 3) { hx = m.clientX; hy = m.clientY; wait(); }
-        const next = real ? (m.getPredictedEvents?.() || []).filter(ev => !(ev.timeStamp <= act.seen)).slice(0, 3).flatMap(ev => { const q = v.at(ev.clientX, ev.clientY, page); return [q.x, q.y, press(ev.pressure)]; }) : null;
-        frame ||= requestAnimationFrame(() => draw(next));
+        frame ||= requestAnimationFrame(draw);
       },
-      up: () => {
+      up: m => {
         clearTimeout(hold); cancelAnimationFrame(frame);
-        this.#add(page, shape || { ...obj, pts: neat() });
-        v.clearLive();
+        if (done) return;
+        done = true;
+        if (shape) { this.#add(page, shape); v.clearLive(); return; }
+        this.#end(line, m, v.lens(page));
+        last = null;
+        live.end();
+        const ready = { ...obj, pts: tidyUp(line) }, ids = v.fresh(() => this.#add(page, ready));
+        v.wet.keep(live, ids, paint(ready).path);
       },
-      cancel: () => { clearTimeout(hold); cancelAnimationFrame(frame); },
+      cancel: () => { clearTimeout(hold); cancelAnimationFrame(frame); live.hide(); },
     };
+    this.#put(line, e, v.lens(page), pen); draw(); wait(); // the first dot is there at once
     return act;
+  }
+  #put(line, ev, at, pen) {
+    const { clientX: x, clientY: y, pressure: p } = ev;
+    if (x % 1 || y % 1) line.fine = true;
+    line.add(...at(x, y), pen && p > 0 ? Math.min(1, Math.max(0.04, p) ** 0.62) : null, ev.timeStamp);
+  }
+  // Where the pencil will be when the picture is seen. The browser may say it. It is believed when that fits how the line goes, else the line itself tells
+  #expected(line, m, at, act) {
+    const own = line.ahead(16), k = line.n * 3 - 3, T = line.t.at(-1), X = line.raw[k], Y = line.raw[k + 1], theirs = [];
+    for (const ev of m.getPredictedEvents?.() || []) if (ev.timeStamp > T && ev.timeStamp > (act.seen ?? 0) && ev.timeStamp < T + 21) theirs.push(...at(ev.clientX, ev.clientY), line.raw[k + 2]);
+    if (!theirs.length || !own.length) return own;
+    const a = theirs.at(-3) - X, b = theirs.at(-2) - Y, c = own.at(-3) - X, d = own.at(-2) - Y, l = Math.hypot(a, b), n = Math.hypot(c, d);
+    return l < 2 * n + 2 * line.px && a * c + b * d > 0.5 * l * n ? Object.assign(theirs, { theirs: true }) : own;
+  }
+  #still(rests, back) { let n = 2; const look = () => { if (rests()) --n ? requestAnimationFrame(look) : back(); }; requestAnimationFrame(look); } // no news for two pictures: the pencil stands still, and what was expected goes
+  // The place where the pencil left the glass is often in no event before. Without it quick lines end too early
+  #end(line, m, at) {
+    if (m?.type !== "pointerup" || !line.n) return;
+    const [x, y] = at(m.clientX, m.clientY), { raw, t, s, n } = line, k = n * 3 - 3, d = Math.hypot(x - raw[k], y - raw[k + 1]), a = Math.max(0, n - 5), speed = n > 1 ? (s[n - 1] - s[a]) / Math.max(1, t[n - 1] - t[a]) : 0;
+    if (d < 3 * line.px + speed * Math.min(25, Math.max(4, m.timeStamp - t[n - 1])) * 1.5) line.add(x, y, n > 1 ? raw[k + 2] : null, Math.max(t[n - 1] + 1, m.timeStamp));
   }
 
   // ---------- highlighters: along the text, and freely ----------
@@ -568,41 +596,53 @@ export class Pen extends Emitter {
   }
   #brush(at, e, { s, c, w }) {
     const v = this.view, { page } = at, dark = v.dark(page, [[at.x, at.y], [at.x + 9, at.y], [at.x - 9, at.y], [at.x, at.y + 9]]), night = dark && { b: "n" };
-    const pts = [at.x, at.y], obj = { k: "hl", p: page.key, c, w, pts, ...night };
-    let frame = 0, hold = 0, held = false, line = s === "line", hx = e.clientX, hy = e.clientY, last = at;
-    const neat = () => simplify(soften(heal(pts, 2, w), 2, 1 / v.S), 2, 0.2 / v.S);
+    const obj = { k: "hl", p: page.key, c, w, ...night }, px = 1 / page.s, stroke = new Line(w, px), look = { s: "hl", c, w, ...(dark ? { alpha: 0.42 } : { blend: "multiply" }) }, pen = e.pointerType === "pen", flatten = a => a.filter((_, i) => i % 3 < 2);
+    let live = null, seen = null, frame = 0, hold = 0, held = false, line = s === "line", hx = e.clientX, hy = e.clientY, last = at;
     const now = () => {
       if (s === "box") {
         const [x0, x1] = [at.dx, last.dx].map(x => clamp(x, 0, page.dw)).sort((a, b) => a - b), [y0, y1] = [at.dy, last.dy].map(y => (v.joined ? y : clamp(y, 0, page.dh))).sort((a, b) => a - b);
         return { k: "mark", p: page.key, m: "hl", c, q: [[[x0, y0], [x1, y0], [x1, y1], [x0, y1]].flatMap(q => v.fromDisplay(page, ...q))], ...night };
       }
-      return { ...obj, pts: line ? straight(at.x, at.y, last.x, last.y) : neat() };
+      return { ...obj, pts: line ? straight(at.x, at.y, last.x, last.y) : flatten(tidyUp(stroke)) };
     };
-    const draw = () => { frame = 0; v.sketch(page, (ctx, on) => on(ctx, now()), dark ? "" : "multiply"); };
-    const wait = () => { clearTimeout(hold); if (s === "hand" && !held) hold = setTimeout(() => { if (pts.length > 6) { held = line = true; draw(); navigator.vibrate?.(8); } }, 560); }; // held still at the end: a straight line, as with the pen
-    return {
+    const draw = () => {
+      frame = 0;
+      if (s === "box" || line) { live?.hide(); live = null; return v.sketch(page, (ctx, on) => on(ctx, now()), dark ? "" : "multiply"); }
+      v.clearLive();
+      const m = seen, more = pen && m ? this.#expected(stroke, m, v.lens(page), act) : [], mine = (live ||= v.wet.start(page, look, stroke));
+      mine.draw(more);
+      if (more.length) this.#still(() => seen === m && mine === live && !frame, () => mine.draw());
+    };
+    const wait = () => { clearTimeout(hold); if (s === "hand" && !held) hold = setTimeout(() => { if (stroke.n > 3) { held = line = true; draw(); navigator.vibrate?.(8); } }, 560); }; // held still at the end: a straight line, as with the pen
+    const act = {
       keep: true,
       move: (all, m) => {
-        for (const ev of all) { const q = v.at(ev.clientX, ev.clientY, page), n = pts.length; last = q; if (Math.hypot(q.x - pts[n - 2], q.y - pts[n - 1]) * v.S > 1) pts.push(q.x, q.y); }
+        const to = v.lens(page);
+        for (const ev of all) this.#put(stroke, ev, to, pen);
+        last = v.at(m.clientX, m.clientY, page);
+        seen = m;
         line = s === "line" || held || (s === "hand" && m.shiftKey);
         if (Math.hypot(m.clientX - hx, m.clientY - hy) > 3) { hx = m.clientX; hy = m.clientY; wait(); }
         frame ||= requestAnimationFrame(draw);
       },
       up: () => {
         clearTimeout(hold); cancelAnimationFrame(frame);
-        const o = now(), n = pts.length, far = Math.hypot(last.x - at.x, last.y - at.y) * v.S;
+        const o = now(), pts = s === "hand" && !line ? o.pts : [], n = pts.length, far = Math.hypot(last.x - at.x, last.y - at.y) * v.S;
         if (s === "box") { if (Math.min(Math.abs(last.dx - at.dx), Math.abs(last.dy - at.dy)) * v.S > 4) this.#add(page, o); }
         else if (line) { if (far > 4) this.#add(page, o); }
         else if (n >= 4) {
           let off = 0;
           for (let i = 0; i < n; i += 2) off = Math.max(off, Math.abs(pts[i + 1] - (pts[1] + (pts[n - 1] - pts[1]) * (pts[i] - pts[0]) / ((pts[n - 2] - pts[0]) || 1e-6))));
           const wide = Math.abs(pts[n - 2] - pts[0]); // almost straight is meant to be straight
-          this.#add(page, { ...obj, pts: wide > 24 && off < Math.max(5, wide * 0.045) ? straight(pts[0], pts[1], pts[n - 2], pts[n - 1]) : neat() });
+          this.#add(page, wide > 24 && off < Math.max(5, wide * 0.045) ? { ...o, pts: straight(pts[0], pts[1], pts[n - 2], pts[n - 1]) } : o);
         }
+        live?.hide();
         v.clearLive();
       },
-      cancel: () => { clearTimeout(hold); cancelAnimationFrame(frame); },
+      cancel: () => { clearTimeout(hold); cancelAnimationFrame(frame); live?.hide(); },
     };
+    this.#put(stroke, e, v.lens(page), pen);
+    return act;
   }
 
   // ---------- eraser ----------
@@ -1121,4 +1161,11 @@ export class Pen extends Emitter {
   }
 }
 const LATER = ["touchmove", "touchend", "touchcancel", "gesturechange", "gestureend"];
+// A finished line, with as few points as it needs
+const tidyUp = line => {
+  const tol = (line.fine ? 0.1 : 0.15) * line.px, clean = heal(line.raw, 3, line.w);
+  if (clean !== line.raw) return simplify(soften(clean, 3, line.px, line.fine), 3, tol); // the browser gave points twice and did not say when
+  const n = line.smooth();
+  return simplify(line.out.slice(0, n * 3), 3, tol);
+};
 const flat = p => { const o = []; for (let i = 0; i < p.length; i += 3) o.push(p[i], p[i + 1]); return o; };

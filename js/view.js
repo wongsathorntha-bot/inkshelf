@@ -5,7 +5,8 @@
 // In a column the pages join into one long sheet: no gap, only a thin line where the next page begins, and what is written runs on over it.
 // Several pages can be seen at once: two beside each other (1 x 2), or four (2 x 2). Then a column has rows of two pages, and a slot
 // holds two or four. Such a group of pages shares its place along the way (slot, span).
-import { Emitter, h, s, clamp, debounce, idle, isTouch, isIOS, isWebKit } from "./util.js";
+import { Wet } from "./wet.js";
+import { Emitter, h, s, clamp, debounce, idle, ink, meter, isTouch, isIOS, isWebKit } from "./util.js";
 import { paint, svgD, drawOn, boxHeight, boxInner, bounds, hit, stacked, NOTE_FONT, LINE, BASE } from "./objects.js";
 import { paper, boxes, notes, ruled, isDark, toneOf } from "./paper.js";
 import { icon } from "./ui.js";
@@ -61,6 +62,7 @@ export class Viewer extends Emitter {
     this.live = h("canvas.live");
     host.replaceChildren(this.scroll, this.live);
     this.ctx = this.live.getContext("2d");
+    this.wet = new Wet(this);
     this.scroll.addEventListener("scroll", () => this.#onScroll(), { passive: true });
     this.scroll.addEventListener("scrollend", () => this.#snap()); // after dragging the scroll bar
     this.host.classList.toggle("across", flow === "x");
@@ -91,10 +93,12 @@ export class Viewer extends Emitter {
     this.finish();
     this.settle.cancel();
     this.#peek.cancel();
-    this.writing = false;
+    this.wet.dry();
+    this.#resume();
     this.nap = this.spot;
     for (const p of this.pages) this.#unmount(p);
     this.#forget(4); // the last ones are there at once when it comes back
+    this.wet.close();
     this.live.width = this.live.height = 0;
   }
   wake(how) { // how: { flow, up, full, lock, fits } as they are set now
@@ -117,6 +121,8 @@ export class Viewer extends Emitter {
   }
   close() {
     this.closed = true;
+    clearTimeout(this.#calm);
+    this.wet.close();
     this.#peek.cancel();
     this.halt();
     cancelAnimationFrame(this.#flight);
@@ -161,6 +167,7 @@ export class Viewer extends Emitter {
   get side() { return this.joined ? 0 : PAD; } // left and right of the pages. A long sheet can be as wide as the screen
   layout() {
     // The gaps grow and shrink with the pages. So zooming is one plain stretch, and nothing shifts when it is over.
+    this.wet.dry();
     const S = this.S, across = this.flow === "x", { cols, group: n, pages } = this, u = 1 / Math.max(0.05, this.#usual()), joined = this.joined, gap = joined ? 0 : GAP * u, groups = [];
     const more = across ? S / this.#fitScale() : 1; // sideways: how much larger than the screen the pages are
     let way = across ? 0 : this.pad * u; // along the way: in points in a column, in pixels sideways
@@ -223,8 +230,8 @@ export class Viewer extends Emitter {
     this.vw = this.scroll.clientWidth || r.width;
     this.vh = this.scroll.clientHeight || r.height;
     const k = Math.min(this.dpr || 1, 2);
-    this.live.width = Math.round(r.width * k);
-    this.live.height = Math.round(r.height * k);
+    this.#glass = [Math.round(r.width * k), Math.round(r.height * k)];
+    if (this.live.width) this.live.width = this.live.height = 0;
     this.liveK = k;
   }
   #resized() {
@@ -645,6 +652,15 @@ export class Viewer extends Emitter {
     const [x, y] = this.fromDisplay(p, dx, dy);
     return { page: p, x, y, dx, dy, inside };
   }
+  lens(p) { // the same for many points of one page at once: (clientX, clientY) -> [x, y]
+    const r = this.scroll.getBoundingClientRect(), x0 = r.left - this.scroll.scrollLeft + p.left, y0 = r.top - this.scroll.scrollTop + p.top;
+    const sx = p.wd / p.dw, sy = p.ht / p.dh; // the page ends at whole pixels: so the ink lies right under the tip
+    return (x, y) => this.fromDisplay(p, (x - x0) / sx, (y - y0) / sy);
+  }
+  ground(p) { // where somebody can write who began on page p, on the sheet. In one long sheet also on the pages before and after
+    const a = (this.joined && this.pages[p.i - 1]) || p, b = (this.joined && this.pages[p.i + 1]) || p;
+    return [p.left, a.top, p.left + p.dw * p.s, b.top + b.dh * b.s];
+  }
   #mates(p) { const i = this.first(this.pages.indexOf(p)); return i < 0 ? [p] : this.pages.slice(i, i + this.group); } // the pages that belong together with p
   fromDisplay(p, dx, dy) { return p.rot === 90 ? [dy, p.h - dx] : p.rot === 180 ? [p.w - dx, p.h - dy] : p.rot === 270 ? [p.w - dy, dx] : [dx, dy]; }
   toDisplay(p, x, y) { const [a, b, c, d, e, f] = p.M; return [a * x + c * y + e, b * x + d * y + f]; }
@@ -777,6 +793,7 @@ export class Viewer extends Emitter {
     for (const p of this.pages) { const im = p.nodes?.get(id)?.querySelector("image"); if (im) ["x", "y", "width", "height"].forEach((k, i) => im.setAttribute(k, cr[i])); }
   }
   #unmount(p) {
+    if (p.el) this.wet.dry();
     p.task?.cancel();
     p.dtask?.cancel();
     for (const c of [p.canvas, p.detail]) if (c) c.width = c.height = 0;
@@ -854,9 +871,20 @@ export class Viewer extends Emitter {
     if (isWebKit) task.onContinue = go => { if (this.writing) return this.#held.push(go); self.inkshelfSlice = this.#frame || this.#hold ? 6 : 15; go(); }; // in small portions while the pages move
     return task;
   }
-  pause(on) { // somebody writes, or has finished
-    this.writing = on;
-    if (on) return;
+  #calm = 0;
+  #since = 0;
+  pause(on) { // somebody writes, or has finished. Between two letters nothing else begins
+    clearTimeout(this.#calm);
+    const now = performance.now();
+    ink.down = on;
+    meter.on?.writes(on);
+    ink.at = now;
+    if (on) { this.#since ||= now; this.writing = true; } else if (now - this.#since > 4000 && this.#held.length) this.#resume(); else this.#calm = setTimeout(() => this.#resume(), 280); // but a page that is half drawn does not wait for ever
+  }
+  #resume() {
+    clearTimeout(this.#calm);
+    this.writing = false;
+    this.#since = 0;
     const all = this.#held;
     this.#held = [];
     for (const go of all) go();
@@ -920,8 +948,25 @@ export class Viewer extends Emitter {
   #dropDetail(only) { for (const p of only ? [only] : this.pages) { p.dtask?.cancel(); p.dtask = null; if (p.detail) { p.detail.remove(); p.detail.width = p.detail.height = 0; p.detail = null; } } }
 
   // ---------- annotations ----------
+  #fresh = null;
+  fresh(add) { // whatever add() puts on the page is drawn already, by this.wet. -> the ids
+    const ids = (this.#fresh = []);
+    try { add(); } finally { this.#fresh = null; }
+    return ids;
+  }
+  settled(ids) { // ink that is dry now
+    const on = new Set();
+    for (const id of ids) {
+      const o = this.model.get(id), p = o && this.pages.find(q => q.key === o.p);
+      if (!p?.el || p.nodes.has(id)) continue;
+      this.#draw(p, o);
+      on.add(p);
+    }
+    for (const p of on) { lit(p); if (p.tpl || p.pp) this.#slots(p); }
+  }
   changed(ids) {
     if (this.closed) return;
+    if (this.wet.kept.length && !this.#fresh && ids.some(id => this.wet.has(id))) this.wet.dry();
     let structure = false;
     const boxed = new Set();
     for (const id of ids) {
@@ -929,6 +974,12 @@ export class Viewer extends Emitter {
       if (!o) continue;
       if (o.k === "flow" || id.startsWith("fl:")) { for (const p of this.pages) if (p.el && p.fl === id) this.#hint(p); continue; }
       if (id.startsWith("pg:")) { structure = true; continue; }
+      if (this.#fresh && o.k === "pen") { // it stays wet for a moment
+        this.#fresh.push(id);
+        const p = this.pages.find(q => q.key === o.p);
+        if (p?.slots) this.#slots(p); // the button in a place for text goes when somebody writes there
+        continue;
+      }
       if (o.p) boxed.add(o.p);
       for (const p of this.pages) if (p.nodes?.has(id)) { p.nodes.get(id).remove(); p.nodes.delete(id); }
       if (o.gone || !o.p) continue;
@@ -972,8 +1023,8 @@ export class Viewer extends Emitter {
   static urls = new Map();
   url(id, blob) { if (!Viewer.urls.has(id)) Viewer.urls.set(id, URL.createObjectURL(blob)); return Viewer.urls.get(id); }
   pictureArrived(id) { this.changed([...this.model.objs.values()].filter(o => o.a === id && !o.gone).map(o => o.id)); }
-  ghost(ids, on) { for (const p of this.pages) if (p.nodes) for (const id of ids) p.nodes.get(id)?.classList.toggle("ghost", on); }
-  nudge(ids, transform) { for (const p of this.pages) if (p.nodes) for (const id of ids) { const el = p.nodes.get(id); if (!el) continue; el._t ??= el.getAttribute("transform") || ""; if (transform === null) { el._t ? el.setAttribute("transform", el._t) : el.removeAttribute("transform"); el._t = undefined; } else el.setAttribute("transform", `${transform} ${el._t}`); } }
+  ghost(ids, on) { this.wet.dry(); for (const p of this.pages) if (p.nodes) for (const id of ids) p.nodes.get(id)?.classList.toggle("ghost", on); }
+  nudge(ids, transform) { this.wet.dry(); for (const p of this.pages) if (p.nodes) for (const id of ids) { const el = p.nodes.get(id); if (!el) continue; el._t ??= el.getAttribute("transform") || ""; if (transform === null) { el._t ? el.setAttribute("transform", el._t) : el.removeAttribute("transform"); el._t = undefined; } else el.setAttribute("transform", `${transform} ${el._t}`); } }
 
   // How bright a picture is, coarsely: id -> { w, h, v }. An X-ray needs other highlights than a table.
   static tones = new Map();
@@ -1012,9 +1063,11 @@ export class Viewer extends Emitter {
 
   // ---------- drawing in progress, on the transparent layer above everything ----------
   #dirty = null;
+  #glass = [1, 1];
   sketch(p, draw, blend, more) { // more: added to what is there
     const { ctx, liveK: k } = this;
     if (!more) this.clearLive();
+    if (!this.live.width) [this.live.width, this.live.height] = this.#glass; // as large as the screen: only when something needs it
     this.live.style.mixBlendMode = blend || "normal";
     this.live.classList.toggle("dusk", isDark(p.pc));
     const r = this.scroll.getBoundingClientRect(), hr = this.host.getBoundingClientRect(), S = p.s * k, [a, b, c, d, e, f] = p.M;
@@ -1023,7 +1076,8 @@ export class Viewer extends Emitter {
     ctx.beginPath();
     if (this.joined) { const i = p.i, over = (this.pages[i - 1]?.dh || 0) * S, under = (this.pages[i + 1]?.dh || 0) * S; ctx.rect(ox, oy - over, p.dw * S, over + p.dh * S + under); } else ctx.rect(ox, oy, p.dw * S, p.dh * S);
     ctx.clip();
-    ctx.transform(a * S, b * S, c * S, d * S, e * S + ox, f * S + oy);
+    const sx = p.wd / p.dw * k, sy = p.ht / p.dh * k; // as the page itself is drawn, see wet.js
+    ctx.transform(a * sx, b * sy, c * sx, d * sy, e * sx + ox, f * sy + oy);
     draw(ctx, drawOn);
     ctx.restore();
     this.#dirty = true;
