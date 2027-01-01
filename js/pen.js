@@ -44,6 +44,8 @@ export class Pen extends Emitter {
   act = null;
   deaf = 0;
   #touches = 0;
+  #fingers = new Set(); // what touches the glass right now, without the pencil
+  #rests = new Set();   // those of them that are a hand resting on it
   #pinched = false;
   #palm = new Set();
   #over = 0;
@@ -145,6 +147,7 @@ export class Pen extends Emitter {
     if (type === "pen") {
       this.#pencil();
       this.#endTwo(false); // the palm landed first and looked like two fingers
+      for (const id of this.#fingers) this.#rests.add(id); // what lay there before the pencil came holds the hand, until it is lifted
       this.view.land();
     }
     if (type === "touch" && (this.#pinched || this.act?.pen || palmed())) { this.#palm.add(e.pointerId); return; } // the hand resting while writing
@@ -234,12 +237,24 @@ export class Pen extends Emitter {
     if (!q.isConnected) trackpad ? this.#gesture(e) : this.#touch(e);
     if (trackpad ? e.type === "gestureend" : e.type !== "touchmove" && !e.targetTouches?.length) for (const t of LATER) q.removeEventListener(t, this.#lost);
   };
+  // The side of a hand touches the glass with much more than a fingertip. Only asked when there is a pencil
+  #broad(x) { return this.penSeen && !this.fingerDraws && Math.max(x.radiusX || 0, x.radiusY || 0) > (performance.now() - pencilAt < 10000 ? 34 : 46); }
   // Two fingers: zoom and move, in every tool
   #touch(e) {
     if (e.type === "touchstart") this.#follow(e.target);
     if (e.type === "touchstart") this.hush = false;
     else if (e.type === "touchend" && this.hush && e.cancelable) e.preventDefault(); // the tap opened a menu or began typing: no click may follow, it would end that again
-    const t = [...e.touches].filter(x => x.touchType !== "stylus");
+    const all = [...e.touches].filter(x => x.touchType !== "stylus"), draws = !["read", "text", "cursor"].includes(this.opts.tool);
+    if (e.type === "touchstart") for (const x of e.changedTouches) if (draws && x.touchType !== "stylus" && this.#broad(x)) this.#rests.add(x.identifier);
+    this.#fingers = new Set(all.map(x => x.identifier));
+    for (const id of this.#rests) if (!this.#fingers.has(id)) this.#rests.delete(id);
+    const t = all.filter(x => !this.#rests.has(x.identifier));
+    if (draws && all.length && !t.length && !this.act?.pen && e.type !== "touchend") { // only the hand: nothing may move under it
+      if (e.cancelable) e.preventDefault();
+      if (this.act?.finger) this.#abort();
+      this.#touches = 0;
+      return;
+    }
     this.#touches = t.length;
     const palm = palmed(); // a resting hand can look like two fingers
     const writes = this.act?.pen || [...e.changedTouches].some(x => x.touchType === "stylus"), free = this.opts.tool === "read" || (this.glides && !writes && !palm); // may the system scroll?
