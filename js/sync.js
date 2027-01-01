@@ -16,7 +16,7 @@ import { tags } from "./tags.js";
 import { Model, pageList } from "./model.js";
 import { openPdf, split, readMarker, baseId } from "./pdfdoc.js";
 import { files, fromBytes, join, packed, unpacked } from "./files.js";
-import { Emitter, gzJSON, ungzJSON, debounce, dataBlob, cleanName, uid, pool } from "./util.js";
+import { Emitter, gzJSON, gzInk, ungzJSON, debounce, dataBlob, cleanName, uid, pool, ink } from "./util.js";
 const GZ = "application/gzip";
 
 export const APP_FOLDER = "InkShelf";
@@ -67,6 +67,7 @@ class Sync extends Emitter {
     this.run();
   }
   kick = () => {};
+  #polite = 0;
   #soon(ms) { clearTimeout(this.#timer); this.#timer = setTimeout(() => this.run(), ms); }
   #set(state, text = "") {
     this.status = { ...this.status, state, text, pending: this.pending() };
@@ -85,6 +86,8 @@ class Sync extends Emitter {
   async run() {
     if (this.#running) { this.#again = true; return; }
     clearTimeout(this.#timer);
+    if (!ink.rests() && !document.hidden && this.#polite++ < 60) return this.#soon(500); // somebody writes: that comes first, for half a minute at most
+    this.#polite = 0;
     if (!auth.connected && !(auth.expired && (await auth.quietly()))) return this.#set(auth.who || lib.root ? "auth" : "off");
     if (this.#running) return;
     if (!online()) return this.#set("offline");
@@ -415,7 +418,8 @@ class Sync extends Emitter {
     const model = await lib.flush(doc), rev = doc.inkRev || 0;
     for (const o of model.living("img")) { await this.#pushPicture(doc, o.a); if (o.of) await this.#pushPicture(doc, o.of.a); } // of: the whole picture, when it was cropped in its box
     await lib.prune(doc, model);
-    const body = fromBytes(await gzJSON(model.toJSON()));
+    await ink.pause();
+    const body = fromBytes(await gzInk(model.toJSON()));
     let r;
     try {
       r = await drive.upload({ id: side?.id, meta: side ? {} : { name, parents: [lib.data] }, body, type: GZ });
