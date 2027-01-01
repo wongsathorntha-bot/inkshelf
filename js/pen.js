@@ -3,6 +3,7 @@ import { Emitter, h, uid, clamp, isTouch, isIOS } from "./util.js";
 import { db, settings } from "./db.js";
 import { packed, unpacked } from "./files.js";
 import { STAMPS, bounds, union, hit, inLasso, moved, eraseAt, simplify, recognize, straight, stacked, frameOf, boxPoint, fitIn, fillMode } from "./objects.js";
+import { heal, soften } from "./stroke.js";
 import { PENS, MARKERS, inkOn } from "./inks.js";
 import { kit, PLAIN, tidy, alike } from "./kit.js";
 import { posAfter, spotsAfter } from "./model.js";
@@ -191,8 +192,18 @@ export class Pen extends Emitter {
     const a = this.act;
     if (!a && e.pointerType === "mouse") this.#hover(e);
     if (!a || a.id !== e.pointerId) return;
+    a.move?.(this.#news(a, e), e);
+  }
+  // The points since the last event. Safari on an iPad gives some of the pencil a second time, and not always in order: only newer ones count
+  #news(a, e) {
     const all = e.getCoalescedEvents?.();
-    a.move?.(all?.length ? all : [e], e);
+    if (!all?.length) return [e];
+    const out = [...all].sort((p, q) => p.timeStamp - q.timeStamp).filter(({ timeStamp: t, clientX: x, clientY: y }) => {
+      if (t < a.seen || (t === a.seen && x === a.sx && y === a.sy)) return false;
+      Object.assign(a, { seen: t, sx: x, sy: y });
+      return true;
+    });
+    return out.length || !(e.timeStamp > a.seen) ? out : [e];
   }
   #up(e) {
     this.#palm.delete(e.pointerId);
@@ -498,25 +509,27 @@ export class Pen extends Emitter {
     const press = p => (real ? Math.min(1, Math.max(0.04, p) ** 0.62) : 0.5);
     let shape = null, frame = 0, hold = 0, hx = e.clientX, hy = e.clientY;
     const add = ev => { const q = v.at(ev.clientX, ev.clientY, page), n = pts.length; if (n && Math.hypot(q.x - pts[n - 3], q.y - pts[n - 2]) * S < 0.7) return; pts.push(q.x, q.y, press(ev.pressure)); };
-    const draw = extra => { frame = 0; v.sketch(page, (ctx, on) => on(ctx, shape || (extra?.length ? { ...obj, pts: pts.concat(extra) } : obj))); };
-    const wait = () => { clearTimeout(hold); hold = setTimeout(() => { const r = recognize(flat(pts)); if (r) { shape = { k: "shape", p: page.key, c, w: o.w, ...r }; draw(); navigator.vibrate?.(8); } }, 560); };
+    const neat = more => simplify(soften(heal(more?.length ? pts.concat(more) : pts, 3, o.w), 3, 1 / S), 3, 0.15 / S);
+    const draw = more => { frame = 0; v.sketch(page, (ctx, on) => on(ctx, shape || { ...obj, pts: neat(more) })); };
+    const wait = () => { clearTimeout(hold); hold = setTimeout(() => { const r = recognize(flat(heal(pts, 3, o.w))); if (r) { shape = { k: "shape", p: page.key, c, w: o.w, ...r }; draw(); navigator.vibrate?.(8); } }, 560); };
     add(e); draw(); wait();
-    return {
+    const act = {
       keep: true,
       move: (all, m) => {
         if (shape) { if (shape.s === "line") { const q = v.at(m.clientX, m.clientY, page); shape.pts = straight(shape.pts[0], shape.pts[1], q.x, q.y); frame ||= requestAnimationFrame(() => draw()); } return; }
         for (const ev of all) add(ev);
         if (Math.hypot(m.clientX - hx, m.clientY - hy) > 3) { hx = m.clientX; hy = m.clientY; wait(); }
-        const next = real ? (m.getPredictedEvents?.() || []).slice(0, 3).flatMap(ev => { const q = v.at(ev.clientX, ev.clientY, page); return [q.x, q.y, press(ev.pressure)]; }) : null;
+        const next = real ? (m.getPredictedEvents?.() || []).filter(ev => !(ev.timeStamp <= act.seen)).slice(0, 3).flatMap(ev => { const q = v.at(ev.clientX, ev.clientY, page); return [q.x, q.y, press(ev.pressure)]; }) : null;
         frame ||= requestAnimationFrame(() => draw(next));
       },
       up: () => {
         clearTimeout(hold); cancelAnimationFrame(frame);
-        this.#add(page, shape || { ...obj, pts: simplify(pts, 3, 0.2 / S) });
+        this.#add(page, shape || { ...obj, pts: neat() });
         v.clearLive();
       },
       cancel: () => { clearTimeout(hold); cancelAnimationFrame(frame); },
     };
+    return act;
   }
 
   // ---------- highlighters: along the text, and freely ----------
@@ -557,12 +570,13 @@ export class Pen extends Emitter {
     const v = this.view, { page } = at, dark = v.dark(page, [[at.x, at.y], [at.x + 9, at.y], [at.x - 9, at.y], [at.x, at.y + 9]]), night = dark && { b: "n" };
     const pts = [at.x, at.y], obj = { k: "hl", p: page.key, c, w, pts, ...night };
     let frame = 0, hold = 0, held = false, line = s === "line", hx = e.clientX, hy = e.clientY, last = at;
+    const neat = () => simplify(soften(heal(pts, 2, w), 2, 1 / v.S), 2, 0.2 / v.S);
     const now = () => {
       if (s === "box") {
         const [x0, x1] = [at.dx, last.dx].map(x => clamp(x, 0, page.dw)).sort((a, b) => a - b), [y0, y1] = [at.dy, last.dy].map(y => (v.joined ? y : clamp(y, 0, page.dh))).sort((a, b) => a - b);
         return { k: "mark", p: page.key, m: "hl", c, q: [[[x0, y0], [x1, y0], [x1, y1], [x0, y1]].flatMap(q => v.fromDisplay(page, ...q))], ...night };
       }
-      return line ? { ...obj, pts: straight(at.x, at.y, last.x, last.y) } : obj;
+      return { ...obj, pts: line ? straight(at.x, at.y, last.x, last.y) : neat() };
     };
     const draw = () => { frame = 0; v.sketch(page, (ctx, on) => on(ctx, now()), dark ? "" : "multiply"); };
     const wait = () => { clearTimeout(hold); if (s === "hand" && !held) hold = setTimeout(() => { if (pts.length > 6) { held = line = true; draw(); navigator.vibrate?.(8); } }, 560); }; // held still at the end: a straight line, as with the pen
@@ -583,7 +597,7 @@ export class Pen extends Emitter {
           let off = 0;
           for (let i = 0; i < n; i += 2) off = Math.max(off, Math.abs(pts[i + 1] - (pts[1] + (pts[n - 1] - pts[1]) * (pts[i] - pts[0]) / ((pts[n - 2] - pts[0]) || 1e-6))));
           const wide = Math.abs(pts[n - 2] - pts[0]); // almost straight is meant to be straight
-          this.#add(page, { ...obj, pts: wide > 24 && off < Math.max(5, wide * 0.045) ? straight(pts[0], pts[1], pts[n - 2], pts[n - 1]) : simplify(pts, 2, 0.3 / v.S) });
+          this.#add(page, { ...obj, pts: wide > 24 && off < Math.max(5, wide * 0.045) ? straight(pts[0], pts[1], pts[n - 2], pts[n - 1]) : neat() });
         }
         v.clearLive();
       },

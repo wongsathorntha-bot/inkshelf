@@ -4,6 +4,7 @@
 // where the original ended - so the app can always get the untouched original back, and always edits from there.
 import * as pdfjs from "../vendor/pdfjs/pdf.min.mjs";
 import { b64encode, b64decode, deflate, inflate, hash, sleep, clamp, isWebKit } from "./util.js";
+import { heal } from "./stroke.js";
 import { paint, pdfPath, bounds, textHeight, boxHeight, boxPoint, simplify, stacked, NOTE_FONT, LINE, BASE } from "./objects.js";
 import { paperPdf } from "./paper.js";
 import { structureChanged } from "./model.js";
@@ -328,7 +329,7 @@ async function annotation(o, map, k, asset, type) {
   if (o.k === "pen" || o.k === "hl") {
     const st = o.k === "pen" ? 3 : 2;
     spec.Subtype = { n: "Ink" };
-    spec.InkList = [pairs(simplify(o.pts, st, 0.3), st)];
+    spec.InkList = [pairs(simplify(heal(o.pts, st, o.w), st, 0.3), st)];
     if (o.k === "hl") spec.IT = { n: "InkHighlight" };
   } else if (o.k === "mark") {
     spec.Subtype = { n: { hl: "Highlight", ul: "Underline", st: "StrikeOut" }[o.m] };

@@ -1,5 +1,5 @@
 // Geometry of annotation objects: how they are drawn, touched, moved, erased and written into a PDF.
-import { getStroke } from "../vendor/freehand.js";
+import { segDist, heal, even, brush } from "./stroke.js";
 
 export const NOTE_FONT = '"InkNote", "Sarabun", "Thonburi", "Leelawadee UI", sans-serif';
 export const LINE = 1.32, BASE = 1.078; // text boxes: line height and first baseline, in font sizes (matches the browser's own layout)
@@ -42,30 +42,6 @@ export function pdfPath(path, map) {
   return out;
 }
 
-function smooth(pts, st) {
-  const n = pts.length / st;
-  if (!n) return [];
-  const x = i => pts[i * st], y = i => pts[i * st + 1];
-  const out = [0, x(0), y(0)];
-  if (n === 1) out.push(1, x(0) + 0.01, y(0));
-  else if (n === 2) out.push(1, x(1), y(1));
-  else {
-    for (let i = 1; i < n - 1; i++) out.push(2, x(i), y(i), (x(i) + x(i + 1)) / 2, (y(i) + y(i + 1)) / 2);
-    out.push(1, x(n - 1), y(n - 1));
-  }
-  return out;
-}
-function fountain(o) {
-  const input = [];
-  for (let i = 0; i < o.pts.length; i += 3) input.push([o.pts[i], o.pts[i + 1], o.pts[i + 2]]);
-  const poly = getStroke(input, { size: o.w * 1.7, thinning: 0.62, smoothing: 0.55, streamline: 0.32, simulatePressure: !!o.np, last: true });
-  const n = poly.length;
-  if (n < 3) return smooth(o.pts, 3);
-  const out = [0, (poly[n - 1][0] + poly[0][0]) / 2, (poly[n - 1][1] + poly[0][1]) / 2];
-  for (let i = 0; i < n; i++) { const a = poly[i], b = poly[(i + 1) % n]; out.push(2, a[0], a[1], (a[0] + b[0]) / 2, (a[1] + b[1]) / 2); }
-  out.push(4);
-  return out;
-}
 const K = 0.5522847498;
 // Stamps: shapes that are put on the page with one tap. pts is the square they fill, r how they are turned (they stand upright on a turned page), w the width of the line
 export const STAMPS = { star: 0.05, check: 0.17, cross: 0.17 }; // and how wide that line is, for a square of 1
@@ -115,8 +91,8 @@ function markPath(o) {
 // What to paint for an object: { path, fill, stroke, width, cap, alpha, blend }
 export function paint(o) {
   switch (o.k) {
-    case "pen": return o.s === "fountain" ? { path: fountain(o), fill: o.c } : { path: smooth(o.pts, 3), stroke: o.c, width: o.w, cap: "round" };
-    case "hl": return { path: smooth(o.pts, 2), stroke: o.c, width: o.w, cap: "butt", ...(o.b === "n" ? { alpha: 0.42 } : { blend: "multiply" }) };
+    case "pen": return o.s === "fountain" ? { path: brush(o.pts, o.w, { even: !!o.np }), fill: o.c } : { path: even(o.pts, 3, o.w), stroke: o.c, width: o.w, cap: "round" };
+    case "hl": return { path: even(o.pts, 2, o.w), stroke: o.c, width: o.w, cap: "butt", ...(o.b === "n" ? { alpha: 0.42 } : { blend: "multiply" }) };
     case "mark": {
       if (o.m === "hl") return { path: markPath(o), fill: o.c, ...(o.b === "n" ? { alpha: 0.42 } : { blend: "multiply" }) };
       const q = o.q[0];
@@ -159,18 +135,13 @@ export function bounds(o) {
   const eat = (x, y) => { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; };
   if (o.k === "mark") for (const q of o.q) for (let i = 0; i < 8; i += 2) eat(q[i], q[i + 1]);
   else { const st = o.k === "pen" ? 3 : 2; for (let i = 0; i < o.pts.length; i += st) eat(o.pts[i], o.pts[i + 1]); }
-  const m = o.k === "mark" ? 0.8 : (o.w || 1) * (o.s === "fountain" ? 1.1 : 0.6) + (o.s === "arrow" ? 3 + o.w * 1.6 : 0) + 0.5;
+  const m = o.k === "mark" ? 0.8 : (o.w || 1) * (o.s === "fountain" ? 1.4 : 0.6) + (o.s === "arrow" ? 3 + o.w * 1.6 : 0) + 0.5;
   return [x0 - m, y0 - m, x1 + m, y1 + m];
 }
 // How the things on a page lie on top of each other: pictures that belong to the paper, the text of the page, other pictures, highlights, everything else
 const level = o => (o.k === "img" ? (o.fx ? (o.bl ? 0 : 1) : 2) : o.fl ? 1.5 : o.k === "hl" || o.k === "mark" ? 3 : 4);
 export const stacked = list => [...list].sort((a, b) => level(a) - level(b) || a.z - b.z);
 export const union = list => list.reduce((a, b) => [Math.min(a[0], b[0]), Math.min(a[1], b[1]), Math.max(a[2], b[2]), Math.max(a[3], b[3])]);
-function segDist(px, py, ax, ay, bx, by) {
-  const dx = bx - ax, dy = by - ay;
-  const t = dx || dy ? Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / (dx * dx + dy * dy))) : 0;
-  return Math.hypot(px - ax - t * dx, py - ay - t * dy);
-}
 const inPoly = (x, y, p) => {
   let inside = false;
   for (let i = 0, j = p.length - 2; i < p.length; j = i, i += 2) if (p[i + 1] > y !== p[j + 1] > y && x < ((p[j] - p[i]) * (y - p[i + 1])) / (p[j + 1] - p[i + 1]) + p[i]) inside = !inside;
@@ -222,7 +193,7 @@ export function moved(o, dx, dy, k = 1, ox = 0, oy = 0) {
 // ---------- erasing part of a stroke: returns null (untouched) or the pieces that remain ----------
 export function eraseAt(o, ax, ay, bx, by, r) {
   if (o.k !== "pen" && o.k !== "hl") return null;
-  const st = o.k === "pen" ? 3 : 2, p = o.pts, near = r + o.w / 2;
+  const st = o.k === "pen" ? 3 : 2, p = heal(o.pts, st, o.w), near = r + o.w / 2;
   const pieces = [];
   let cur = [], cut = false;
   const eat = (x, y, pr) => {

@@ -29,7 +29,7 @@ import { drawn, inWords, says } from "./signs.js";
 import { FACES, family } from "./type.js";
 import { flag, editTag, tagPdfs, choosePdfs } from "./tagging.js";
 
-export const VERSION = "2.8.3", NAME = "";
+export const VERSION = "2.8.4", NAME = "";
 export const HOME = "InkShelf Drive"; // the library, with its folders
 const LOOSE = "Not in a folder"; // with all folders at the left: the PDFs beside the folders
 const narrow = () => innerWidth <= 700; // a phone: no sidebar
@@ -919,7 +919,7 @@ export class Shelf {
       const groups = [[]];
       for (const x of parts) x.length ? groups.at(-1).push(x) : groups.push([]);
       fill(this.main, this.#top("Settings"), h(".settings", { dataset: { of: "" } }, groups.map(g => h(".setlist", g.map(([k, ic, label, hint, warn]) => h("button.setrow", { type: "button", onclick: () => { this.setTop = this.main.scrollTop; this.show(`s:${k}`); } }, icon(ic, 22), h("span", h("b", label), h(`small${warn ? ".bad" : ""}`, hint)), icon("down", 16))))),
-        h("p.fine", `InkShelf V${VERSION}${NAME && ` ${NAME}`}. Built with PDF.js, Tesseract.js, perfect-freehand, HarfBuzz and free fonts, among them Bai Jamjuree and Sarabun.`)));
+        h("p.fine", `InkShelf V${VERSION}${NAME && ` ${NAME}`}. Built with PDF.js, Tesseract.js, HarfBuzz and free fonts, among them Bai Jamjuree and Sarabun.`)));
     }
     this.main.scrollTop = top;
   }
