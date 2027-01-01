@@ -653,13 +653,15 @@ export class Pen extends Emitter {
     let X = e.clientX, Y = e.clientY, frame = 0;
     const draw = () => { frame = 0; const parts = [...left.values()].flat(); v.clearLive(); for (const page of all.keys()) { const mine = parts.filter(q => q.p === page.key); if (mine.length) v.sketch(page, (ctx, on) => mine.forEach(q => on(ctx, q)), "multiply", true); } };
     const rub = (page, { x: px, y: py }, { x, y }) => {
-      if (!all.has(page)) all.set(page, this.model.onPage(page.key).filter(can));
-      for (const obj of all.get(page)) {
+      if (!all.has(page)) all.set(page, this.model.onPage(page.key).filter(can).map(obj => [obj, bounds(obj)]));
+      const far = b => Math.max(px, x) + r < b[0] || Math.min(px, x) - r > b[2] || Math.max(py, y) + r < b[1] || Math.min(py, y) - r > b[3];
+      for (const [obj, box] of all.get(page)) {
+        if (far(box)) continue; // on a full page that is nearly everything
         const now = left.get(obj.id);
         if (now && !now.length) continue;
         if (o.part && (obj.k === "pen" || obj.k === "hl")) {
           let cut = false;
-          const next = (now || [obj]).flatMap(q => { const b = bounds(q); if (Math.max(px, x) + r < b[0] || Math.min(px, x) - r > b[2] || Math.max(py, y) + r < b[1] || Math.min(py, y) - r > b[3]) return [q]; const p = eraseAt(q, px, py, x, y, r); if (!p) return [q]; cut = true; return p.map(pts => ({ ...q, pts })); });
+          const next = (now || [obj]).flatMap(q => { if (now && far(bounds(q))) return [q]; const p = eraseAt(q, px, py, x, y, r); if (!p) return [q]; cut = true; return p.map(pts => ({ ...q, pts })); });
           if (cut) { if (!now) v.ghost([obj.id], true); left.set(obj.id, next); }
         } else {
           const steps = Math.max(1, Math.ceil(Math.hypot(x - px, y - py) / Math.max(1, r)));
