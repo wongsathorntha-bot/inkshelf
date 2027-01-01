@@ -87,9 +87,14 @@ export function showProps(doc, pdf) {
       ]));
   };
   draw();
-  dialog({ title: "Properties", body: box, actions: [{ label: "Done", kind: "primary" }], onclose: () => stop.abort() });
+  const d = dialog({ title: "Properties", body: box, actions: [{ label: "Done", kind: "primary" }], onclose: () => stop.abort() });
+  d.classList.add("tall"); // Done stays in sight
+  d.querySelector("header button").focus({ preventScroll: true }); // and it begins at its top, also while the rows come in
+  d.scrollTop = 0;
   const got = (k, v) => { known[k] = v; if (!stop.signal.aborted) draw(); };
   lib.model(doc).then(m => got("model", m), () => {});
   lib.text(doc).then(t => got("text", t), () => {});
-  inside(doc, pdf, stop.signal).then(p => got("pdf", p), e => { if (!stop.signal.aborted) got("sorry", e.needsPassword ? "This PDF is locked with a password." : /^(Shown|Google|This PDF)/.test(e.message) ? e.message : navigator.onLine === false ? "Shown when there is internet." : "It could not be read now."); });
+  const had = doc.has;
+  inside(doc, pdf, stop.signal).catch(e => { if (had || !doc.has || stop.signal.aborted) throw e; return inside(doc, null, stop.signal); }).then( // it was stored here in the meantime
+    p => got("pdf", p), e => { if (!stop.signal.aborted) got("sorry", e.needsPassword ? "This PDF is locked with a password." : /^(Shown|Google|This PDF)/.test(e.message) ? e.message : navigator.onLine === false ? "Shown when there is internet." : "It could not be read now."); });
 }
