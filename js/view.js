@@ -5,9 +5,9 @@
 // In a column the pages join into one long sheet: no gap, only a thin line where the next page begins, and what is written runs on over it.
 // Several pages can be seen at once: two beside each other (1 x 2), or four (2 x 2). Then a column has rows of two pages, and a slot
 // holds two or four. Such a group of pages shares its place along the way (slot, span).
-import { Wet } from "./wet.js?70";
+import { Wet } from "./wet.js?86";
 import { Emitter, h, s, clamp, debounce, idle, ink, meter, isTouch, isIOS, isWebKit, fastScreen, noteBeat, paintSlice } from "./util.js";
-import { paint, svgD, drawOn, boxHeight, boxInner, bounds, hit, stacked, NOTE_FONT, LINE, BASE } from "./objects.js?70";
+import { paint, svgD, drawOn, boxHeight, boxInner, bounds, hit, stacked, NOTE_FONT, LINE, BASE } from "./objects.js?86";
 import { paper, boxes, notes, ruled, isDark, toneOf } from "./paper.js";
 import { icon } from "./ui.js";
 import { pageList } from "./model.js";
@@ -53,6 +53,7 @@ export class Viewer extends Emitter {
   #typed = new WeakMap(); // the same for pages to type on
   #small = new Map(); // page key -> a small picture of a page seen before, shown until the page is drawn again
   #live = new Set(); // pages that are on the screen: scrolling must not look at the rest of the book
+  #byKey = new Map(); // page key -> page, so a stroke does not search the whole book
   #loose = null; // page numbers whose pictures can be dropped once nothing shows them
   #dropAt = 0;
 
@@ -142,7 +143,8 @@ export class Viewer extends Emitter {
     this.emit("zoom");
   }
   #spotTo({ at, S, fitted, flow, up = 1 }) {
-    const same = flow === this.flow && up === this.up, i = at ? this.pages.findIndex(p => p.key === at.key) : -1;
+    const p = at && this.#byKey.get(at.key);
+    const same = flow === this.flow && up === this.up, i = p ? p.i : -1;
     this.#base = this.pages[i] || null;
     this.S = !same ? this.#fitScale() : fitted ? this.#sized(fitted) : clamp(S, this.least, MOST);
     this.layout();
@@ -178,9 +180,10 @@ export class Viewer extends Emitter {
     });
     for (const p of old.values()) { this.#unmount(p); this.#forget(0, p.key); }
     this.pages.forEach((p, i) => { p.i = i; });
+    this.#byKey = new Map(this.pages.map(p => [p.key, p]));
     this.widest = Math.max(...this.pages.map(p => p.dw));
     this.tallest = Math.max(...this.pages.map(p => p.dh));
-    this.#base = this.pages.find(p => p.key === at) || null;
+    this.#base = this.#byKey.get(at) || null;
     if (across) this.S = held ? this.#fitScale() : Math.max(this.S, this.#fitScale());
     this.layout();
     if (keep) this.#restore(keep);
@@ -271,7 +274,7 @@ export class Viewer extends Emitter {
     this.slid = 0;
     const keep = this.rest || this.#anchor(), across = this.flow === "x", keys = across && document.documentElement.classList.contains("overkeys"), fitted = !keys && this.fitted; // where it was before: the browser may already have moved the pages. A keyboard on the screen does not make them smaller
     this.halt();
-    if (across) this.#own(this.pages.find(p => p.key === keep?.key));
+    if (across) this.#own(keep && this.#byKey.get(keep.key));
     this.#measure();
     if (fitted) this.S = this.#sized(fitted); else if (across) this.S = Math.max(this.S, this.least);
     this.layout();
@@ -340,7 +343,7 @@ export class Viewer extends Emitter {
     return { key: p.key, y: (scrollTop + (x ? this.vh / 2 : 0) - p.top) / p.s, x: (scrollLeft + this.vw / 2 - p.left) / p.s };
   }
   #restore({ key, x, y }) {
-    const p = this.pages.find(q => q.key === key);
+    const p = this.#byKey.get(key);
     if (!p) return;
     this.scroll.scrollTop = this.flow === "x" ? clamp(p.top + y * p.s - this.vh / 2, ...this.rise(p)) : p.top + y * p.s;
     this.scroll.scrollLeft = this.#inside(p, p.left + x * p.s - this.vw / 2);
@@ -479,7 +482,7 @@ export class Viewer extends Emitter {
     if (this.flow === "x") {
       const p = q.page, a = p.slot, b = a + p.span - this.vw, out = q.x > b + 1 ? q.x - b : q.x < a - 1 ? q.x - a : 0;
       if (out) {
-        const on = Math.abs(out) > Math.min(this.vw * 0.25, 120) || (Math.abs(vx) > 0.3 && Math.sign(-vx) === Math.sign(out)), i = this.first(this.pages.indexOf(p)) + Math.sign(out) * this.group, n = on ? this.pages[i] : null;
+        const on = Math.abs(out) > Math.min(this.vw * 0.25, 120) || (Math.abs(vx) > 0.3 && Math.sign(-vx) === Math.sign(out)), here = this.pages[p.i] === p ? p.i : this.pages.indexOf(p), i = this.first(here) + Math.sign(out) * this.group, n = on ? this.pages[i] : null;
         this.#glide(n ? (out > 0 ? n.slot : n.slot + n.span - this.vw) : out > 0 ? b : a);
         if (n && this.#frame) this.#bound = i;
         return;
@@ -1027,7 +1030,7 @@ export class Viewer extends Emitter {
     const t0 = meter.on ? performance.now() : 0;
     const on = new Set();
     for (const id of ids) {
-      const o = this.model.get(id), p = o && this.pages.find(q => q.key === o.p);
+      const o = this.model.get(id), p = o && this.#byKey.get(o.p);
       if (!p?.el || o.gone || p.nodes.has(id)) continue;
       if (p.flatIds && this.#flatKind(o) && this.#stamp(p, o)) { (p.recentIds ||= new Set()).add(id); if (p.recentIds.size >= 48) this.#mergeRecent(p); }
       else this.#draw(p, o);
@@ -1045,35 +1048,35 @@ export class Viewer extends Emitter {
       const o = this.model.objs.get(id);
       if (!o || o.k === "flow" || id.startsWith("fl:") || id.startsWith("pg:") || (this.#fresh && o.k === "pen")) continue;
       let recent = false;
-      for (const p of this.pages) if (p.recentIds?.has(id)) recent = true;
+      for (const p of this.#live) if (p.recentIds?.has(id)) recent = true;
       if (recent) continue;
-      for (const p of this.pages) if (p.flatIds?.has(id)) { const list = drop.get(p) || []; list.push(id); drop.set(p, list); }
+      for (const p of this.#live) if (p.flatIds?.has(id)) { const list = drop.get(p) || []; list.push(id); drop.set(p, list); }
     }
     for (const [p, list] of drop) this.#unflat(p, list);
     for (const id of ids) {
       const o = this.model.objs.get(id);
       if (!o) continue;
-      if (o.k === "flow" || id.startsWith("fl:")) { for (const p of this.pages) if (p.el && p.fl === id) this.#hint(p); continue; }
+      if (o.k === "flow" || id.startsWith("fl:")) { for (const p of this.#live) if (p.fl === id) this.#hint(p); continue; }
       if (id.startsWith("pg:")) { structure = true; continue; }
       if (this.#fresh && o.k === "pen") { // it stays wet for a moment
         this.#fresh.push(id);
-        const p = this.pages.find(q => q.key === o.p);
+        const p = this.#byKey.get(o.p);
         if (p?.slots) this.#slots(p); // the button in a place for text goes when somebody writes there
         continue;
       }
       if (o.p) boxed.add(o.p);
       let recent = false;
-      for (const p of this.pages) if (p.recentIds?.has(id)) { p.recentIds.delete(id); later.add(p); recent = true; }
-      for (const p of this.pages) if (p.nodes?.has(id)) { p.nodes.get(id).remove(); p.nodes.delete(id); }
+      for (const p of this.#live) if (p.recentIds?.has(id)) { p.recentIds.delete(id); later.add(p); recent = true; }
+      for (const p of this.#live) if (p.nodes?.has(id)) { p.nodes.get(id).remove(); p.nodes.delete(id); }
       if (o.gone || !o.p) continue;
-      const p = this.pages.find(q => q.key === o.p);
+      const p = this.#byKey.get(o.p);
       if (!p?.el) continue;
       if (p.flatIds && this.#flatKind(o)) { (p.recentIds ||= new Set()).add(o.id); if (!later.has(p) && !this.#stamp(p, o)) { p.recentIds.delete(o.id); this.#draw(p, o); } }
       else this.#draw(p, o);
     }
     for (const p of later) this.#restamp(p);
     if (structure) { this.relist(); this.#visible(); }
-    for (const p of this.pages) if (p.el) { lit(p); if ((p.tpl || p.pp) && boxed.has(p.key)) this.#slots(p); }
+    for (const p of this.#live) if ((p.tpl || p.pp) && boxed.has(p.key)) { lit(p); this.#slots(p); } else lit(p);
     this.emit("ink", ids);
   }
   // Many settled strokes are one picture, so a long page does not carry hundreds of shapes while it scrolls.

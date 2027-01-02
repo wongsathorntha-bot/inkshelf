@@ -7,11 +7,11 @@ import { lib, byName } from "./lib.js";
 import { sync, APP_FOLDER, FULL, TINTS, PAINTS } from "./sync.js";
 import { auth } from "./auth.js";
 import { lock, WHEN } from "./lock.js";
-import { LIMITS } from "./tabs.js?70";
+import { LIMITS } from "./tabs.js?86";
 import { drive, FOLDER, SHORTCUT, PDF } from "./drive.js";
 import { peek, kept } from "./peek.js";
 import { indexer, searchAll, searchNames, hitWords } from "./search.js";
-import { exportDoc, canShare } from "./reader.js?70";
+import { exportDoc, canShare } from "./reader.js?86";
 import { showWays, waysHint } from "./ways.js";
 import { setupView, connectDevice, siteBox, friendsDialog, whoDialog, ownerDialog, wrongAccount, outsideDialog } from "./setup.js";
 import { newNotebook, choosePaper } from "./notebook.js";
@@ -29,7 +29,7 @@ import { drawn, inWords, says } from "./signs.js";
 import { FACES, family } from "./type.js";
 import { flag, editTag, tagPdfs, choosePdfs } from "./tagging.js";
 
-export const VERSION = "5.9.9", NAME = "";
+export const VERSION = "6.0.0", NAME = "";
 export const HOME = "OVRA Drive"; // the library, with its folders
 const LOOSE = "Not in a folder"; // with all folders at the left: the PDFs beside the folders
 const narrow = () => innerWidth <= 700; // a phone: no sidebar
@@ -1121,7 +1121,7 @@ export class Shelf {
         : [act("Passcode", "Asks for it when the app was not used for a while, or when you lock it", "Set a passcode", () => lock.choose())]),
         h("p.setp", "This keeps other people out of the app on this device. It does not encrypt the PDFs that are stored here.")];
     if (id === "update") return [
-      h(".set", h("span", h("b", `OVRA v${VERSION}`), h("small", "This is the copy on this device. On iPhone Pro and iPad Pro the ink is drawn at the full rate of the screen, up to 120 Hz.")), h("button.primary.small", { type: "button", onclick: e => this.#checkUpdate(e.currentTarget) }, "Check for updates"))];
+      h(".set", h("span", h("b", `OVRA v${VERSION}`), h("small", "This is the copy on this device. The ink follows the frames this screen is actually showing.")), h("button.primary.small", { type: "button", onclick: e => this.#checkUpdate(e.currentTarget) }, "Check for updates"))];
     if (id === "look") return [flip("side", "Folders at the left", "All folders and subfolders are at the left, and only PDFs in the middle", () => this.#rail()), flip("motion", "Animations", asked() ? "This device is set to less motion, so there are none now" : "Folders, windows, settings and PDFs open with a movement", dress), pick("pace", "How the movement feels", [["smooth", "Smooth"], ["slow", "Slow, like the new iOS"]], "Slow takes longer, the way the new iOS does. It applies when animations are on.", dress), h(".set.barset", h("span", h("b", "Colour of the tabs"), h("small", "The bar at the top with the open PDFs")), h(".barhues", { role: "group", "aria-label": "Colour of the tabs" }, BARS.map(([v, label, c]) => h(`button.hue${settings.bar === v ? ".on" : ""}`, { type: "button", title: label, "aria-label": label, "aria-pressed": String(settings.bar === v), style: { "--tint": c }, onclick: async () => { await settings.set("bar", v); applyTheme(); this.#settings(); } })))), pick("theme", "Theme", [["auto", "Like the device"], ["light", "Light"], ["dark", "Dark"]]), flip("night", "Dark pages while reading", "Inverts the colours of PDF pages")];
     return [h(".set", h("span", h("b", "Use it like an app"), h("small", isIOS ? "In Safari: Share, then Add to Home Screen. Then open InkShelf from the Home Screen. Safari may delete the data of websites you have not used for 7 days, but not of apps on the Home Screen." : /Mac/.test(navigator.platform) ? "In Safari: File, Add to Dock. In Chrome or Edge: the install button in the address bar." : "In Edge or Chrome: the install button in the address bar.")))];
   }

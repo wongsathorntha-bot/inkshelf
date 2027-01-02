@@ -6,12 +6,12 @@ import { h, clamp, debounce, cleanName, fmtAgo, canPair, isIOS, isWebKit } from 
 import { btn, icon, menu, toast, fileRow } from "./ui.js";
 import { db, settings } from "./db.js";
 import { appear, fly } from "./motion.js";
-import { palmed } from "./pen.js?69";
+import { palmed } from "./pen.js?86";
 import { lib } from "./lib.js";
 import { sync } from "./sync.js";
 import { auth } from "./auth.js";
 import { pageList } from "./model.js";
-import { Reader } from "./reader.js?69";
+import { Reader } from "./reader.js?86";
 import { renameOne } from "./naming.js";
 
 export const LIMITS = [[0, "All open PDFs"], [10, "The 10 used last"], [8, "The 8 used last"], [6, "The 6 used last"], [5, "The 5 used last"], [4, "The 4 used last"], [3, "The 3 used last"]]; // tabs that are seen
