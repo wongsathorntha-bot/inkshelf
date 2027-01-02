@@ -951,7 +951,7 @@ export class Viewer extends Emitter {
       if (p !== focus) { if (p.detail || p.dtask) this.#dropDetail(p); continue; } // one sharp tile: the page on the screen
       if (!p.el || p.src < 0 || p.failed) continue;
       const full = p.s * k, w = Math.round(p.wd * k), ht = Math.round(p.ht * k), x0 = Math.max(0, Math.floor((l - p.left) * k)), y0 = Math.max(0, Math.floor((a - p.top) * k)), x1 = Math.min(w, Math.ceil((l + this.vw - p.left) * k)), y1 = Math.min(ht, Math.ceil((a + this.vh - p.top) * k)); // in whole pixels of the screen
-      if (full <= this.#scaleFor(p) * 1.08 || x1 <= x0 || y1 <= y0) { p.dtask?.cancel(); if (p.detail && !p.task) this.#dropDetail(p); continue; }
+      if (full <= this.#scaleFor(p) * 1.08 || x1 <= x0 || y1 <= y0 || (x1 - x0) * (y1 - y0) > 2.4e6) { p.dtask?.cancel(); if (p.detail && !p.task) this.#dropDetail(p); continue; } // a second picture this large closes the page
       const box = [x0, y0, x1, y1, full].join();
       if (p.detail?.box === box || p.dtask?.box === box) continue;
       p.dtask?.cancel();

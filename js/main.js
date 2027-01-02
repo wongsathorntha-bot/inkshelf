@@ -5,8 +5,8 @@ import { lib } from "./lib.js";
 import { tags } from "./tags.js";
 import { sync } from "./sync.js";
 import { indexer } from "./search.js";
-import { Shelf, applyTheme, VERSION, NAME } from "./shelf.js?69";
-import { Tabs } from "./tabs.js?69";
+import { Shelf, applyTheme, VERSION, NAME } from "./shelf.js?70";
+import { Tabs } from "./tabs.js?70";
 import { toast } from "./ui.js";
 import { h, idle, sleep, isWebKit, cleanName, fmtBytes } from "./util.js";
 import { drive } from "./drive.js";
@@ -154,7 +154,7 @@ async function worker() {
     let looked = Date.now(); // an app that stays open for days looks for a new version too
     document.addEventListener("visibilitychange", () => { if (!document.hidden && Date.now() - looked > 20 * 60000) { looked = Date.now(); reg.update().catch(() => {}); } });
     let fresh = !!navigator.serviceWorker.controller;
-    navigator.serviceWorker.addEventListener("controllerchange", () => { if (fresh) location.reload(); fresh = true; });
+    navigator.serviceWorker.addEventListener("controllerchange", () => { if (fresh) setTimeout(() => location.reload(), 1200); fresh = true; });
     await idle();
     await sleep(8000);
     (reg.active || navigator.serviceWorker.controller)?.postMessage("ocr"); // fetch the OCR files for offline use, after everything else

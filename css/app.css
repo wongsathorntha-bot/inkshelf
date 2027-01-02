@@ -561,7 +561,7 @@ button.st { height: 34px; padding-inline: 2px; border-radius: 7px; }
 .halt.on { opacity: 1; transform: translate(-50%, 0); transition-duration: .09s; }
 .wet { position: absolute; top: 0; left: 0; width: 0; height: 0; pointer-events: none; }
 .viewer.inking .scroll { touch-action: none; }
-.wet canvas { position: absolute; transform: translateZ(0); }
+.wet canvas { position: absolute; }
 .inkmeter { position: fixed; z-index: 90; left: 8px; bottom: calc(8px + env(safe-area-inset-bottom)); max-width: calc(100vw - 16px); padding: 8px 10px; border-radius: 10px; background: rgba(23, 35, 59, .92); color: #fff; font-size: 11px; line-height: 1.45; }
 .inkmeter pre { margin: 0 0 6px; font: inherit; font-variant-numeric: tabular-nums; white-space: pre-wrap; }
 .inkmeter div { display: flex; gap: 6px; }
