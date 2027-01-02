@@ -101,44 +101,69 @@ export const files = {
     return new Set([...used].filter(([key, size]) => have.get(key) >= Math.ceil(size / PIECE)).map(x => x[0]));
   },
 };
-// Reads a source once and keeps every piece. A PDF can open from the first pages while the rest is still arriving.
-export function spool(src, { size = src.size, onProgress } = {}) {
-  const key = `${Date.now().toString(36)}-${uid(6)}`, mem = new Map(), n = Math.max(1, Math.ceil(size / PIECE));
-  let done = 0, bad = null;
-  const piece = i => {
-    let p = mem.get(i);
+// Reads a source once and keeps every piece in IndexedDB. Only a few pieces stay in memory, so a large textbook does not.
+export function spool(src, { size = src.size, onProgress, cache: cap } = {}) {
+  const key = `${Date.now().toString(36)}-${uid(6)}`, n = Math.max(1, Math.ceil(size / PIECE));
+  const budget = cap || (Math.min(64, Math.max(12, (navigator.deviceMemory || 4) * 4)) << 20);
+  const done = new Set(), flight = new Map(), cache = new Map();
+  let used = 0, bad = null, urgent = 0;
+  const keep = (i, u8) => {
+    if (cache.has(i)) { used -= cache.get(i).byteLength; cache.delete(i); }
+    cache.set(i, u8);
+    used += u8.byteLength;
+    while (used > budget && cache.size > 1) { const k = cache.keys().next().value; used -= cache.get(k).byteLength; cache.delete(k); }
+  };
+  const load = i => {
+    const hit = cache.get(i);
+    if (hit) { cache.delete(i); cache.set(i, hit); return Promise.resolve(hit); }
+    if (done.has(i)) return db.get("files", [key, i]).then(b => { if (!b) throw bad || new MissingFile(); const u8 = new Uint8Array(b); keep(i, u8); return u8; });
+    let p = flight.get(i);
     if (p) return p;
     const from = i * PIECE, to = Math.min(size, from + PIECE);
     p = src.read(from, to).then(async u8 => {
       if (u8.length !== to - from) throw new Error("The file could not be read completely.");
-      await db.put("files", [key, i], alone(u8));
-      done++;
-      onProgress?.(Math.min(1, done / n));
-      return u8;
+      const buf = alone(u8);
+      try { await db.put("files", [key, i], buf); } catch (e) { if (e?.name === "QuotaExceededError") throw new Error("There is not enough free space on this device for this PDF."); throw e; }
+      const kept = u8.byteLength === buf.byteLength && u8.byteOffset === 0 ? u8 : new Uint8Array(buf);
+      done.add(i);
+      onProgress?.(Math.min(1, done.size / n));
+      keep(i, kept);
+      return kept;
     });
-    p.catch(e => { bad = e; mem.delete(i); });
-    mem.set(i, p);
+    p.catch(e => { bad = e; });
+    p.finally(() => flight.delete(i));
+    flight.set(i, p);
     return p;
   };
   return {
     size, key, far: !!src.far || size > 4e6,
+    get cached() { return used; },
+    close() { cache.clear(); used = 0; },
     read: async (from, to) => {
-      to = Math.min(to, size);
-      const out = new Uint8Array(Math.max(0, to - from));
-      for (let at = from; at < to;) {
-        const i = Math.floor(at / PIECE), p = await piece(i), a = at - i * PIECE, z = Math.min(p.length, to - i * PIECE);
-        if (a >= p.length) throw bad || new Error("The file could not be read completely.");
-        out.set(p.subarray(a, z), at - from);
-        at = i * PIECE + z;
-      }
-      return out;
+      urgent++;
+      try {
+        to = Math.min(to, size);
+        const out = new Uint8Array(Math.max(0, to - from));
+        for (let at = from; at < to;) {
+          const i = Math.floor(at / PIECE), p = await load(i), a = at - i * PIECE, z = Math.min(p.length, to - i * PIECE);
+          if (a >= p.length) throw bad || new Error("The file could not be read completely.");
+          out.set(p.subarray(a, z), at - from);
+          at = i * PIECE + z;
+        }
+        return out;
+      } finally { urgent--; }
     },
     async rest(wait) {
       for (let i = 0; i < n; i++) {
-        if (!mem.has(i) && wait) await wait();
-        await piece(i);
+        if (done.has(i)) continue;
+        if (flight.has(i)) { await flight.get(i); continue; }
+        while (urgent) { if (wait) await wait(); else await new Promise(r => setTimeout(r, 40)); if (done.has(i) || flight.has(i)) break; }
+        if (done.has(i)) continue;
+        if (flight.has(i)) { await flight.get(i); continue; }
+        if (wait) await wait();
+        await load(i);
       }
-      if (done < n && bad) throw bad;
+      if (done.size < n && bad) throw bad;
       return key;
     },
   };

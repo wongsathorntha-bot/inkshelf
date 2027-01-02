@@ -83,7 +83,7 @@ export class Reader {
         if (!online) throw new Error("This PDF is not stored on this device yet. Connect to the internet once to download it.");
         const off = sync.on("progress", id => { const p = sync.progress.get(doc.id); if (id === doc.id && p) this.wait.querySelector("i").style.width = `${p.part * 100}%`; });
         this.wait.querySelector("p").textContent = "Opening";
-        try { source = (await sync.openFast(doc)).src; } catch (e) { if (!doc.has) throw e; } finally { off(); }
+        try { source = this.bytes = (await sync.openFast(doc)).src; } catch (e) { if (!doc.has) throw e; } finally { off(); }
       } else if (doc.stale && online) sync.download(doc).then(() => { if (!this.closed && doc.has && !doc.stale) this.say("A newer copy has arrived.", { action: "Load it", ms: 60000, run: () => this.#reload() }); }).catch(() => {});
       if (doc.shrink && !doc.readOnly) await this.#smallerFirst();
       if (this.closed) return;
@@ -227,6 +227,8 @@ export class Reader {
     for (const off of this.offs || []) off();
     this.#listen(false);
     this.view?.close();
+    this.bytes?.close?.();
+    this.bytes = null;
     lib.held.delete(this.doc.id);
     this.host.remove();
     this.tabs.ended(this);
