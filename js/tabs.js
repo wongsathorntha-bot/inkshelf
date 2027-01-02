@@ -3,15 +3,15 @@
 // The others keep their place, their zoom and what can be undone. Those used last also keep their PDF in memory and are
 // back at once. The rest only keep the tab and are opened again when it is tapped, so that many tabs fit into an iPad.
 import { h, clamp, debounce, cleanName, fmtAgo, canPair, isIOS, isWebKit } from "./util.js";
-import { btn, icon, menu, toast } from "./ui.js";
+import { btn, icon, menu, toast, fileRow } from "./ui.js";
 import { db, settings } from "./db.js";
 import { appear, fly } from "./motion.js";
-import { palmed } from "./pen.js";
+import { palmed } from "./pen.js?67";
 import { lib } from "./lib.js";
 import { sync } from "./sync.js";
 import { auth } from "./auth.js";
 import { pageList } from "./model.js";
-import { Reader } from "./reader.js";
+import { Reader } from "./reader.js?67";
 import { renameOne } from "./naming.js";
 
 export const LIMITS = [[0, "All open PDFs"], [10, "The 10 used last"], [8, "The 8 used last"], [6, "The 6 used last"], [5, "The 5 used last"], [4, "The 4 used last"], [3, "The 3 used last"]]; // tabs that are seen
@@ -400,7 +400,7 @@ export class Tabs {
       ...last.map(d => ({ icon: "file", label: cleanName(d.name), run: () => this.open(d) })), last.length > 0 && "-",
       { icon: "shelf", label: "Choose from the library", run: () => this.leave() },
       { icon: "drive", label: "Open from Google Drive", run: () => this.library("drive") },
-      { icon: "device", label: "Open from this device", run: () => this.shelf.pick(false, true) },
+      fileRow({ icon: "device", label: "Open from this device", accept: "application/pdf,.pdf", multiple: true, onfiles: files => this.shelf.importFiles(files, true) }),
     ], { title: "Open another PDF" });
   }
 }
