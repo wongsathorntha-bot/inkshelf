@@ -28,6 +28,22 @@ const DEFAULT = {
 };
 let clipboard = null, latest = false, wiped = false; // what was copied here. latest: since then nobody was in another app, so nothing newer can have been copied there. wiped: the clipboard of the device held no picture any more after it
 addEventListener("blur", () => { latest = false; });
+// Strokes near a box, without looking at every stroke on the page. A line that covers the page is kept aside.
+export function near(list, cell = 64) {
+  const g = new Map(), big = [];
+  for (let i = 0; i < list.length; i++) {
+    const b = list[i][1], x0 = Math.floor(b[0] / cell), x1 = Math.floor(b[2] / cell), y0 = Math.floor(b[1] / cell), y1 = Math.floor(b[3] / cell);
+    if (!Number.isFinite(x0) || x1 - x0 > 48 || y1 - y0 > 48) { big.push(i); continue; }
+    for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) { const k = x + ":" + y, a = g.get(k); if (a) a.push(i); else g.set(k, [i]); }
+  }
+  return box => {
+    const x0 = Math.floor(box[0] / cell), x1 = Math.floor(box[2] / cell), y0 = Math.floor(box[1] / cell), y1 = Math.floor(box[3] / cell);
+    const seen = new Set(big), out = big.map(i => list[i]);
+    if (!Number.isFinite(x0)) return list;
+    for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) { const a = g.get(x + ":" + y); if (a) for (const i of a) if (!seen.has(i)) { seen.add(i); out.push(list[i]); } }
+    return out;
+  };
+}
 document.addEventListener("visibilitychange", () => { if (document.hidden) latest = false; });
 // Shared by all open PDFs, two of them may be side by side: colours and widths, and that there is a pencil. Only the tool is each one's own
 const common = structuredClone(DEFAULT);
@@ -760,14 +776,14 @@ export class Pen extends Emitter {
     let X = e.clientX, Y = e.clientY, frame = 0;
     const draw = () => { frame = 0; const parts = [...left.values()].flat(); v.clearLive(); for (const page of all.keys()) { const mine = parts.filter(q => q.p === page.key); if (mine.length) v.sketch(page, (ctx, on) => mine.forEach(q => on(ctx, q)), "multiply", true); } };
     const rub = (page, { x: px, y: py }, { x, y }) => {
-      if (!all.has(page)) { if (page?.flatIds) v.promote(page); all.set(page, this.model.onPage(page.key).filter(can).map(obj => [obj, bounds(obj)])); }
-      const far = b => Math.max(px, x) + r < b[0] || Math.min(px, x) - r > b[2] || Math.max(py, y) + r < b[1] || Math.min(py, y) - r > b[3];
-      for (const [obj, box] of all.get(page)) {
-        if (far(box)) continue; // on a full page that is nearly everything
+      if (!all.has(page)) all.set(page, near(this.model.onPage(page.key).filter(can).map(obj => [obj, bounds(obj)])));
+      for (const [obj, box] of all.get(page)([Math.min(px, x) - r, Math.min(py, y) - r, Math.max(px, x) + r, Math.max(py, y) + r])) {
+        if (Math.max(px, x) + r < box[0] || Math.min(px, x) - r > box[2] || Math.max(py, y) + r < box[1] || Math.min(py, y) - r > box[3]) continue;
         const now = left.get(obj.id);
         if (now && !now.length) continue;
         if (o.part && (obj.k === "pen" || obj.k === "hl")) {
           let cut = false;
+          const far = b => Math.max(px, x) + r < b[0] || Math.min(px, x) - r > b[2] || Math.max(py, y) + r < b[1] || Math.min(py, y) - r > b[3];
           const next = (now || [obj]).flatMap(q => { if (now && far(bounds(q))) return [q]; const p = eraseAt(q, px, py, x, y, r); if (!p) return [q]; cut = true; return p.map(pts => ({ ...q, pts })); });
           if (cut) { if (!now) v.ghost([obj.id], true); left.set(obj.id, next); }
         } else {
@@ -831,7 +847,6 @@ export class Pen extends Emitter {
   // ---------- lasso and selection ----------
   #lasso(e) {
     const v = this.view, at = v.at(e.clientX, e.clientY), page = at.page, had = this.sel, pts = [at.x, at.y];
-    if (page?.flatIds) v.promote(page);
     this.select(null);
     let frame = 0, far = 0;
     return {

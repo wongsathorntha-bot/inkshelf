@@ -1008,7 +1008,16 @@ export class Viewer extends Emitter {
     if (this.closed) return;
     if (this.wet.kept.length && !this.#fresh && ids.some(id => this.wet.has(id))) this.wet.dry();
     let structure = false;
-    const boxed = new Set(), later = new Set();
+    const boxed = new Set(), later = new Set(), drop = new Map();
+    for (const id of ids) {
+      const o = this.model.objs.get(id);
+      if (!o || o.k === "flow" || id.startsWith("fl:") || id.startsWith("pg:") || (this.#fresh && o.k === "pen")) continue;
+      let recent = false;
+      for (const p of this.pages) if (p.recentIds?.has(id)) recent = true;
+      if (recent) continue;
+      for (const p of this.pages) if (p.flatIds?.has(id)) { const list = drop.get(p) || []; list.push(id); drop.set(p, list); }
+    }
+    for (const [p, list] of drop) this.#unflat(p, list);
     for (const id of ids) {
       const o = this.model.objs.get(id);
       if (!o) continue;
@@ -1023,7 +1032,6 @@ export class Viewer extends Emitter {
       if (o.p) boxed.add(o.p);
       let recent = false;
       for (const p of this.pages) if (p.recentIds?.has(id)) { p.recentIds.delete(id); later.add(p); recent = true; }
-      if (!recent) for (const p of this.pages) if (p.flatIds?.has(id)) this.#promote(p); // an older line changed: the shapes come back, so it can be edited
       for (const p of this.pages) if (p.nodes?.has(id)) { p.nodes.get(id).remove(); p.nodes.delete(id); }
       if (o.gone || !o.p) continue;
       const p = this.pages.find(q => q.key === o.p);
@@ -1037,14 +1045,14 @@ export class Viewer extends Emitter {
     this.emit("ink", ids);
   }
   // Many settled strokes are one picture, so a long page does not carry hundreds of shapes while it scrolls.
-  // Writing, erasing or selecting on that page brings the shapes back.
+  // Erasing or selecting lifts only the strokes that are touched. The rest of the picture stays.
   promote(p) { this.#promote(p); }
-  #promoteIds(ids) { for (const p of this.pages) if (p.flatIds && ids.some(id => p.flatIds.has(id)) || p.recentIds && ids.some(id => p.recentIds.has(id))) this.#promote(p); }
+  #promoteIds(ids) { this.#raise(ids); }
   #flatKind(o) { return o.k === "pen" || o.k === "hl" || o.k === "mark"; }
   #asHighlight(o) { return (o.k === "hl" || o.k === "mark" && o.m === "hl") && o.b !== "n"; }
   #clearFlat(p) {
     for (const c of [...(p.flats || []), p.recentPen, p.recentHigh]) if (c) { c.remove(); c.width = c.height = 0; }
-    p.flats = p.flat = p.flatIds = p.recentIds = p.recentPen = p.recentHigh = null;
+    p.flats = p.flat = p.flatIds = p.flatBox = p.recentIds = p.recentPen = p.recentHigh = null;
     p.flatScale = 0;
   }
   #promote(p) {
@@ -1078,6 +1086,71 @@ export class Viewer extends Emitter {
     p.flats = made;
     p.flat = made[0] || null;
     p.flatIds = new Set(list.map(o => o.id));
+    p.flatBox = new Map(list.map(o => [o.id, bounds(o)]));
+  }
+  // Take these strokes out of the picture and leave a hole only where they were. The other strokes stay painted.
+  #unflat(p, ids) {
+    if (!p?.flatIds) return;
+    const rects = [];
+    for (const id of ids) {
+      if (!p.flatIds.has(id)) continue;
+      p.flatIds.delete(id);
+      const b = p.flatBox?.get(id);
+      p.flatBox?.delete(id);
+      if (b) rects.push(b);
+    }
+    if (rects.length) this.#patch(p, rects);
+  }
+  // One stroke becomes a shape again, so it can be hidden or moved. The page does not.
+  #raise(ids) {
+    for (const p of this.pages) {
+      if (!p.el) continue;
+      const flat = [], recent = [];
+      for (const id of ids) { if (p.flatIds?.has(id)) flat.push(id); else if (p.recentIds?.has(id)) recent.push(id); }
+      if (recent.length) {
+        for (const id of recent) p.recentIds.delete(id);
+        this.#restamp(p);
+        for (const id of recent) { const o = this.model.get(id); if (o && !o.gone && !p.nodes.has(id)) this.#draw(p, o); }
+      }
+      if (flat.length) {
+        this.#unflat(p, flat);
+        for (const id of flat) { const o = this.model.get(id); if (o && !o.gone && !p.nodes.has(id)) this.#draw(p, o); }
+      }
+      if (flat.length || recent.length) lit(p);
+    }
+  }
+  // Repaint only the rectangles a removed stroke occupied.
+  #patch(p, rects) {
+    if (!p.flatScale || !p.el) return;
+    const scale = p.flatScale, [a, b, c0, d, e, f] = p.M, pad = 3;
+    const dev = r => {
+      const cs = [[r[0], r[1]], [r[2], r[1]], [r[0], r[3]], [r[2], r[3]]].map(([x, y]) => [(a * x + c0 * y + e) * scale, (b * x + d * y + f) * scale]);
+      return [Math.floor(Math.min(...cs.map(q => q[0]))) - pad, Math.floor(Math.min(...cs.map(q => q[1]))) - pad, Math.ceil(Math.max(...cs.map(q => q[0]))) + pad, Math.ceil(Math.max(...cs.map(q => q[1]))) + pad];
+    };
+    const boxes = rects.map(dev), miss = (u, v) => u[2] < v[0] || u[0] > v[2] || u[3] < v[1] || u[1] > v[3];
+    const paint = (canvas, high) => {
+      if (!canvas) return;
+      const items = [];
+      for (const id of p.flatIds) {
+        const o = this.model.get(id);
+        if (!o || o.gone || this.#asHighlight(o) !== high) continue;
+        const r = dev(p.flatBox?.get(id) || bounds(o));
+        if (boxes.some(box => !miss(r, box))) items.push(o);
+      }
+      const ctx = canvas.getContext("2d");
+      ctx.save();
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.beginPath();
+      for (const [x0, y0, x1, y1] of boxes) ctx.rect(x0, y0, Math.max(1, x1 - x0), Math.max(1, y1 - y0));
+      ctx.clip();
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      ctx.setTransform(a * scale, b * scale, c0 * scale, d * scale, e * scale, f * scale);
+      items.sort((x, y) => (x.z || 0) - (y.z || 0));
+      for (const o of items) drawOn(ctx, o, high);
+      ctx.restore();
+    };
+    paint((p.flats || []).find(c => !c.classList.contains("high")), false);
+    paint((p.flats || []).find(c => c.classList.contains("high")), true);
   }
   #flatCanvas(p, high) {
     const c = h(high ? "canvas.inkflat.high" : "canvas.inkflat"), scale = p.flatScale;
@@ -1129,7 +1202,7 @@ export class Viewer extends Emitter {
     const x = p.recentPen.getContext("2d");
     x.setTransform(1, 0, 0, 1, 0, 0);
     x.clearRect(0, 0, p.recentPen.width, p.recentPen.height);
-    for (const id of ids) { p.recentIds.delete(id); p.flatIds.add(id); }
+    for (const id of ids) { p.recentIds.delete(id); p.flatIds.add(id); const o = this.model.get(id); if (o) (p.flatBox ||= new Map()).set(id, bounds(o)); }
   }
   #draw(p, o) {
     const el = this.node(o);
