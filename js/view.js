@@ -5,9 +5,9 @@
 // In a column the pages join into one long sheet: no gap, only a thin line where the next page begins, and what is written runs on over it.
 // Several pages can be seen at once: two beside each other (1 x 2), or four (2 x 2). Then a column has rows of two pages, and a slot
 // holds two or four. Such a group of pages shares its place along the way (slot, span).
-import { Wet } from "./wet.js";
+import { Wet } from "./wet.js?67";
 import { Emitter, h, s, clamp, debounce, idle, ink, meter, isTouch, isIOS, isWebKit } from "./util.js";
-import { paint, svgD, drawOn, boxHeight, boxInner, bounds, hit, stacked, NOTE_FONT, LINE, BASE } from "./objects.js";
+import { paint, svgD, drawOn, boxHeight, boxInner, bounds, hit, stacked, NOTE_FONT, LINE, BASE } from "./objects.js?67";
 import { paper, boxes, notes, ruled, isDark, toneOf } from "./paper.js";
 import { icon } from "./ui.js";
 import { pageList } from "./model.js";
@@ -19,10 +19,10 @@ import { ocrBack, RenderingCancelledException } from "./pdfdoc.js";
 
 const GAP = 14, PAD = 12, TAIL = 62; // GAP between pages seen at once, when they fit the screen; the tail leaves room for the button that adds a page
 const LEAST = 0.12, MOST = 8, SEEN = 6; // the smallest and the largest zoom. In a column at least so many pages, one below the other, can be seen at once
-const LEAVE = 0.12, PUSH = 0.3; // how far fingers go on (as a logarithm: 13 and 35 percent) until the zoom leaves page width: from rest or back, and on in the direction they came
+const LEAVE = 0.12, PUSH = 0.3; // how far fingers go on (as a logarithm: 13 and 35 percent) until the zoom leaves page width
 export const PULL = 88; // this far past the last page, letting go adds a page
 const MAXPX = isTouch ? 5.6e6 : 15e6; // picture size limit per page: iPads run out of canvas memory beyond this
-const SMALL = 2e5, SMALLS = isIOS ? 14 : 40; // the small pictures of pages already seen: how large, how many
+const SMALL = 2e5, SMALLS = isIOS ? 28 : 40; // the small pictures of pages already seen: how large, how many
 export const MATRIX = (rot, w, ht) => (rot === 90 ? [0, 1, -1, 0, ht, 0] : rot === 180 ? [-1, 0, 0, -1, w, ht] : rot === 270 ? [0, -1, 1, 0, 0, w] : [1, 0, 0, 1, 0, 0]);
 
 export const GRID = { 1: [1, 1], 2: [1, 2], 3: [2, 1], 4: [2, 2] }; // settings.up: [rows, columns] of pages seen at once
@@ -66,7 +66,8 @@ export class Viewer extends Emitter {
     this.scroll.addEventListener("scroll", () => this.#onScroll(), { passive: true });
     this.scroll.addEventListener("scrollend", () => this.#snap()); // after dragging the scroll bar
     this.host.classList.toggle("across", flow === "x");
-    this.settle = debounce(() => { this.#speed = 0; if (!("onscrollend" in window)) this.#snap(); this.#sharpen(); this.#peek(); }, 170);
+    this.settle = debounce(() => { this.#speed = 0; if (!("onscrollend" in window)) this.#snap(); this.#release(); this.#peek(); this.sharpenSoon(); }, 170);
+    this.sharpenSoon = debounce(() => { if (!this.#rushed()) this.#sharpen(); }, 220);
     this.ro = new ResizeObserver(() => this.#resized());
     this.ro.observe(host);
     this.#watch();
@@ -92,6 +93,7 @@ export class Viewer extends Emitter {
   sleep() {
     this.finish();
     this.settle.cancel();
+    this.sharpenSoon?.cancel();
     this.#peek.cancel();
     this.wet.dry();
     this.#resume();
@@ -578,6 +580,17 @@ export class Viewer extends Emitter {
     const S = this.S * q.k, to = q.k === 1 ? S : this.#near(S);
     if (Math.abs(to / S - 1) > 0.001) this.#fly(to, q.cx, q.cy); else this.#commit();
   }
+  pinchCancel() { // a pencil landed: the pinch was a palm, so the page goes back to where it was
+    if (!this.pinching && !this.#flight) return;
+    cancelAnimationFrame(this.#flight);
+    cancelAnimationFrame(this.#look);
+    this.#flight = this.#goal = this.#look = 0;
+    this.pinching = null;
+    this.sheet.style.transform = this.sheet.style.willChange = "";
+    this.host.classList.remove("zooming");
+    for (const n of this.pages) if (n.el) n.el.classList.remove("held");
+    this.#visible();
+  }
   land() { // whatever comes next needs the pages at rest
     const q = this.pinching;
     if (!q) return;
@@ -597,12 +610,12 @@ export class Viewer extends Emitter {
       q.y = top - clamp(top + q.py * S - cy, 0, Math.max(0, this.end * S + TAIL - this.vh));
     }
     Object.assign(q, { cx, cy, px: (cx - q.x) / S, py: (cy - q.y) / S, k: S / this.S }); // at an edge the page stays, and the fingers slide over it
-    this.sheet.style.transform = `translate(${q.x + scrollLeft - q.l0 * q.k}px,${q.y + scrollTop - q.t0 * q.k}px) scale(${q.k})`;
+    this.sheet.style.transform = `translate3d(${q.x + scrollLeft - q.l0 * q.k}px,${q.y + scrollTop - q.t0 * q.k}px,0) scale(${q.k})`;
     this.#lookSoon();
   }
   #lookSoon() { this.#look ||= requestAnimationFrame(() => { this.#look = 0; if (this.pinching && !this.closed) this.#reach(); }); }
   #fly(to, cx, cy) { // the rest of the way by itself
-    const q = this.pinching, from = Math.log(this.S * q.k), way = Math.log(to) - from, t0 = performance.now(), ms = clamp(Math.abs(way) * 420, 120, 240);
+    const q = this.pinching, from = Math.log(this.S * q.k), way = Math.log(to) - from, t0 = performance.now(), ms = clamp(Math.abs(way) * 260, 70, 140);
     this.#goal = to;
     if (matchMedia("(prefers-reduced-motion: reduce)").matches) return this.land();
     const step = now => {
@@ -624,7 +637,7 @@ export class Viewer extends Emitter {
     this.scroll.scrollLeft = q.p.left - q.x;
     this.scroll.scrollTop = q.p.top - q.y;
     this.#visible();
-    this.#sharpen();
+    this.sharpenSoon();
     this.emit("zoom");
   }
   #reach() { // zooming out brings more pages into sight
@@ -632,9 +645,9 @@ export class Viewer extends Emitter {
     if (this.flow === "x" || q.k > 1) return;
     const a = q.t0 - q.y / q.k, b = a + this.vh / q.k;
     let n = 0;
-    for (let i = this.indexAt(a); i < this.pages.length && this.pages[i].slot < b && n < 3; i++) if (!this.pages[i].el) { this.#mount(this.pages[i]); n++; }
+    for (let i = this.indexAt(a); i < this.pages.length && this.pages[i].slot < b && n < 1; i++) if (!this.pages[i].el) { this.#mount(this.pages[i]); n++; }
     if (n) this.#queue();
-    if (n === 3) this.#lookSoon(); // a few in every frame
+    if (n) this.#lookSoon(); // one page a frame, so the pinch itself stays smooth
   }
 
   // ---------- coordinates ----------
@@ -700,6 +713,7 @@ export class Viewer extends Emitter {
       this.#seenAt = { t: now, v };
       this.#ticking = false;
       if (!this.closed && !this.pinching) this.#visible();
+      if (!this.#rushed()) this.#release();
       this.emit("scroll");
     });
   }
@@ -733,7 +747,9 @@ export class Viewer extends Emitter {
     for (let i = p.i + 1; i < this.pages.length && !after; i++) after = this.pages[i].el || null;
     this.leaves.insertBefore(p.el, after); // a later page lies on the edge of the one before it
     if (p.tpl || p.pp) p.el.style.setProperty("--leaf", toneOf(p.pc).bg || "#fff");
-    for (const o of this.model.onPage(p.key)) this.#draw(p, o);
+    const objs = this.model.onPage(p.key), heavy = objs.filter(o => this.#flatKind(o));
+    if (heavy.length >= 16) { this.#bake(p, heavy); for (const o of objs) if (!p.flatIds.has(o.id)) this.#draw(p, o); }
+    else for (const o of objs) this.#draw(p, o);
     this.#drawHits(p);
     this.#hint(p);
     lit(p);
@@ -796,6 +812,7 @@ export class Viewer extends Emitter {
     if (p.el) this.wet.dry();
     p.task?.cancel();
     p.dtask?.cancel();
+    this.#clearFlat(p);
     for (const c of [p.canvas, p.detail]) if (c) c.width = c.height = 0;
     p.el?.remove();
     p.el = p.canvas = p.detail = p.stand = p.task = p.dtask = p.nodes = p.L = p.slots = p.hint = null;
@@ -819,15 +836,16 @@ export class Viewer extends Emitter {
   }
 
   // ---------- drawing the PDF itself ----------
-  #scaleFor(p) { return Math.min(p.s * (this.pinching?.k || 1) * this.dpr, Math.sqrt(MAXPX / (p.dw * p.dh)), p.limit || 1e9); }
+  get #pic() { return Math.min(this.dpr, 2); } // the whole page stays at 2×. A sharp tile covers what is on screen once everything is still.
+  #scaleFor(p) { return Math.min(p.s * (this.pinching?.k || 1) * this.#pic, Math.sqrt(MAXPX / (p.dw * p.dh)), p.limit || 1e9); }
+  #rushed() { return !!(this.writing || this.pinching || this.#frame || this.#hold || Math.abs(this.#speed) > 0.75); }
   #queue() {
-    if (this.closed || this.#bound !== null || this.writing) return; // while a page slides in or somebody writes, nothing else needs the processor
+    if (this.closed || this.#bound !== null || this.#rushed()) return; // while a page slides, somebody writes, or the pages are still flying, nothing else needs the processor
     const zoom = this.pinching;
-    if (zoom && isWebKit) return;
     const mid = zoom ? zoom.t0 + (this.vh / 2 - zoom.y) / zoom.k : this.along + this.room / 2 + clamp(this.#speed * 260, -this.room, this.room), off = p => Math.abs(p.slot + p.span / 2 - mid), other = (p, scale) => Math.abs(this.#scaleFor(p) / (scale || 1e-6) - 1) > 0.02;
     for (const p of this.pages) if (p.task && (!p.el || (!zoom && (p.drawn || p.stand) && p.task.scale && other(p, p.task.scale)))) p.task.cancel(); // gone, or zoomed meanwhile
     const jobs = this.pages.filter(p => p.el && p.src >= 0 && !p.task && !p.failed && (zoom ? !p.drawn && !p.stand : other(p, p.drawn))).sort((a, b) => off(a) - off(b));
-    while (this.#jobs < 2 && jobs.length) this.#render(jobs.shift());
+    while (this.#jobs < (isIOS ? 1 : 2) && jobs.length) this.#render(jobs.shift());
   }
   async #render(p) {
     this.#jobs++;
@@ -837,9 +855,9 @@ export class Viewer extends Emitter {
     try {
       const page = await this.pdf.page(p.src);
       if (cancelled || !p.el) return;
-      const viewport = page.getViewport({ scale, rotation: p.rot }), just = !this.pinching && scale === p.s * window.devicePixelRatio; // as many pixels as the page has on the screen, no more and no less
-      canvas.width = Math.round(just ? p.wd * this.dpr : p.dw * scale);
-      canvas.height = Math.round(just ? p.ht * this.dpr : p.dh * scale);
+      const pic = this.#pic, viewport = page.getViewport({ scale, rotation: p.rot }), just = !this.pinching && Math.abs(scale / (p.s * pic) - 1) < 0.02; // as many pixels as the page has on the screen, and never finer than 2×
+      canvas.width = Math.round(just ? p.wd * pic : p.dw * scale);
+      canvas.height = Math.round(just ? p.ht * pic : p.dh * scale);
       const task = this.#gently(this.pdf.render(page, canvas, viewport, just ? [canvas.width / viewport.width, 0, 0, canvas.height / viewport.height, 0, 0] : undefined));
       p.task = { scale, cancel: () => { cancelled = true; task.cancel(); } };
       await task.promise;
@@ -868,7 +886,7 @@ export class Viewer extends Emitter {
   }
   // Safari draws the pages with the same processor thread that moves them and that follows the pencil: there drawing gives way
   #gently(task) {
-    if (isWebKit) task.onContinue = go => { if (this.writing) return this.#held.push(go); self.inkshelfSlice = this.#frame || this.#hold ? 6 : 15; go(); }; // in small portions while the pages move
+    if (isWebKit) task.onContinue = go => { if (this.#rushed()) return this.#held.push(go); self.inkshelfSlice = 15; go(); };
     return task;
   }
   #calm = 0;
@@ -879,7 +897,15 @@ export class Viewer extends Emitter {
     ink.down = on;
     meter.on?.writes(on);
     ink.at = now;
-    if (on) { this.#since ||= now; this.writing = true; } else if (now - this.#since > 4000 && this.#held.length) this.#resume(); else this.#calm = setTimeout(() => this.#resume(), 280); // but a page that is half drawn does not wait for ever
+    if (on) { this.#since ||= now; this.writing = true; }
+    else this.#calm = setTimeout(() => { this.writing = false; this.#since = 0; this.#release(); }, 320); // the next stroke often starts at once: do not draw a page in between
+  }
+  #release() { // go on with a page that was left half drawn, but not while the pencil or a flick still needs the thread
+    if (this.#rushed()) return;
+    const all = this.#held;
+    this.#held = [];
+    for (const go of all) go();
+    this.#queue();
   }
   #resume() {
     clearTimeout(this.#calm);
@@ -892,7 +918,7 @@ export class Viewer extends Emitter {
   }
   // While nobody does anything: small pictures of the pages around, so that no page is empty when they go by fast
   #peek = debounce(async () => {
-    const n = this.pages.length, i = this.current, ahead = isIOS ? 5 : 14, still = () => !this.closed && !this.nap && !this.writing && !this.pinching && !this.#jobs && this.current === i && performance.now() - this.#seenAt.t > 500;
+    const n = this.pages.length, i = this.current, ahead = isIOS ? 10 : 14, still = () => !this.closed && !this.nap && !this.#rushed() && !this.#jobs && this.current === i && performance.now() - this.#seenAt.t > 280;
     for (let k = 1; k <= ahead; k++) for (const p of [this.pages[i + k], k <= ahead / 2 && this.pages[i - k]]) {
       if (!p || p.src < 0 || p.failed || this.#small.has(p.key) || p.canvas) continue;
       await idle();
@@ -906,7 +932,7 @@ export class Viewer extends Emitter {
         else { this.#small.set(p.key, c); this.#forget(SMALLS); if (p.el && !p.canvas && !p.stand) p.el.prepend((p.stand = c)); }
       } catch (e) { c.width = c.height = 0; console.warn("small picture", e); return; } finally { this.#jobs--; this.#queue(); }
     }
-  }, 700);
+  }, 400);
   // Pictures that were replaced: they stay below the new one until that is surely on the screen. Else the page would blink.
   #drop(old) {
     const small = new Set(this.#small.values());
@@ -916,10 +942,12 @@ export class Viewer extends Emitter {
   // than the picture of a whole page may be, the visible part is drawn alone at full sharpness.
   async #sharpen() {
     if (this.closed || this.pinching || this.nap) return;
-    const a = this.scroll.scrollTop, l = this.scroll.scrollLeft, k = this.dpr;
-    for (const p of this.pages) if (p.canvas && p.drawn && !p.task && k === window.devicePixelRatio && this.#scaleFor(p) === p.s * k && (p.canvas.width !== Math.round(p.wd * k) || p.canvas.height !== Math.round(p.ht * k))) p.drawn = 0;
+    const a = this.scroll.scrollTop, l = this.scroll.scrollLeft, k = this.dpr, pic = this.#pic;
+    for (const p of this.pages) if (p.canvas && p.drawn && !p.task && k === window.devicePixelRatio && this.#scaleFor(p) === p.s * pic && (p.canvas.width !== Math.round(p.wd * pic) || p.canvas.height !== Math.round(p.ht * pic))) p.drawn = 0;
     this.#queue();
+    const focus = this.pages[this.current];
     for (const p of this.pages) {
+      if (p !== focus) { if (p.detail || p.dtask) this.#dropDetail(p); continue; } // one sharp tile: the page on the screen
       if (!p.el || p.src < 0 || p.failed) continue;
       const full = p.s * k, w = Math.round(p.wd * k), ht = Math.round(p.ht * k), x0 = Math.max(0, Math.floor((l - p.left) * k)), y0 = Math.max(0, Math.floor((a - p.top) * k)), x1 = Math.min(w, Math.ceil((l + this.vw - p.left) * k)), y1 = Math.min(ht, Math.ceil((a + this.vh - p.top) * k)); // in whole pixels of the screen
       if (full <= this.#scaleFor(p) * 1.08 || x1 <= x0 || y1 <= y0) { p.dtask?.cancel(); if (p.detail && !p.task) this.#dropDetail(p); continue; }
@@ -958,7 +986,9 @@ export class Viewer extends Emitter {
     const on = new Set();
     for (const id of ids) {
       const o = this.model.get(id), p = o && this.pages.find(q => q.key === o.p);
-      if (!p?.el || p.nodes.has(id)) continue;
+      if (!p?.el) continue;
+      if (p.flatIds) this.#promote(p); // writing on this page: the shapes come back, so the new line joins them
+      if (p.nodes.has(id)) continue;
       this.#draw(p, o);
       on.add(p);
     }
@@ -981,6 +1011,7 @@ export class Viewer extends Emitter {
         continue;
       }
       if (o.p) boxed.add(o.p);
+      for (const p of this.pages) if (p.flatIds?.has(id)) this.#promote(p);
       for (const p of this.pages) if (p.nodes?.has(id)) { p.nodes.get(id).remove(); p.nodes.delete(id); }
       if (o.gone || !o.p) continue;
       const p = this.pages.find(q => q.key === o.p);
@@ -989,6 +1020,47 @@ export class Viewer extends Emitter {
     if (structure) { this.relist(); this.#visible(); }
     for (const p of this.pages) if (p.el) { lit(p); if ((p.tpl || p.pp) && boxed.has(p.key)) this.#slots(p); }
     this.emit("ink", ids);
+  }
+  // Many settled strokes are one picture, so a long page does not carry hundreds of shapes while it scrolls.
+  // Writing, erasing or selecting on that page brings the shapes back.
+  promote(p) { this.#promote(p); }
+  #promoteIds(ids) { for (const p of this.pages) if (p.flatIds && ids.some(id => p.flatIds.has(id))) this.#promote(p); }
+  #flatKind(o) { return o.k === "pen" || o.k === "hl" || o.k === "mark"; }
+  #asHighlight(o) { return (o.k === "hl" || o.k === "mark" && o.m === "hl") && o.b !== "n"; }
+  #clearFlat(p) {
+    for (const c of p.flats || []) { c.remove(); c.width = c.height = 0; }
+    p.flats = p.flat = p.flatIds = null;
+  }
+  #promote(p) {
+    if (!p?.flatIds) return;
+    const ids = p.flatIds;
+    this.#clearFlat(p);
+    if (!p.el) return;
+    for (const o of this.model.onPage(p.key)) if (ids.has(o.id) && !o.gone && !p.nodes.has(o.id)) this.#draw(p, o);
+    lit(p);
+  }
+  #bake(p, list) {
+    this.#clearFlat(p);
+    if (!p.el || !list.length) return;
+    const edge = Math.max(p.dw, p.dh, 1), scale = Math.min(2, Math.max(p.s || 1, 0.75), 1600 / edge);
+    if (p.dw * p.dh * scale * scale > 3.2e6) return; // bigger than this and the device closes the page
+    const highs = [], pens = [];
+    for (const o of list) (this.#asHighlight(o) ? highs : pens).push(o);
+    const sheet = (items, high) => {
+      if (!items.length) return null;
+      const c = h(high ? "canvas.inkflat.high" : "canvas.inkflat");
+      c.width = Math.max(1, Math.round(p.dw * scale));
+      c.height = Math.max(1, Math.round(p.dh * scale));
+      const ctx = c.getContext("2d"), [a, b, c0, d, e, f] = p.M;
+      ctx.setTransform(a * scale, b * scale, c0 * scale, d * scale, e * scale, f * scale);
+      for (const o of [...items].sort((x, y) => (x.z || 0) - (y.z || 0))) drawOn(ctx, o, high);
+      return c;
+    };
+    const made = [sheet(highs, true), sheet(pens, false)].filter(Boolean);
+    for (const c of made) p.L.ink.el.before(c); // text in the ink layer stays above the picture
+    p.flats = made;
+    p.flat = made[0] || null;
+    p.flatIds = new Set(list.map(o => o.id));
   }
   #draw(p, o) {
     const el = this.node(o);
@@ -1017,14 +1089,15 @@ export class Viewer extends Emitter {
       if (o.cr) { const frame = s("svg", { width: o.wd, height: o.ht }); frame.append(im); g.append(frame); } else g.append(im); // the inner svg cuts off what lies outside the box
       return g;
     }
-    const p = paint(o);
+    let p = null;
+    try { p = paint(o); } catch { return null; }
     return p && s("path", { d: svgD(p.path), fill: p.fill || "none", "fill-opacity": p.fillAlpha, stroke: p.stroke, "stroke-width": p.width, "stroke-linecap": p.cap, "stroke-linejoin": "round", opacity: p.alpha });
   }
   static urls = new Map();
   url(id, blob) { if (!Viewer.urls.has(id)) Viewer.urls.set(id, URL.createObjectURL(blob)); return Viewer.urls.get(id); }
   pictureArrived(id) { this.changed([...this.model.objs.values()].filter(o => o.a === id && !o.gone).map(o => o.id)); }
-  ghost(ids, on) { this.wet.dry(); for (const p of this.pages) if (p.nodes) for (const id of ids) p.nodes.get(id)?.classList.toggle("ghost", on); }
-  nudge(ids, transform) { this.wet.dry(); for (const p of this.pages) if (p.nodes) for (const id of ids) { const el = p.nodes.get(id); if (!el) continue; el._t ??= el.getAttribute("transform") || ""; if (transform === null) { el._t ? el.setAttribute("transform", el._t) : el.removeAttribute("transform"); el._t = undefined; } else el.setAttribute("transform", `${transform} ${el._t}`); } }
+  ghost(ids, on) { this.wet.dry(); this.#promoteIds(ids); for (const p of this.pages) if (p.nodes) for (const id of ids) p.nodes.get(id)?.classList.toggle("ghost", on); }
+  nudge(ids, transform) { this.wet.dry(); this.#promoteIds(ids); for (const p of this.pages) if (p.nodes) for (const id of ids) { const el = p.nodes.get(id); if (!el) continue; el._t ??= el.getAttribute("transform") || ""; if (transform === null) { el._t ? el.setAttribute("transform", el._t) : el.removeAttribute("transform"); el._t = undefined; } else el.setAttribute("transform", `${transform} ${el._t}`); } }
 
   // How bright a picture is, coarsely: id -> { w, h, v }. An X-ray needs other highlights than a table.
   static tones = new Map();
