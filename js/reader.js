@@ -9,8 +9,8 @@ import { auth } from "./auth.js";
 import { openPdf } from "./pdfdoc.js";
 import { showProps } from "./props.js";
 import { files, toFile } from "./files.js";
-import { Viewer, PULL } from "./view.js";
-import { Pen } from "./pen.js";
+import { Viewer, PULL } from "./view.js?67";
+import { Pen } from "./pen.js?67";
 import { inkOn } from "./inks.js";
 import { kit } from "./kit.js";
 import { colourCase } from "./palette.js";
@@ -19,7 +19,7 @@ import { choosePaper } from "./notebook.js";
 import { askCover, titleBox, titleOf } from "./covers.js";
 import { isCover } from "./cover.js";
 import { shrinker } from "./shrink.js";
-import { frameOf, fitIn, svgD, drawOn, bounds, boxHeight, boxPoint, stacked, NOTE_FONT, LINE, BASE } from "./objects.js";
+import { frameOf, fitIn, svgD, drawOn, bounds, boxHeight, boxPoint, stacked, NOTE_FONT, LINE, BASE } from "./objects.js?67";
 import { TextBar } from "./textbar.js";
 import { canvasRich } from "./rich.js";
 import { ready, FIRST } from "./type.js";
@@ -282,6 +282,7 @@ export class Reader {
       kit.on("change", ({ kind }) => { pen.refresh(kind); if (!this.pop.hidden) this.#popup(); }),
       pen.on("notext", p => this.#noText(p)),
       pen.on("held", x => this.#held(x)),
+      pen.on("undo", () => this.#undo(false)),
       pen.on("pencil", () => { if (isTouch && !pen.fingerDraws) this.fingerNote = this.say("Pencil found. Your finger now moves the page.", { action: "Let it draw", run: () => this.#finger(), ms: 7000 }); }),
       pen.on("box", b => this.#boxMenu(b)), view.on("slot", b => this.#boxMenu(b)), view.on("note", n => pen.editNote(n.page, n.i)),
       pen.on("add", () => this.#chooseLast()), view.on("pulled", () => this.#addLast()), view.on("zoom", () => this.#upBtn()), ...["pull", "scroll", "layout", "zoom"].map(k => view.on(k, () => this.#placeAdder())),
