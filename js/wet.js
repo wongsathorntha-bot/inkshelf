@@ -152,12 +152,19 @@ export class Wet {
         ctx.moveTo(pts[0], pts[1]);
         for (let i = 1; i < n; i++) ctx.lineTo(pts[i * 3], pts[i * 3 + 1]);
         ctx.stroke();
-      } else for (let i = 1; i < n; i++) {
-        ctx.beginPath();
-        ctx.lineWidth = (w(i - 1) + w(i)) / 2;
-        ctx.moveTo(pts[(i - 1) * 3], pts[(i - 1) * 3 + 1]);
-        ctx.lineTo(pts[i * 3], pts[i * 3 + 1]);
-        ctx.stroke();
+      } else {
+        let i = 1; // one stroke for a run of the same width. A stroke per sample is what the pencil waits on, most of all when the page is large
+        while (i < n) {
+          const width = (w(i - 1) + w(i)) / 2;
+          let j = i + 1;
+          while (j < n && Math.abs((w(j - 1) + w(j)) / 2 - width) < 0.12) j++;
+          ctx.beginPath();
+          ctx.lineWidth = width;
+          ctx.moveTo(pts[(i - 1) * 3], pts[(i - 1) * 3 + 1]);
+          for (let k = i; k < j; k++) ctx.lineTo(pts[k * 3], pts[k * 3 + 1]);
+          ctx.stroke();
+          i = j;
+        }
       }
     });
   }

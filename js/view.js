@@ -897,8 +897,8 @@ export class Viewer extends Emitter {
     ink.down = on;
     meter.on?.writes(on);
     ink.at = now;
-    if (on) { this.#since ||= now; this.writing = true; }
-    else this.#calm = setTimeout(() => { this.writing = false; this.#since = 0; this.#release(); }, 320); // the next stroke often starts at once: do not draw a page in between
+    if (on) { this.#since ||= now; this.writing = true; this.host.classList.add("inking"); for (const p of this.pages) p.dtask?.cancel(); } // a sharp page still being drawn would take the same thread as the pencil
+    else this.#calm = setTimeout(() => { this.writing = false; this.#since = 0; this.host.classList.remove("inking"); this.#release(); }, 320); // the next stroke often starts at once: do not draw a page in between
   }
   #release() { // go on with a page that was left half drawn, but not while the pencil or a flick still needs the thread
     if (this.#rushed()) return;
@@ -911,6 +911,7 @@ export class Viewer extends Emitter {
     clearTimeout(this.#calm);
     this.writing = false;
     this.#since = 0;
+    this.host.classList.remove("inking");
     const all = this.#held;
     this.#held = [];
     for (const go of all) go();
@@ -962,7 +963,7 @@ export class Viewer extends Emitter {
       try {
         const page = await this.pdf.page(p.src);
         if (!p.el) return;
-        const task = this.pdf.render(page, canvas, page.getViewport({ scale: full, rotation: p.rot }), [w / (p.dw * full), 0, 0, ht / (p.dh * full), -x0, -y0]);
+        const task = this.#gently(this.pdf.render(page, canvas, page.getViewport({ scale: full, rotation: p.rot }), [w / (p.dw * full), 0, 0, ht / (p.dh * full), -x0, -y0]));
         mine = p.dtask = { box, cancel: () => task.cancel() };
         await task.promise;
         if (!p.el || p.dtask !== mine || p.s * this.dpr !== full) { canvas.width = 0; continue; }
