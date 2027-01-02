@@ -1,9 +1,9 @@
 // Everything the pencil, fingers and mouse do on the page.
-import { Emitter, h, uid, clamp, isTouch, isIOS, meter } from "./util.js";
+import { Emitter, h, uid, clamp, isTouch, isIOS, isWebKit, meter } from "./util.js";
 import { db, settings } from "./db.js";
 import { packed, unpacked } from "./files.js";
-import { STAMPS, paint, bounds, union, hit, inLasso, moved, eraseAt, simplify, recognize, straight, stacked, frameOf, boxPoint, fitIn, fillMode } from "./objects.js?67";
-import { heal, soften, Line } from "./stroke.js?67";
+import { STAMPS, paint, bounds, union, hit, inLasso, moved, eraseAt, simplify, recognize, straight, stacked, frameOf, boxPoint, fitIn, fillMode } from "./objects.js?70";
+import { heal, soften, Line } from "./stroke.js?70";
 import { PENS, MARKERS, inkOn } from "./inks.js";
 import { kit, PLAIN, tidy, alike } from "./kit.js";
 import { posAfter, spotsAfter } from "./model.js";
@@ -38,10 +38,17 @@ kit.on("change", ({ kind, was }) => { if (USERS[kind]) suit(kind, was); });
 let pencil = false, pencilAt = -1e9; // was one used on this device, and when did its tip last touch? Hovering does not count: the hand must still be able to move the page
 export const palmed = () => performance.now() - pencilAt < 450; // the tip was just down: a tap now may be the hand, not a choice
 // The line is painted in this turn, not on the next refresh: that wait is what makes it trail the pencil.
+// On iPad the pencil reports far more often than the screen can show, and each paint has to finish before the next one starts.
+// Painting once straight away, then at most once a frame, keeps the ink on the tip instead of a queue of pictures behind it.
 function follow(draw) {
-  let frame = 0, busy = false, wait = false;
+  let frame = 0, busy = false, wait = false, last = 0;
   const run = () => { frame = 0; if (wait) { wait = false; soon(); } };
   const soon = () => {
+    if (isIOS) {
+      const now = performance.now();
+      if (busy || now - last < 7) { wait = true; if (!frame) frame = requestAnimationFrame(run); return; }
+      last = now;
+    }
     if (busy) { wait = true; return; }
     busy = true;
     try { draw(); } finally { busy = false; }
@@ -217,7 +224,9 @@ export class Pen extends Emitter {
     else if (e.pointerType === "pen") this.#nib(null);
     else if (!a && e.pointerType === "mouse") this.#hover(e);
     if (!a || a.id !== e.pointerId) return;
-    a.move?.(this.#news(a, e), e);
+    const news = this.#news(a, e);
+    if (!news.length) return; // pointerrawupdate already painted these points. Doing it again is what makes the pencil trail on iPad
+    a.move?.(news, e);
   }
   // The points since the last event. Safari on an iPad gives some of the pencil a second time, and not always in order: only newer ones count
   #news(a, e) {
@@ -586,7 +595,7 @@ export class Pen extends Emitter {
     const pen = e.pointerType === "pen", px = 1 / page.s, line = new Line(o.w, px), c = inkOn(page, o.c), obj = { k: "pen", p: page.key, s: o.s, c, w: o.w };
     const live = v.wet.start(page, { s: o.s, c, w: o.w }, line);
     let shape = null, hold = 0, hx = e.clientX, hy = e.clientY, last = null, done = false;
-    const draw = () => { if (shape) return v.sketch(page, (ctx, on) => on(ctx, shape)); const t0 = meter.on && performance.now(), m = last, more = pen && m ? this.#expected(line, m, v.lens(page), act) : []; live.draw(more); if (more.length) this.#still(() => last === m && !done && !shape, () => live.draw()); if (t0) meter.on?.drawn(line, more, t0, more.theirs); };
+    const draw = () => { if (shape) return v.sketch(page, (ctx, on) => on(ctx, shape)); const t0 = meter.on && performance.now(), m = last, more = pen && m && !isWebKit ? this.#expected(line, m, v.lens(page), act) : []; live.draw(more); if (more.length) this.#still(() => last === m && !done && !shape, () => live.draw()); if (t0) meter.on?.drawn(line, more, t0, more.theirs); };
     const soon = follow(draw);
     const wait = () => { clearTimeout(hold); hold = setTimeout(() => { const r = recognize(flat(heal(line.raw, 3, o.w))); if (r) { shape = { k: "shape", p: page.key, c, w: o.w, ...r }; live.hide(); draw(); navigator.vibrate?.(8); } }, 560); };
     const act = {
@@ -705,7 +714,7 @@ export class Pen extends Emitter {
     const draw = () => {
       if (s === "box" || line) { live?.hide(); live = null; return v.sketch(page, (ctx, on) => on(ctx, now()), dark ? "" : "multiply"); }
       v.clearLive();
-      const m = seen, more = m && !line && !held ? this.#lead(stroke, m, v.lens(page)) : [], mine = (live ||= v.wet.start(page, look, stroke));
+      const m = seen, more = m && !line && !held && !isWebKit ? this.#lead(stroke, m, v.lens(page)) : [], mine = (live ||= v.wet.start(page, look, stroke));
       mine.draw(more);
       if (more.length) this.#still(() => seen === m && mine === live && !held && !line, () => mine.draw());
     };
