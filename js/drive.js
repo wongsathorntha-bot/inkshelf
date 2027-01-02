@@ -118,7 +118,8 @@ export const drive = {
   changes: token => json(`${API}/changes?${qs({ ...EVERYWHERE, pageToken: token, pageSize: 1000, includeRemoved: "true", spaces: "drive", fields: `nextPageToken,newStartPageToken,changes(fileId,removed,file(${FILE}))` })}`),
 
   // ----- content -----
-  // The content of a file as a source: small files (up to whole bytes) are fetched at once, big ones in pieces as they are needed.
+  // The content of a file as a source. `whole`: up to this many bytes, one request is the whole file.
+  // Anything larger is read in ranges, so the first pages can open before the rest has arrived. 0 is not a size: the whole file comes.
   async open(id, size, signal, whole = WHOLE) {
     const url = `${API}/files/${id}?alt=media&supportsAllDrives=true`;
     size = +size || 0;
@@ -132,8 +133,18 @@ export const drive = {
         }
       }
     };
-    if (size <= whole) return fromBytes((await get())[1]);
-    return { size, far: true, read: async (a, z) => { const [status, u8] = await get({ Range: `bytes=${a}-${Math.min(z, size) - 1}` }); return status === 200 && u8.length > z - a ? u8.slice(a, z) : u8; } };
+    if (!size || (whole > 0 && size <= whole)) return fromBytes((await get())[1]);
+    let kept = null; // a server that ignores Range and sends the whole file: keep it, do not ask again
+    return {
+      size, far: true,
+      read: async (a, z) => {
+        z = Math.min(z, size);
+        if (kept) return kept.subarray(a, z);
+        const [status, u8] = await get({ Range: `bytes=${a}-${z - 1}` });
+        if (status === 200 && u8.length >= size) { kept = u8.length === size ? u8 : u8.subarray(0, size); return kept.subarray(a, z); }
+        return status === 200 && u8.length > z - a ? u8.subarray(a, z) : u8;
+      },
+    };
   },
   bytes: async (id, size) => readAll(await drive.open(id, Math.min(+size || 0, WHOLE))),
   async tail(id, size, n) { const u8 = await (await drive.open(id, Infinity)).read(Math.max(0, +size - n), +size); return u8.length > n ? u8.slice(-n) : u8; },

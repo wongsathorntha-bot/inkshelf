@@ -591,7 +591,7 @@ class Sync extends Emitter {
     let live = null;
     try {
       const f = await drive.get(doc.driveId);
-      const remote = await drive.open(f.id, f.size), cut = await split(remote);
+      const remote = await drive.open(f.id, f.size, undefined, 1 << 18), cut = await split(remote); // under 256 KB one request is the whole file
       await this.#fold(doc, cut);
       live = spool(first(remote, cut.size), { onProgress: t.step });
       const id = cut.id || await baseId(live);

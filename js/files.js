@@ -13,7 +13,7 @@ const PIECE = 1 << 20, STEP = 4 << 20;
 export const fromBlob = b => ({ size: b.size, read: async (a, z) => new Uint8Array(await b.slice(a, z).arrayBuffer()) });
 export const fromBytes = u8 => ({ size: u8.length, read: async (a, z) => u8.slice(a, z) });
 export const readAll = src => src.read(0, src.size);
-export const first = (src, size) => ({ size, read: (a, z) => src.read(a, Math.min(z, size)) });
+export const first = (src, size) => ({ size, far: !!src.far, read: (a, z) => src.read(a, Math.min(z, size)) });
 export function join(a, b) { // one source after the other
   return {
     size: a.size + b.size,
@@ -116,7 +116,7 @@ export function spool(src, { size = src.size, onProgress } = {}) {
     return p;
   };
   return {
-    size, key, far: size > 4e6,
+    size, key, far: !!src.far || size > 4e6,
     read: async (from, to) => {
       to = Math.min(to, size);
       const out = new Uint8Array(Math.max(0, to - from));
