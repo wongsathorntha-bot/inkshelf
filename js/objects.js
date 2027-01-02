@@ -1,5 +1,5 @@
 // Geometry of annotation objects: how they are drawn, touched, moved, erased and written into a PDF.
-import { segDist, heal, even, brush } from "./stroke.js";
+import { segDist, heal, even, brush, ribbon } from "./stroke.js?67";
 
 export const NOTE_FONT = '"InkNote", "Sarabun", "Thonburi", "Leelawadee UI", sans-serif';
 export const LINE = 1.32, BASE = 1.078; // text boxes: line height and first baseline, in font sizes (matches the browser's own layout)
@@ -7,7 +7,15 @@ const r2 = v => Math.round(v * 100) / 100;
 
 // ---------- paths: a flat list [op, numbers..., op, ...]  0 move 1 line 2 quadratic 4 close ----------
 const LEN = [2, 2, 4, 6, 0];
-function eachOp(path, fn) { for (let i = 0; i < path.length; i += 1 + LEN[path[i]]) fn(path[i], i + 1); }
+function eachOp(path, fn) {
+  if (!path) return;
+  for (let i = 0; i < path.length;) {
+    const op = path[i], n = LEN[op];
+    if (n === undefined || i + 1 + n > path.length) break; // a broken shape must not spin forever and close the page
+    fn(op, i + 1);
+    i += 1 + n;
+  }
+}
 export function svgD(path) {
   let d = "";
   eachOp(path, (op, i) => {
@@ -90,8 +98,14 @@ function markPath(o) {
 // What to paint for an object: { path, fill, stroke, width, cap, alpha, blend }
 export function paint(o) {
   switch (o.k) {
-    case "pen": return o.s === "fountain" ? { path: brush(o.pts, o.w, { even: !!o.np }), fill: o.c } : { path: even(o.pts, 3, o.w), stroke: o.c, width: o.w, cap: "round" };
-    case "hl": return { path: even(o.pts, 2, o.w), stroke: o.c, width: o.w, cap: "butt", ...(o.b === "n" ? { alpha: 0.42 } : { blend: "multiply" }) };
+    case "pen": return o.s === "fountain"
+      ? { path: brush(o.pts, o.w, { thin: 0, even: false }), fill: o.c }
+      : { path: brush(o.pts, o.w, { size: o.w * 1.2, thin: 0.34, even: !!o.np }), fill: o.c };
+    case "hl": {
+      let path = [];
+      try { path = ribbon(o.pts || [], o.w || 1); } catch { path = []; }
+      return path.length ? { path, fill: o.c, ...(o.b === "n" ? { alpha: 0.42 } : { blend: "multiply" }) } : null;
+    }
     case "mark": {
       if (o.m === "hl") return { path: markPath(o), fill: o.c, ...(o.b === "n" ? { alpha: 0.42 } : { blend: "multiply" }) };
       const q = o.q[0];
@@ -101,17 +115,19 @@ export function paint(o) {
   }
   return null;
 }
-export function drawOn(ctx, o) {
+export function drawOn(ctx, o, plain) {
   const p = paint(o);
   if (!p) return;
-  ctx.save();
-  ctx.beginPath();
-  trace(ctx, p.path);
-  ctx.globalAlpha = p.alpha ?? 1;
-  if (p.blend) ctx.globalCompositeOperation = p.blend;
-  if (p.fill) { ctx.globalAlpha = p.fillAlpha ?? p.alpha ?? 1; ctx.fillStyle = p.fill; ctx.fill(); ctx.globalAlpha = p.alpha ?? 1; }
-  if (p.stroke) { ctx.strokeStyle = p.stroke; ctx.lineWidth = p.width; ctx.lineCap = p.cap; ctx.lineJoin = "round"; ctx.stroke(); }
-  ctx.restore();
+  try {
+    ctx.save();
+    ctx.beginPath();
+    trace(ctx, p.path);
+    ctx.globalAlpha = p.alpha ?? 1;
+    if (p.blend && !plain) ctx.globalCompositeOperation = p.blend;
+    if (p.fill) { ctx.globalAlpha = p.fillAlpha ?? p.alpha ?? 1; ctx.fillStyle = p.fill; ctx.fill(); ctx.globalAlpha = p.alpha ?? 1; }
+    if (p.stroke) { ctx.strokeStyle = p.stroke; ctx.lineWidth = p.width; ctx.lineCap = p.cap; ctx.lineJoin = "round"; ctx.stroke(); }
+    ctx.restore();
+  } catch { ctx.restore(); }
 }
 
 // ---------- measuring ----------

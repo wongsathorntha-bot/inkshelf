@@ -45,7 +45,7 @@ export function setupView(redraw, friend) {
         h("label.field", h("span", "Client ID"), id), h("label.field", h("span", "Client secret"), secret, h("small", "Without the secret signing in works too, but Google ends it every hour.")),
         h("button.linky", { type: "button", onclick: fromFile }, "Or use the file from Google's Download JSON button"),
         h("button.primary", { type: "button", onclick: go }, "Sign in with Google"),
-        h("p.fine", "On Google's page tick every box."))),
+        h("p.fine", "Google asks you to choose the account and press Allow. That connects Drive."))),
     h("section.join", h("h2", "Already signed in on another device?"), h("p", "There, open Settings, Your other devices, and show the code."), h(".actions", h("button.plain", { type: "button", onclick: () => connectDevice.scan(redraw) }, "Scan the code"), h("button.plain", { type: "button", onclick: () => connectDevice.paste(redraw) }, "Paste the code"))));
 }
 // Google Drive is not switched on for this registration. The page for it is named in Google's own message.
