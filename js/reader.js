@@ -9,8 +9,8 @@ import { auth } from "./auth.js";
 import { openPdf } from "./pdfdoc.js";
 import { showProps } from "./props.js";
 import { files, toFile } from "./files.js";
-import { Viewer, PULL } from "./view.js?67";
-import { Pen } from "./pen.js?67";
+import { Viewer, PULL } from "./view.js?70";
+import { Pen } from "./pen.js?70";
 import { inkOn } from "./inks.js";
 import { kit } from "./kit.js";
 import { colourCase } from "./palette.js";
@@ -19,7 +19,7 @@ import { choosePaper } from "./notebook.js";
 import { askCover, titleBox, titleOf } from "./covers.js";
 import { isCover } from "./cover.js";
 import { shrinker } from "./shrink.js";
-import { frameOf, fitIn, svgD, drawOn, bounds, boxHeight, boxPoint, stacked, NOTE_FONT, LINE, BASE } from "./objects.js?67";
+import { frameOf, fitIn, svgD, drawOn, bounds, boxHeight, boxPoint, stacked, NOTE_FONT, LINE, BASE } from "./objects.js?70";
 import { TextBar } from "./textbar.js";
 import { canvasRich } from "./rich.js";
 import { ready, FIRST } from "./type.js";
@@ -77,18 +77,19 @@ export class Reader {
     const { doc } = this;
     try {
       const online = auth.connected && navigator.onLine !== false;
-      if (!doc.has || (doc.stale && online)) {
+      let source = null;
+      if (!doc.has) {
         if (!doc.driveId) throw new Error("This PDF is no longer on this device.");
         if (!online) throw new Error("This PDF is not stored on this device yet. Connect to the internet once to download it.");
         const off = sync.on("progress", id => { const p = sync.progress.get(doc.id); if (id === doc.id && p) this.wait.querySelector("i").style.width = `${p.part * 100}%`; });
-        this.wait.querySelector("p").textContent = `Downloading${doc.size ? ` ${fmtBytes(doc.size)}` : ""}`;
-        try { await sync.download(doc); } catch (e) { if (!doc.has) throw e; toast("The newest version could not be downloaded. This is the copy stored on this device."); } finally { off(); }
-      }
+        this.wait.querySelector("p").textContent = "Opening";
+        try { source = (await sync.openFast(doc)).src; } catch (e) { if (!doc.has) throw e; } finally { off(); }
+      } else if (doc.stale && online) sync.download(doc).then(() => { if (!this.closed && doc.has && !doc.stale) this.say("A newer copy has arrived.", { action: "Load it", ms: 60000, run: () => this.#reload() }); }).catch(() => {});
       if (doc.shrink && !doc.readOnly) await this.#smallerFirst();
       if (this.closed) return;
       this.wait.querySelector("p").textContent = "Opening";
       const model = await lib.model(doc), lost = () => lib.save(doc, { has: false });
-      this.pdf = await openPdf(files.open(doc.base), { onlost: () => { lost(); this.say("The copy of this PDF on this device was removed by the system.", { action: "Download again", ms: 60000, run: () => this.#reload() }); }, askPassword: wrong => askText("This PDF is locked", { type: "password", label: wrong ? "That password was not right. Try again." : "Password", yes: "Open" }) }).catch(e => { if (e.name === "MissingFile" && doc.driveId) lost(); throw e; });
+      this.pdf = await openPdf(source || files.open(doc.base), { onlost: () => { lost(); this.say("The copy of this PDF on this device was removed by the system.", { action: "Download again", ms: 60000, run: () => this.#reload() }); }, askPassword: wrong => askText("This PDF is locked", { type: "password", label: wrong ? "That password was not right. Try again." : "Password", yes: "Open" }) }).catch(e => { if (e.name === "MissingFile" && doc.driveId) lost(); throw e; });
       if (this.closed) return this.pdf.close();
       this.model = model;
       this.key = doc.base.key; // which file this is: a newer version has another one

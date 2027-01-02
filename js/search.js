@@ -81,8 +81,10 @@ class Indexer extends Emitter {
     this.#stop = new AbortController();
     this.busy = { done: 0, total: list.length };
     this.emit("change");
+    let again = false;
     for (const d of list) {
-      if (this.#stop.signal.aborted || sync.fronts.size || !ink.rests()) break;
+      if (this.#stop.signal.aborted || sync.fronts.size) break;
+      if (!ink.rests()) { again = true; break; }
       this.busy.name = d.name;
       this.emit("change");
       let pdf = null, temp = "";
@@ -106,7 +108,8 @@ class Indexer extends Emitter {
     }
     this.busy = null;
     this.emit("change");
-    sync.kick();
+    if (again && !this.#stop.signal.aborted) setTimeout(() => this.run(), 800);
+    else sync.kick();
   }
   stop() { this.#stop?.abort(); }
 }

@@ -556,6 +556,7 @@ export class Viewer extends Emitter {
     return S > MOST ? MOST * give(Math.log(S / MOST)) : S < a ? a / give(Math.log(a / S), ...(this.flow === "x" ? [0.26, 0.4] : [])) : S;
   }
   pinchStart(cx, cy) { // also in the middle of an animation: it goes on from there
+    ink.calm(700);
     cancelAnimationFrame(this.#flight);
     this.#flight = this.#goal = 0;
     this.#hold = null;
@@ -711,6 +712,7 @@ export class Viewer extends Emitter {
     if (this.#ticking) return;
     this.#ticking = true;
     requestAnimationFrame(now => {
+      ink.calm(420);
       const v = this.along, q = this.#seenAt, dt = now - q.t;
       this.#speed = dt > 0 && dt < 120 ? this.#speed * 0.6 + (v - q.v) / dt * 0.4 : 0;
       this.#seenAt = { t: now, v };
@@ -723,7 +725,8 @@ export class Viewer extends Emitter {
   #visible() {
     if (!this.pages.length || !this.vh || this.nap || this.pinching) return;
     // The next pages are drawn before they are needed: about a screen ahead, further where the pages are going
-    const a = this.along, room = this.room, b = a + room, long = this.flow === "y", go = clamp(this.#speed / 1.5, -1, 1), over = room * (long ? 1 - Math.max(0, go) * 0.7 - Math.min(0, go) * 0.8 : 0.6), under = room * (long ? 1 + Math.max(0, go) * 0.8 + Math.min(0, go) * 0.7 : 0.6), far = room * (long ? 2.4 : 1.5);
+    const a = this.along, room = this.room, b = a + room, long = this.flow === "y", go = clamp(this.#speed / 1.5, -1, 1), zoomed = this.S > 2.2;
+    const over = room * (zoomed ? 0.35 : long ? 1 - Math.max(0, go) * 0.7 - Math.min(0, go) * 0.8 : 0.6), under = room * (zoomed ? 0.45 : long ? 1 + Math.max(0, go) * 0.8 + Math.min(0, go) * 0.7 : 0.6), far = room * (zoomed ? 0.75 : long ? 2.4 : 1.5);
     const from = this.indexAt(a - over), want = new Set();
     for (let i = from; i < this.pages.length && this.pages[i].slot < b + under; i++) want.add(this.pages[i]);
     for (const p of this.pages) if (p.el && !want.has(p) && (p.slot > b + far || p.slot + p.span < a - far)) this.#unmount(p);
@@ -821,6 +824,8 @@ export class Viewer extends Emitter {
     p.el = p.canvas = p.detail = p.stand = p.task = p.dtask = p.nodes = p.L = p.slots = p.hint = null;
     p.drawn = p.limit = 0;
     p.failed = false;
+    const src = p.src;
+    if (src >= 0) setTimeout(() => { if (!this.closed && !this.pages.some(q => q.src === src && q.el)) this.pdf.release?.(src); }, 1200);
   }
   // A small copy of the page as it was drawn, for the next time it comes into sight
   async #remember(p) {

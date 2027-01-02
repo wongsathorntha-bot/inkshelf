@@ -96,6 +96,48 @@ export const files = {
     return new Set([...used].filter(([key, size]) => have.get(key) >= Math.ceil(size / PIECE)).map(x => x[0]));
   },
 };
+// Reads a source once and keeps every piece. A PDF can open from the first pages while the rest is still arriving.
+export function spool(src, { size = src.size, onProgress } = {}) {
+  const key = `${Date.now().toString(36)}-${uid(6)}`, mem = new Map(), n = Math.max(1, Math.ceil(size / PIECE));
+  let done = 0, bad = null;
+  const piece = i => {
+    let p = mem.get(i);
+    if (p) return p;
+    const from = i * PIECE, to = Math.min(size, from + PIECE);
+    p = src.read(from, to).then(async u8 => {
+      if (u8.length !== to - from) throw new Error("The file could not be read completely.");
+      await db.put("files", [key, i], alone(u8));
+      done++;
+      onProgress?.(Math.min(1, done / n));
+      return u8;
+    });
+    p.catch(e => { bad = e; mem.delete(i); });
+    mem.set(i, p);
+    return p;
+  };
+  return {
+    size, key, far: size > 4e6,
+    read: async (from, to) => {
+      to = Math.min(to, size);
+      const out = new Uint8Array(Math.max(0, to - from));
+      for (let at = from; at < to;) {
+        const i = Math.floor(at / PIECE), p = await piece(i), a = at - i * PIECE, z = Math.min(p.length, to - i * PIECE);
+        if (a >= p.length) throw bad || new Error("The file could not be read completely.");
+        out.set(p.subarray(a, z), at - from);
+        at = i * PIECE + z;
+      }
+      return out;
+    },
+    async rest(wait) {
+      for (let i = 0; i < n; i++) {
+        if (!mem.has(i) && wait) await wait();
+        await piece(i);
+      }
+      if (done < n && bad) throw bad;
+      return key;
+    },
+  };
+}
 // Pictures and covers are stored as bytes too
 export const packed = async blob => ({ type: blob.type || "image/jpeg", buf: await blob.arrayBuffer() });
 export const unpacked = r => r && new Blob([r.buf], { type: r.type });

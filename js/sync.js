@@ -15,7 +15,7 @@ import { lib } from "./lib.js";
 import { tags } from "./tags.js";
 import { Model, pageList } from "./model.js";
 import { openPdf, split, readMarker, baseId } from "./pdfdoc.js";
-import { files, fromBytes, join, packed, unpacked } from "./files.js";
+import { files, fromBytes, join, packed, unpacked, first, spool } from "./files.js";
 import { Emitter, gzJSON, gzInk, ungzJSON, debounce, dataBlob, cleanName, uid, pool, ink } from "./util.js";
 const GZ = "application/gzip";
 
@@ -138,8 +138,8 @@ class Sync extends Emitter {
     for (const d of docs) if (d.driveId && this.#inkDue(d) && !this.kept(d)) await this.#each(d, () => this.#pushInk(d));
     for (const d of docs) if (d.driveId && (d.textRev || 0) !== (d.textPushed || 0) && !this.kept(d)) await this.#each(d, () => this.#pushText(d));
     for (const d of docs) if (d.driveId && d.has && !d.stale && d.md5 && d.fileMd5 && d.md5 !== d.fileMd5) await this.#each(d, () => this.#checkContent(d));
-    for (const d of docs) if (d.stale && d.has && d.driveId && !this.shows(d) && !lib.archived(d) && (this.#pdfDue(d) || d.pin || settings.offlineAll || d.size < 30e6)) await this.#each(d, () => this.download(d));
-    for (const d of docs) if (d.driveId && this.#pdfDue(d) && this.#canPublish(d)) await this.#each(d, () => this.publish(d));
+    for (const d of docs) if (d.stale && d.has && d.driveId && !this.shows(d) && !lib.archived(d) && (this.#pdfDue(d) || d.pin || settings.offlineAll || d.size < 30e6)) { if (this.#busy()) { this.#again = true; break; } await this.#each(d, () => this.download(d)); }
+    for (const d of docs) if (d.driveId && this.#pdfDue(d) && this.#canPublish(d)) { if (this.#busy()) { this.#again = true; break; } await this.#each(d, () => this.publish(d)); }
     for (const d of docs) if (this.#parkable(d)) await lib.dropFile(d);
     this.status.last = Date.now();
     db.put("kv", "lastSync", this.status.last);
@@ -174,6 +174,7 @@ class Sync extends Emitter {
   }
   // Fetch what other devices know, quietly, a few seconds at a time. True when there is more to fetch.
   async #background(docs) {
+    if (this.#busy()) return true;
     const until = Date.now() + 6000, stop = () => this.#again || this.holds || Date.now() > until;
     for (const [name, side] of Object.entries(this.sides)) {
       if (side.md5 === side.seen || !name.endsWith(".text")) continue;
@@ -547,25 +548,67 @@ class Sync extends Emitter {
     return { step: part => { this.progress.set(doc.id, { kind, part }); if (Date.now() - last > 120) { last = Date.now(); this.emit("progress", doc.id); } }, end: () => { this.progress.delete(doc.id); this.emit("progress", doc.id); lib.emit("change", doc.id); } };
   }
   #downloads = new Map();
+  #fast = new Map();
+  #busy() { return !ink.rests(300) && !document.hidden; } // pen, scroll or pinch: a large transfer waits
   download(doc) {
     if (!this.#downloads.has(doc.id)) this.#downloads.set(doc.id, this.#download(doc).finally(() => this.#downloads.delete(doc.id)));
     return this.#downloads.get(doc.id);
+  }
+  async #fold(doc, cut) { // annotations stored inside the PDF itself, once. A second pass must not count them again
+    if (!cut?.model) return;
+    const model = cut.model;
+    cut.model = null;
+    const m = await lib.model(doc);
+    if (m.merge(model).got.length) { await lib.saveModel(doc, m); if (!this.sides[`${doc.driveId}.ink`]) await lib.save(doc, { inkRev: (doc.inkRev || 0) + 1 }); }
+  }
+  async #store(doc, f, cut, key) {
+    await this.#fold(doc, cut);
+    const base = { id: cut.id || (await baseId(files.open({ key, size: cut.size }))), size: cut.size, key }, before = doc.base;
+    const other = before && before.id !== base.id; // changed by another program: its cover and page count are new
+    if (other) { await db.del("thumbs", doc.id); const s = this.sides[`${doc.driveId}.text`]; if (s) s.seen = undefined; }
+    await lib.save(doc, { has: true, stale: undefined, base, fileMd5: f.md5Checksum, md5: f.md5Checksum, size: +f.size, pubFp: cut.fp, pubOcr: cut.ocr, small: undefined, ...(other && { pages: undefined, coverAt: Date.now() }) });
+    if (before?.key && before.key !== key) files.remove(before.key).catch(() => {});
+    navigator.storage?.persist?.();
   }
   async #download(doc) {
     const t = this.#track(doc, "down");
     try {
       const f = await drive.get(doc.driveId);
-      const src = await drive.open(f.id, f.size), cut = await split(src), key = await files.save(src, { size: cut.size, onProgress: t.step });
-      const base = { id: cut.id || (await baseId(files.open({ key, size: cut.size }))), size: cut.size, key }, before = doc.base;
-      if (cut.model) { // annotations stored inside the PDF itself, for files that were annotated in another InkShelf library
-        const m = await lib.model(doc);
-        if (m.merge(cut.model).got.length) { await lib.saveModel(doc, m); if (!this.sides[`${doc.driveId}.ink`]) await lib.save(doc, { inkRev: (doc.inkRev || 0) + 1 }); }
-      }
-      const other = before && before.id !== base.id; // changed by another program: its cover and page count are new
-      if (other) { await db.del("thumbs", doc.id); const s = this.sides[`${doc.driveId}.text`]; if (s) s.seen = undefined; }
-      await lib.save(doc, { has: true, stale: undefined, base, fileMd5: f.md5Checksum, md5: f.md5Checksum, size: +f.size, pubFp: cut.fp, pubOcr: cut.ocr, small: undefined, ...(other && { pages: undefined, coverAt: Date.now() }) });
-      files.remove(before?.key).catch(() => {});
-      navigator.storage?.persist?.();
+      const remote = await drive.open(f.id, f.size), cut = await split(remote), key = await files.save(first(remote, cut.size), { onProgress: t.step });
+      await this.#store(doc, f, cut, key);
+    } finally { t.end(); }
+  }
+  // The first pages can open before the whole file is stored. The rest arrives in the background, and waits while somebody writes or scrolls.
+  openFast(doc) {
+    let p = this.#fast.get(doc.id);
+    if (!p) { p = this.#openFast(doc).finally(() => this.#fast.delete(doc.id)); this.#fast.set(doc.id, p); }
+    return p;
+  }
+  async #openFast(doc) {
+    const running = this.#downloads.get(doc.id);
+    if (running) { await running; return { src: files.open(doc.base), finish: Promise.resolve() }; }
+    const t = this.#track(doc, "down");
+    let live = null;
+    try {
+      const f = await drive.get(doc.driveId);
+      const remote = await drive.open(f.id, f.size), cut = await split(remote);
+      await this.#fold(doc, cut);
+      live = spool(first(remote, cut.size), { onProgress: t.step });
+      const id = cut.id || await baseId(live);
+      cut.id = id;
+      await lib.save(doc, { base: { id, size: cut.size, key: live.key } }); // the file is named now; has stays false until every piece is stored
+      const finish = this.#finishFast(doc, f, cut, live, t);
+      this.#downloads.set(doc.id, finish.finally(() => this.#downloads.delete(doc.id)));
+      return { src: live, finish };
+    } catch (e) { t.end(); if (live) files.remove(live.key).catch(() => {}); throw e; }
+  }
+  async #finishFast(doc, f, cut, live, t) {
+    try {
+      await live.rest(async () => { if (this.#busy()) await ink.pause(8000); });
+      await this.#store(doc, f, cut, live.key);
+    } catch (e) {
+      await files.remove(live.key).catch(() => {});
+      throw e;
     } finally { t.end(); }
   }
   // The PDF in Drive is not the version we know. Was it another InkShelf device (same original, other ink), or another program?

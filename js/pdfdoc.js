@@ -75,7 +75,7 @@ export async function split(src) {
 // lean: only a page or two are needed, so nothing more than that is read
 export async function openPdf(src, { password, askPassword, onlost, lean, signal } = {}) {
   if (!lean && !new TextDecoder("latin1").decode(await src.read(0, Math.min(1024, src.size))).includes("%PDF-")) throw new Error("This file is not a PDF.");
-  const big = src.size > 24e6 || (lean && src.far);
+  const big = src.size > 8e6 || !!src.far;
   const task = pdfjs.getDocument({
     ...(big ? { range: new Pieces(src, onlost), rangeChunkSize: lean ? 1 << 16 : 1 << 19, disableAutoFetch: true, disableStream: true } : { data: await readAll(src) }),
     // Drawing pages in a second thread is new in PDF.js and untested in Safari: there the proven way is used
@@ -161,6 +161,11 @@ export class PdfDoc {
   know(model) { this.#ours = (name, i) => { const o = model.objs.get(name); return !!o && (!!o.gone || o.p === `b${i}`); }; } // what was erased here stays hidden
   async hideAll() { for (let i = 0; i < this.count; i++) await this.#hide(i); }
   close() { this.#pages.clear(); this.#twins.clear(); return this.task.destroy().catch(() => {}); }
+  async release(i) { // drop the decoded pictures of a page that has left the screen. The next visit reads them again
+    const p = this.#pages.get(i);
+    if (!p) return;
+    try { (await p).cleanup?.(); } catch { /* already closed */ }
+  }
 
   // The bytes to append to the original (a source) so that every PDF program shows the annotations.
   async tail({ base, id, model, list, ocr, asset, name }) {
