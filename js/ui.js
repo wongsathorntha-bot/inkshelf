@@ -58,11 +58,27 @@ export const btn = (name, label, onclick, props = {}) => h("button.ib", { type: 
 export function chooseFiles(props) {
   return new Promise(done => {
     const end = () => { input.remove(); done([...(input.files || [])]); };
-    const input = h("input", { type: "file", hidden: true, onchange: end, oncancel: end, ...props });
-    document.querySelectorAll("body > input[type=file]").forEach(x => x.remove()); // one left behind by a browser that does not report cancelling
-    document.body.append(input); // Safari forgets about inputs that are not part of the page
+    const input = h("input", { type: "file", onchange: end, oncancel: end, ...props });
+    // iPhone will not open the file window for an input with the hidden attribute.
+    input.style.cssText = "position:fixed;inset:0;width:100%;height:100%;opacity:0;font-size:16px";
+    document.querySelectorAll("body > input[type=file]").forEach(x => x.remove());
+    document.body.append(input);
     input.click();
   });
+}
+
+// A menu row the finger can tap. iPhone only opens the file window when the tap lands on the input, not when script calls click().
+export function fileRow({ icon: name, label, hint, accept, multiple, onfiles }) {
+  return h("label.mi", { style: { position: "relative" } }, icon(name || "device", 20), h("span", h("b", label), hint && h("small", hint)), h("input", {
+    type: "file", accept, multiple,
+    style: { position: "absolute", inset: "0", width: "100%", height: "100%", opacity: "0", fontSize: "16px" },
+    onchange: e => {
+      const files = [...(e.target.files || [])];
+      e.target.value = "";
+      document.querySelector(".veil")?.click();
+      if (files.length) onfiles(files);
+    },
+  }));
 }
 
 // ---------- messages at the bottom ----------
@@ -87,7 +103,7 @@ export function menu(anchor, items, { title, still } = {}) {
   let own = false; // the press began on this menu or beside it. A finger that opened it by holding still is only being lifted: that is no choice
   const back = h(".veil", { onpointerdown: e => { own = true; e.preventDefault(); }, onclick: e => { if (own || !e.detail) close(); } }); // not on pointerdown: the tap would then also press what lies behind
   box.addEventListener("pointerdown", () => { own = true; }, true);
-  box.addEventListener("click", e => { if (e.detail && !own) { e.preventDefault(); e.stopPropagation(); } }, true);
+  box.addEventListener("click", e => { if (e.target.closest("input[type=file]")) return; if (e.detail && !own) { e.preventDefault(); e.stopPropagation(); } }, true);
   if (still) { document.addEventListener("keydown", away, true); for (const el of [box, back]) el.addEventListener("mousedown", e => { if (!e.target.closest("input")) e.preventDefault(); }); }
   const fill = (list, name, up) => {
     box.replaceChildren(...[name && h(".mtitle", up && btn("back", "Back", () => fill(items, title)), h("span", name)), ...list.map(it => {
