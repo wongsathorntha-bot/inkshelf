@@ -76,6 +76,12 @@ export class Line {
     if (p !== null && !this.#force) { this.#force = true; this.#p = p; for (let i = 2; i < raw.length; i += 3) raw[i] = p; this.done = 0; } // the first ones may come without
     const q = p !== null ? p : this.#force ? this.#p : this.#slower(d * 8 / dt, dt);
     if (n && d < (this.fine ? 0.35 : 0.7) * this.px) { if (n === 1 && p > raw[2]) raw[2] = this.#p = p; return false; }
+    if (n >= 2) { // take out the sideways tremble, and keep the whole step forward, so the line is smooth and still under the pencil
+      const lx = raw[k], ly = raw[k + 1], vx0 = lx - raw[k - 3], vy0 = ly - raw[k - 2], vl = Math.hypot(vx0, vy0) || 1, vx = vx0 / vl, vy = vy0 / vl;
+      const dx = x - lx, dy = y - ly, along = dx * vx + dy * vy, side = dx * vy - dy * vx, keep = Math.abs(side) > Math.abs(along) * 0.75 ? 0.88 : 0.4;
+      x = lx + vx * along + vy * side * keep;
+      y = ly + vy * along - vx * side * keep;
+    }
     this.#p = this.#force ? (n ? this.#p + (q - this.#p) * (1 - Math.exp(-dt / 10)) : q) : q; // the pressure jumps less than it is reported
     raw.push(x, y, this.#p);
     this.s.push(n ? this.s[n - 1] + d : 0);
@@ -120,7 +126,7 @@ export class Line {
     const out = [];
     for (let at = 4; at <= ms; at += 4) { // not all the way: too short is hardly seen, too far is
       const u = at / 16;
-      let dx = (vx * u + bx * u * u) * 0.75, dy = (vy * u + by * u * u) * 0.75;
+      let dx = (vx * u + bx * u * u) * 0.9, dy = (vy * u + by * u * u) * 0.9;
       const d = Math.hypot(dx, dy), most = speed * at * 1.3;
       if (d > most) { dx *= most / d; dy *= most / d; }
       out.push(X + dx, Y + dy, raw[k + 2]);
@@ -144,6 +150,11 @@ const between = (pts, st, i, j, t, k) => pts[i * st + k] + (pts[j * st + k] - pt
 // A line of even width
 export function even(pts, st, w, whole = true) { // whole: not only a piece of one that is being written
   if (whole) pts = mended(pts, st, w);
+  if (pts.length >= st * 3 && w > 1) { // a tiny last step that turns swings the flat end of a wide highlight out into a wedge
+    const n = pts.length / st, ax = pts[(n - 2) * st] - pts[(n - 3) * st], ay = pts[(n - 2) * st + 1] - pts[(n - 3) * st + 1], bx = pts[(n - 1) * st] - pts[(n - 2) * st], by = pts[(n - 1) * st + 1] - pts[(n - 2) * st + 1];
+    const la = Math.hypot(ax, ay), lb = Math.hypot(bx, by);
+    if (la > 0.01 && lb < Math.max(w * 0.45, 0.8) && ax * bx + ay * by < 0.5 * la * lb) pts = pts.slice(0, (n - 1) * st);
+  }
   const n = pts.length / st;
   if (!n) return [];
   const out = [0, pts[0], pts[1]], c = Math.max(0.5, w * 0.6);
@@ -159,6 +170,62 @@ export function even(pts, st, w, whole = true) { // whole: not only a piece of o
   return out;
 }
 
+// A highlight of one width, as a filled shape rather than a stroke. Pressure is ignored: a light touch is the same band as a firm one.
+// Points that only tremble are left out. A short step that turns is not given its own strip, or the end grows a fringe of lines.
+export function ribbon(pts, w, st = 2) {
+  const n = pts.length / st, r = Math.max(0.2, w / 2);
+  if (!n || !Number.isFinite(r)) return [];
+  const X = i => pts[i * st], Y = i => pts[i * st + 1];
+  if (n === 1) return disc(X(0), Y(0), r);
+  const min = Math.max(0.35, r * 0.3), C = [];
+  for (let i = 0; i < n; i++) {
+    const x = X(i), y = Y(i);
+    if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
+    const p = C.at(-1);
+    if (!p) { C.push([x, y]); continue; }
+    const dx = x - p[0], dy = y - p[1], l = Math.hypot(dx, dy);
+    if (l < min) continue;
+    if (C.length >= 2) {
+      const a = C.at(-2), ux = p[0] - a[0], uy = p[1] - a[1], ul = Math.hypot(ux, uy);
+      if (ul > 1e-6 && (ux * dx + uy * dy) / (ul * l) < 0.2 && l < r * 1.4) continue;
+    }
+    C.push([x, y]);
+    if (C.length > 800) break; // a light, shaky stroke must not build a shape so large that the page cannot open
+  }
+  if (C.length < 2) return C.length ? disc(C[0][0], C[0][1], r) : [];
+  const S = C.map((p, i) => {
+    const a = C[Math.max(0, i - 1)], b = C[Math.min(C.length - 1, i + 1)];
+    let dx = b[0] - a[0], dy = b[1] - a[1], l = Math.hypot(dx, dy);
+    if (l < 1e-6) { dx = 1; dy = 0; l = 1; }
+    return [p[0], p[1], dx / l, dy / l, r];
+  });
+  const sides = ([x, y, dx, dy, rad]) => [x + dy * rad, y - dx * rad, x - dy * rad, y + dx * rad];
+  const ok = (p, q) => {
+    const [a, b, c, d] = sides(p), [e, f, g, h] = sides(q), k = (x0, y0, x1, y1, x2, y2) => (x1 - x0) * (y2 - y1) - (y1 - y0) * (x2 - x1);
+    return k(a, b, e, f, g, h) > 0 && k(e, f, g, h, c, d) > 0 && k(g, h, c, d, a, b) > 0 && k(c, d, a, b, e, f) > 0;
+  };
+  const out = [];
+  let run = [S[0]];
+  for (let i = 1; i < S.length; i++) {
+    const q = S[i];
+    if (ok(run.at(-1), q)) { run.push(q); continue; }
+    if (run.length > 1) band(out, run);
+    run = [q];
+  }
+  if (run.length > 1) band(out, run);
+  if (!out.length) return C.length ? disc(C[0][0], C[0][1], r) : [];
+  out.push(...disc(C[0][0], C[0][1], r), ...disc(C.at(-1)[0], C.at(-1)[1], r)); // round ends, as a marker does, not a cut rectangle
+  return out;
+}
+function band(out, run) {
+  const left = [], right = [];
+  for (const [x, y, dx, dy, rad] of run) { left.push([x + dy * rad, y - dx * rad]); right.push([x - dy * rad, y + dx * rad]); }
+  const ring = [...left, ...right.reverse()];
+  out.push(0, ring[0][0], ring[0][1]);
+  for (let i = 1; i < ring.length; i++) out.push(1, ring[i][0], ring[i][1]);
+  out.push(4);
+}
+
 // A line whose width follows the pressure. The widths follow perfect-freehand, (c) Stephen Ruiz, MIT licence. The outline is built here: the
 // line is cut into pieces wherever one side of it would run backwards, each with round ends. All pieces go around the same way, so they add up where
 // they lie on each other. One outline for everything has holes there
@@ -168,6 +235,7 @@ export function brush(pts, w, { size = w * 1.7, thin = 0.62, even: simulate = fa
   if (!n) return [];
   const far = i => (i ? Math.hypot(X(i) - X(i - 1), Y(i) - Y(i - 1)) : 0), slower = (p, d) => { const sp = Math.min(1, d / size); return Math.min(1, p + (Math.min(1, 1 - sp) - p) * sp * 0.275); }; // without pressure, a fast line is thin
   if (simulate) { let p = pts[2]; for (let i = 0; i < Math.min(10, n); i++) p = (p + slower(p, far(i))) / 2; for (let i = 0; i < n; i++) R[i] = radius(p = slower(p, far(i))); } else for (let i = 0; i < n; i++) R[i] = radius(pts[i * 3 + 2]);
+  if (whole && thin > 0 && n > 3) { let acc = 0; const dist = new Float64Array(n); for (let i = 1; i < n; i++) dist[i] = acc += far(i); const tip = Math.max(w * 1.6, Math.min(acc * 0.16, w * 7)) || 1; for (let i = 0; i < n; i++) { const u = Math.min(dist[i], acc - dist[i]); R[i] *= Math.min(1, 0.22 + 0.78 * Math.min(1, u / tip)); } }
 
   const S = []; // along the middle of the line: x, y, direction, radius
   const put = (x, y, dx, dy, r) => { const l = Math.hypot(dx, dy); if (l > 1e-9) S.push([x, y, dx / l, dy / l, r]); };

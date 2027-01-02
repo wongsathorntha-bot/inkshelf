@@ -7,12 +7,15 @@
 //  - Where it is not known, Google only allows one hour at a time. The hour is renewed quietly while the person is signed in to
 //    Google in this browser: in a hidden frame, or where the browser forbids that, with a short trip to Google when the app opens.
 import { db } from "./db.js";
-import { uid, b64encode, b64decode, Emitter, isWebKit } from "./util.js";
+import { uid, b64encode, b64decode, Emitter, isWebKit, sleep } from "./util.js";
 
 const AUTH = "https://accounts.google.com/o/oauth2/v2/auth";
 const TOKEN = "https://oauth2.googleapis.com/token";
+const DEVICE = "https://oauth2.googleapis.com/device/code";
 const DRIVE = "https://www.googleapis.com/auth/drive";
-const SCOPE = `${DRIVE} https://www.googleapis.com/auth/drive.appdata`;
+// A sign-in with no website. Google only allows these scopes for it, not the whole of Drive.
+const CODE_SCOPE = "https://www.googleapis.com/auth/drive.file email";
+const SCOPE = DRIVE; // one permission: your Google Drive. Google then shows one Allow, not a list of boxes
 const PENDING = "inkshelf.signin", NOQUIET = "inkshelf.noquiet", AWAY = "inkshelf.away";
 
 export class AuthNeeded extends Error {
@@ -23,7 +26,7 @@ const unb64url = t => b64decode(t.replace(/-/g, "+").replace(/_/g, "/") + "===".
 const isClient = id => /^[\w-]+\.apps\.googleusercontent\.com$/.test(id);
 const inConfig = name => (self.INKSHELF_CONFIG?.[name] || "").trim(); // config.js: clientId is the registration of the owner, friendsId one that lets other people in with their own Drive
 const ends = seconds => Date.now() + (+seconds || 3600) * 1000;
-const NOBOX = "Google Drive access was not allowed. Sign in again and tick every box on Google's page.";
+const NOBOX = "Press Allow on Google's page so OVRA can use your Drive.";
 
 class Auth extends Emitter {
   constructor(side = "") { super(); this.side = side; } // side: another account beside the own one, see backup.js. It has a registration and a key of its own
@@ -43,7 +46,9 @@ class Auth extends Emitter {
     this.cfg = { id, secret: (same && mine?.secret) || "" };
     this.tok = (same && tok) || null;
     this.who = who || "";
+    this.device = (await db.get("kv", this.#key("device"))) || null;
     this.chosen = !!mine?.id;
+    if (this.tok?.via === "code" && this.device?.id) this.cfg = { id: this.device.id, secret: this.device.secret || "" };
   }
   chosen = false; // somebody has decided on this device which registration it uses
   get inSite() { return isClient(inConfig("clientId")); } // the Client ID is part of this copy of the app
@@ -56,7 +61,51 @@ class Auth extends Emitter {
   get stays() { return !!(this.tok?.refresh && this.cfg.secret); }
   get connected() { return !!this.tok && (this.stays || this.tok.exp > Date.now() + 5e3); }
   get expired() { return !!this.tok && !this.connected; } // was signed in, but the hour is over
-  get redirectUri() { return location.origin + location.pathname.replace(/[^/]*$/, ""); }
+  get redirectUri() {
+    let path = location.pathname;
+    if (!path.endsWith("/")) path = /\.[a-z0-9]+$/i.test(path) ? path.replace(/[^/]*$/, "") : `${path}/`;
+    return location.origin + path;
+  }
+  get #onGitHub() { return location.hostname.endsWith("github.io"); }
+  get hasDevice() { return isClient(this.device?.id || "") && (this.device?.secret || "").length > 8; }
+  async saveDevice(id, secret) {
+    this.device = { id: id.trim(), secret: secret.trim() };
+    if (!isClient(this.device.id) || this.device.secret.length < 8) throw new Error("Paste the client ID and the client secret from a TVs and Limited Input devices client.");
+    await db.put("kv", this.#key("device"), this.device);
+  }
+  // Sign in from any address. Google shows a short code, the person presses Allow, and this app receives the key. No GitHub page is involved.
+  async signInWithCode({ onCode, signal } = {}) {
+    if (!this.hasDevice) throw new Error("Add the Google client for this sign-in first.");
+    const began = await fetch(DEVICE, { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ client_id: this.device.id, scope: CODE_SCOPE }) });
+    const start = await began.json().catch(() => ({}));
+    if (!began.ok) throw new Error(this.#deviceError(start));
+    onCode?.({ userCode: start.user_code, url: start.verification_url || "https://www.google.com/device" });
+    const wait = Math.max(5, start.interval || 5) * 1000;
+    const deadline = Date.now() + (start.expires_in || 1800) * 1000;
+    while (Date.now() < deadline) {
+      if (signal?.aborted) throw new Error("Sign-in was cancelled.");
+      await sleep(wait);
+      if (signal?.aborted) throw new Error("Sign-in was cancelled.");
+      const res = await fetch(TOKEN, { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ client_id: this.device.id, client_secret: this.device.secret, device_code: start.device_code, grant_type: "urn:ietf:params:oauth:grant-type:device_code" }) });
+      const j = await res.json().catch(() => ({}));
+      if (res.ok && j.access_token) {
+        this.cfg = { id: this.device.id, secret: this.device.secret };
+        await this.#keepCfg();
+        await this.#save({ access: j.access_token, exp: ends(j.expires_in), refresh: j.refresh_token, via: "code" });
+        return;
+      }
+      if (j.error === "authorization_pending") continue;
+      if (j.error === "slow_down") { await sleep(wait); continue; }
+      if (j.error === "access_denied") throw new Error("Google sign-in was cancelled.");
+      if (j.error === "expired_token") throw new Error("That code expired. Start again.");
+      throw new Error(this.#deviceError(j));
+    }
+    throw new Error("That code expired. Start again.");
+  }
+  #deviceError(j) {
+    const t = j.error_description || j.error || "Google did not start sign-in";
+    return /TVs and Limited Input|invalid_client/i.test(t) ? "That client has to be of the type TVs and Limited Input devices. A website client cannot do this sign-in." : t.replace(/&#39;/g, "'");
+  }
 
   // The Client ID may have been added to config.js after this device stored the app: ask the site itself.
   async look() {
@@ -91,8 +140,8 @@ class Auth extends Emitter {
     if (this.who) p.set("login_hint", this.who);
     if (verifier) {
       const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier)));
-      for (const [k, v] of Object.entries({ response_type: "code", access_type: "offline", prompt: this.side ? "select_account consent" : "consent", code_challenge: b64url(digest), code_challenge_method: "S256" })) p.set(k, v);
-    } else p.set("response_type", "token");
+      for (const [k, v] of Object.entries({ response_type: "code", access_type: "offline", prompt: this.tok?.refresh ? "select_account" : "select_account consent", code_challenge: b64url(digest), code_challenge_method: "S256" })) p.set(k, v);
+    } else { p.set("response_type", "token"); if (!quiet) p.set("prompt", "select_account consent"); }
     if (quiet) p.set("prompt", "none");
     return `${AUTH}?${p}`;
   }
