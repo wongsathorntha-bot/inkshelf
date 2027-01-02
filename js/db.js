@@ -77,7 +77,7 @@ const DEFAULTS = {
   up: 1,                 // pages seen at once: 1, 2 (1 x 2, side by side), 3 (2 x 1, one above the other) or 4 (2 x 2)
   wide: isTablet,        // up and down, one page at once: it is as wide as the screen, however large that is
   stopWide: true,        // up and down: zooming stops at page width before it goes on
-  fits: "page",          // sideways: a whole "page" fits the screen, or it is as "wide" or as "high" as the screen. That is also the smallest size
+  fits: "page",          // sideways: a whole "page" fits the screen, or it is as "wide" or as "high" as the screen. A pinch may go a little smaller, then it returns
   share: 0.5,            // two PDFs side by side: how much of the room the first one has
   stack: "auto",         // one above the other: "yes", "no", or "auto" when the screen is higher than wide
   paper: "blank",        // the template used last for a note page
