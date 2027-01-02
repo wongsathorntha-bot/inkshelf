@@ -29,13 +29,29 @@ import { drawn, inWords, says } from "./signs.js";
 import { FACES, family } from "./type.js";
 import { flag, editTag, tagPdfs, choosePdfs } from "./tagging.js";
 
-export const VERSION = "5.8.8", NAME = "";
+export const VERSION = "5.8.9", NAME = "";
 export const HOME = "OVRA Drive"; // the library, with its folders
 const LOOSE = "Not in a folder"; // with all folders at the left: the PDFs beside the folders
 const narrow = () => innerWidth <= 700; // a phone: no sidebar
 const SHOWN = 200; // search results on one screen
 const urls = new Map(); // cover pictures
-const near = new IntersectionObserver(es => { for (const e of es) if (e.isIntersecting) { near.unobserve(e.target); e.target.load?.(); e.target.load = null; } }, { rootMargin: "500px" });
+const near = new IntersectionObserver(es => { for (const e of es) if (e.isIntersecting) { near.unobserve(e.target); coverSoon(e.target); } }, { rootMargin: "500px" });
+const coverQ = [];
+let coverBusy = 0;
+function coverSoon(el) { // a few covers at a time: a library of thousands must not decode them all at once
+  if (!el.load) return;
+  coverQ.push(el);
+  coverPump();
+}
+function coverPump() {
+  while (coverBusy < 3 && coverQ.length) {
+    const el = coverQ.shift(), run = el.load;
+    if (!run) continue;
+    el.load = null;
+    coverBusy++;
+    Promise.resolve(run()).finally(() => { coverBusy--; coverPump(); });
+  }
+}
 
 let refused = 0; // how often Drive's own preview pictures did not load here
 const picture = src => new Promise(ok => { // resolves with the loaded picture, or null
@@ -140,7 +156,9 @@ export class Shelf {
   reveal(d) { // the folder a PDF is in, scrolled to it
     const place = lib.place(d.parent);
     this.show(place ? `f:${place}` : "all");
-    this.main.querySelector(`[data-id="${CSS.escape(d.id)}"]`)?.scrollIntoView({ block: "center" });
+    const el = this.main.querySelector(`[data-id="${CSS.escape(d.id)}"]`);
+    if (el) el.scrollIntoView({ block: "center" });
+    else if (this._at?.has(d.id) && this._box) { this.main.scrollTop = Math.max(0, this._box.offsetTop + Math.floor(this._at.get(d.id) / this._cols) * this._row - this.main.clientHeight / 3); this._win?.(); }
   }
   async #setup(friend) {
     fill(this.main, this.#top(friend ? "Your own Google Drive" : "One-time setup"), setupView(() => this.show(auth.connected ? "all" : "setup"), friend));
@@ -210,6 +228,7 @@ export class Shelf {
     const { style } = this.rail.parentNode;
     if (w) { w = Math.round(Math.min(Math.max(190, w), innerWidth * 0.5)); style.setProperty("--rail", `${w}px`); } else style.removeProperty("--rail");
     if (keep) settings.set("sideWide", w);
+    this._win?.();
   }
   #widen(e) {
     if (e.button) return;
@@ -320,7 +339,8 @@ export class Shelf {
     if (bare && !settings.flat) parts.push(h("p.fine.bare", "All PDFs from the folders inside:"));
     const cards = device || side || this.view === "archive" ? [] : [...kids.get(place), ...(this.view === "all" && narrow() && put && total.get(put.id) ? [put] : [])];
     if (cards.length) parts.push(h(".folders", cards.map(f => this.#card(f, total.get(f.id), kids.get(f.id).length))));
-    if (docs.length) parts.push(settings.view === "grid" ? h(`.covers${this.picked ? ".picking" : ""}`, docs.map(d => this.#same(d, this.#tile))) : h(`.rows${this.picked ? ".picking" : ""}`, docs.map(d => this.#same(d, this.#row))));
+    this._win = null;
+    if (docs.length) parts.push(docs.length > 60 ? this.#window(docs) : (settings.view === "grid" ? h(`.covers${this.picked ? ".picking" : ""}`, docs.map(d => this.#same(d, this.#tile))) : h(`.rows${this.picked ? ".picking" : ""}`, docs.map(d => this.#same(d, this.#row)))));
     else if (tag) parts.push(h(".welcome", h("h2", "No PDF has this tag yet"), h("p", `Choose them here, from all your folders. Or choose Tags in the menu of a PDF or a folder${isTouch ? "" : ", or drag PDFs onto the tag at the left"}.`), h(".actions", h("button.primary", { type: "button", onclick: () => choosePdfs(tag.id, HOME) }, "Choose PDFs"))));
     else if (arch) { if (!cards.length) parts.push(h(".welcome", h("h2", "The archive is empty"), h("p", `Put PDFs and folders here that you no longer need and may delete later: choose Archive in the menu of a PDF or a folder${isTouch ? "" : ", or drag it onto Archive at the left"}.`))); }
     else if (recent) parts.push(h(".welcome", h("h2", "Nothing opened yet"), h("p", "The last 20 PDFs that you open are shown here, whatever folder they are in.")));
@@ -328,6 +348,48 @@ export class Shelf {
     else parts.push(h("p.empty", total.get(place) ? "The PDFs are in the folders above." : "No PDFs here yet."));
     fill(this.main, ...parts);
     this.main.scrollTop = top;
+    if (!this._scroll) { this._scroll = true; this.main.addEventListener("scroll", () => this._win?.(), { passive: true }); addEventListener("resize", () => this._win?.()); }
+    this._win?.();
+  }
+  // A long library keeps only the rows on screen, plus a few just outside it. The rest are not built.
+  #window(docs) {
+    const grid = settings.view === "grid", box = h(`${grid ? ".covers" : ".rows"}${this.picked ? ".picking" : ""}`);
+    box.style.position = "relative";
+    const at = new Map(docs.map((d, i) => [d.id, i]));
+    let cols = 1, row = grid ? 320 : 64, wide = 0;
+    const paint = () => {
+      if (!box.isConnected) return;
+      const w = box.clientWidth || this.main.clientWidth;
+      const next = grid ? (narrow() ? 2 : Math.max(1, Math.floor(w / 158))) : 1;
+      if (next !== cols || Math.abs(w - wide) > 8 || !box.firstChild) {
+        cols = next; wide = w;
+        const probe = this.#same(docs[0], grid ? this.#tile : this.#row);
+        probe.style.cssText = `position:absolute;visibility:hidden;left:0;top:0;width:${grid ? Math.floor(w / cols) : w}px`;
+        box.append(probe);
+        if (grid) { const name = probe.querySelector(".name"), was = name.textContent; name.textContent = "A long title that takes the second line"; row = probe.offsetHeight + 20; name.textContent = was; }
+        else row = probe.offsetHeight || 64;
+        if (!row) row = grid ? 320 : 64;
+        probe.style.cssText = "";
+      }
+      const n = docs.length, rows = Math.ceil(n / cols), viewTop = box.offsetTop, top = this.main.scrollTop, hgt = this.main.clientHeight || 700;
+      box.style.height = `${rows * row - (grid ? 20 : 0)}px`;
+      const a = Math.max(0, Math.floor((top - viewTop) / row) - 3) * cols;
+      const b = Math.min(n, Math.ceil((top - viewTop + hgt) / row + 3) * cols);
+      const keep = new Set();
+      for (let i = a; i < b; i++) {
+        const el = this.#same(docs[i], grid ? this.#tile : this.#row), c = i % cols, r = Math.floor(i / cols);
+        el.style.position = "absolute";
+        el.style.top = `${r * row}px`;
+        el.style.left = grid ? `${c / cols * 100}%` : "0";
+        el.style.width = grid ? `${100 / cols}%` : "100%";
+        keep.add(el);
+        box.append(el);
+      }
+      for (const c of [...box.children]) if (!keep.has(c)) c.remove();
+      this._at = at; this._box = box; this._cols = cols; this._row = row;
+    };
+    this._win = paint;
+    return box;
   }
   async #look(key, value) { await settings.set(key, value); this.#library(true); }
   #sortMenu(a, device) {
@@ -613,7 +675,7 @@ export class Shelf {
   #kept = new Map(); // id -> tile or row, so that redrawing a big library is quick
   #same(d, make) {
     const p = sync.progress.get(d.id), look = [settings.view, settings.sort === "size", d.name, this.#meta(d), d.coverAt, d.err, d.note, d.local, d.up, d.edited, d.small, d.stale, auth.connected, navigator.onLine, (d.inkRev || 0) === (d.inkPushed || 0), d.has, d.pin, p?.kind, settings.publish, settings.view === "list" && fmtAgo(d.opened || d.mtime), this.#where(d), tags.of(d).map(t => t.c + t.name).join(), this.picked ? this.picked.has(d.id) : ""].join("\n"), old = this.#kept.get(d.id);
-    if (old?.look === look) return old.el;
+    if (old?.look === look) { old.el.style.cssText = ""; return old.el; }
     const el = make.call(this, d);
     this.#kept.set(d.id, { look, el });
     return el;
