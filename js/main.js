@@ -5,8 +5,8 @@ import { lib } from "./lib.js";
 import { tags } from "./tags.js";
 import { sync } from "./sync.js";
 import { indexer } from "./search.js";
-import { Shelf, applyTheme, VERSION, NAME } from "./shelf.js?67";
-import { Tabs } from "./tabs.js?67";
+import { Shelf, applyTheme, VERSION, NAME } from "./shelf.js?68";
+import { Tabs } from "./tabs.js?68";
 import { toast } from "./ui.js";
 import { h, idle, sleep, isWebKit, cleanName, fmtBytes } from "./util.js";
 import { drive } from "./drive.js";
@@ -148,7 +148,7 @@ async function worker() {
   if (!navigator.serviceWorker || self.INKSHELF_CONFIG?.noServiceWorker) return;
   try {
     const reg = await navigator.serviceWorker.register("sw.js", { updateViaCache: "none" });
-    const ready = w => { if (navigator.serviceWorker.controller) toast("A new version of InkShelf is ready.", { action: "Restart", ms: 20000, run: () => { w.postMessage("now"); } }); };
+    const ready = w => { if (navigator.serviceWorker.controller) toast("A new version of OVRA is ready. Tap Restart.", { action: "Restart", ms: 120000, run: () => { w.postMessage("now"); } }); };
     if (reg.waiting) ready(reg.waiting);
     reg.addEventListener("updatefound", () => { const w = reg.installing; w.addEventListener("statechange", () => { if (w.state === "installed") ready(w); }); });
     let looked = Date.now(); // an app that stays open for days looks for a new version too
