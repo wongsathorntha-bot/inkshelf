@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>InkShelf</title>
+<title>OVRA</title>
 <meta name="description" content="Read, write on and search the PDFs in your Google Drive.">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover">
 <!-- Only this app's own code may run, and it may only talk to Google. -->
@@ -11,24 +11,24 @@
 <meta name="color-scheme" content="light dark">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
-<meta name="apple-mobile-web-app-title" content="InkShelf">
+<meta name="apple-mobile-web-app-title" content="OVRA">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <meta name="format-detection" content="telephone=no">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
-<link rel="stylesheet" href="css/app.css">
+<link rel="stylesheet" href="css/app.css?67">
 <link rel="stylesheet" href="css/type.css">
-<!-- The number is the one of CORE in sw.js: Safari keeps the file of the version before in memory under the same address. -->
-<link rel="modulepreload" href="js/main.js?39">
+<script src="js/boot.js"></script>
+<link rel="modulepreload" href="js/main.js?67">
 </head>
 <body>
 <div id="splash"><img src="icons/icon.svg" alt="" width="72" height="72"></div>
 <div id="shelf"></div>
 <div id="reader"></div>
-<noscript>InkShelf needs JavaScript.</noscript>
+<noscript>OVRA needs JavaScript.</noscript>
 <script src="js/frame.js"></script>
 <script src="config.js"></script>
-<script type="module" src="js/main.js?39"></script>
+<script type="module" src="js/main.js?67"></script>
 </body>
 </html>

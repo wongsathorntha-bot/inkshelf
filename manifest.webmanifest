@@ -1,6 +1,6 @@
 {
-  "name": "InkShelf",
-  "short_name": "InkShelf",
+  "name": "OVRA",
+  "short_name": "OVRA",
   "description": "Read, write on and search the PDFs in your Google Drive.",
   "start_url": "./",
   "scope": "./",
