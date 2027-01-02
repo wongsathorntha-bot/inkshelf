@@ -2,8 +2,8 @@
 // version in the settings is tapped seven times. While it is off, nothing is measured.
 import { h, meter } from "./util.js";
 import { db } from "./db.js";
-import { VERSION } from "./shelf.js";
-import { Wet } from "./wet.js";
+import { VERSION } from "./shelf.js?67";
+import { Wet } from "./wet.js?67";
 
 const mid = a => { const s = [...a].sort((x, y) => x - y); return s[s.length >> 1] || 0; }, at = (a, q) => { const s = [...a].sort((x, y) => x - y); return s[Math.min(s.length - 1, Math.floor(s.length * q))] || 0; }, n1 = x => x.toFixed(1);
 const MOST = 4000;
@@ -47,7 +47,7 @@ class Meter {
   text() {
     const s = this.time / 1000 || 1e9, beat = this.beat || 16.7, f = this.frames, lost = f.reduce((n, x) => n + Math.max(0, Math.round(x / beat) - 1), 0), r = window.inkshelf?.reader, v = r?.view, all = [...document.querySelectorAll("canvas")], mb = all.reduce((n, c) => n + c.width * c.height * 4, 0) / 1e6, ua = /Version\/([\d.]+)/.exec(navigator.userAgent)?.[1], m = performance.memory;
     return [
-      `InkShelf ${VERSION}  ${ua ? `Safari ${ua}` : /Chrome\/(\d+)/.exec(navigator.userAgent)?.[0] || ""}  ${matchMedia("(display-mode: standalone)").matches ? "installed app" : "browser"}`,
+      `OVRA ${VERSION}  ${ua ? `Safari ${ua}` : /Chrome\/(\d+)/.exec(navigator.userAgent)?.[0] || ""}  ${matchMedia("(display-mode: standalone)").matches ? "installed app" : "browser"}`,
       `Screen ${Math.round(1000 / beat)} Hz, ${innerWidth} x ${innerHeight} x ${devicePixelRatio}`,
       `Ink on ${Wet.whole ? "one canvas as large as the screen (as before)" : "small tiles"}`,
       `Lines written ${this.strokes}, on this page ${v ? r.model.onPage(v.pages[v.current]?.key).length : 0}`,

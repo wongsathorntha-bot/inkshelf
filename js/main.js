@@ -5,8 +5,8 @@ import { lib } from "./lib.js";
 import { tags } from "./tags.js";
 import { sync } from "./sync.js";
 import { indexer } from "./search.js";
-import { Shelf, applyTheme, VERSION, NAME } from "./shelf.js";
-import { Tabs } from "./tabs.js";
+import { Shelf, applyTheme, VERSION, NAME } from "./shelf.js?67";
+import { Tabs } from "./tabs.js?67";
 import { toast } from "./ui.js";
 import { h, idle, sleep, isWebKit, cleanName, fmtBytes } from "./util.js";
 import { drive } from "./drive.js";
@@ -99,7 +99,7 @@ async function boot() {
     if (auth.connected) { sessionStorage.removeItem("inkshelf.open"); shelf.fromDrive(wanted); } else toast("Sign in with Google, then the PDF opens here.");
   }
   // The tabs of the last time, with the PDF that was in front
-  tabs.load().then(id => { if (id && !wanted && !tabs.front && !back.side && (!back.ok || back.quiet)) return tabs.again(id); }).catch(e => console.warn("tabs", e));
+  tabs.load().catch(e => console.warn("tabs", e));
   // PDFs opened with the installed app from Finder or Windows Explorer
   self.launchQueue?.setConsumer(async p => { const files = await Promise.all((p.files || []).map(f => f.getFile())); if (files.length) shelf.importFiles(files, true); });
 
@@ -137,7 +137,7 @@ async function boot() {
   db.get("kv", "version").then(was => { // the first start after an update says which version this is now
     if (was === VERSION) return;
     db.put("kv", "version", VERSION).catch(() => {});
-    if (was || lib.docs.size) toast(`This is InkShelf V${VERSION}${NAME && ` ${NAME}`} now.`, { ms: 7000 });
+    if (was || lib.docs.size) toast(`This is OVRA v${VERSION}${NAME && ` ${NAME}`} now.`, { ms: 7000 });
   }, () => {});
   sync.on("status", s => { if (s.state === "ok") setTimeout(() => indexer.run(), 2500); });
   worker();
