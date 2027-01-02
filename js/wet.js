@@ -2,7 +2,7 @@
 // The browser hands a whole canvas over to the screen for every picture, so here are many small ones, and only those with something new on them
 // are touched. They lie in the sheet with the pages and move with it. A finished line stays here until the pencil rests. Then it gets its place
 // on the page with all the others: adding it there makes the browser paint a part of the page again, and that must not happen between two letters.
-import { h } from "./util.js";
+import { h, isWebKit } from "./util.js";
 import { isDark } from "./paper.js";
 import { trace } from "./objects.js?70";
 import { brush, ribbon } from "./stroke.js?70";
@@ -56,16 +56,23 @@ export class Wet {
     if (Wet.whole) this.view.clearLive();
     for (const t of this.tiles.values()) {
       t.el.remove();
-      if (this.#spare.length < SPARE && t.el.width === t.el.height) { t.ctx.setTransform(1, 0, 0, 1, 0, 0); t.ctx.clearRect(0, 0, t.el.width, t.el.height); this.#spare.push(t); } else t.el.width = t.el.height = 0;
+      if (this.#spare.length < SPARE && t.w === t.h) { t.ctx.setTransform(1, 0, 0, 1, 0, 0); t.ctx.clearRect(0, 0, t.w, t.h); this.#spare.push(t); } else this.#free(t);
     }
     this.tiles.clear();
   }
-  close() { clearTimeout(this.#timer); this.kept = []; this.live = null; this.clear(); for (const t of this.#spare) t.el.width = t.el.height = 0; this.#spare = []; }
+  close() { clearTimeout(this.#timer); this.kept = []; this.live = null; this.clear(); for (const t of this.#spare) this.#free(t); this.#spare = []; }
+  #free(t) { const c = t.ctx.canvas; try { c.width = c.height = 0; } catch { /* a tile handed to the screen cannot be resized */ } }
   warm() { const px = Math.round(T * this.k); while (this.#spare.length < 4) { const t = this.#make(px, px); t.ctx.fillRect(0, 0, 1, 1); t.ctx.clearRect(0, 0, 1, 1); this.#spare.push(t); } } // the first touch should not have to wait for them
   get k() { return Math.min(window.devicePixelRatio || 1, 3); }
   #make(w, ht) {
     const el = h("canvas", { width: w, height: ht }), fast = !this.blend; // a plain pen can skip the wait to be drawn with the rest of the page. A highlight cannot: it has to mix with the text
-    return { el, ctx: el.getContext("2d", fast ? { desynchronized: true } : undefined), fast };
+    let bitmap = el;
+    // On iPhone and iPad a normal canvas is only shown at 60 Hz. Handing the tile to the screen lets a new stroke appear on the very next refresh, up to 120 Hz.
+    if (fast && isWebKit && w <= 1024 && ht <= 1024 && el.transferControlToOffscreen) { try { bitmap = el.transferControlToOffscreen(); } catch { bitmap = el; } }
+    let ctx = null;
+    try { ctx = bitmap.getContext("2d", fast ? { desynchronized: true, alpha: true } : { alpha: true }); } catch { ctx = null; }
+    ctx ||= bitmap.getContext("2d");
+    return { el, ctx, fast, w, h: ht };
   }
   #tile(i, j) {
     const key = `${i},${j}`, { k, view } = this;
@@ -73,7 +80,7 @@ export class Wet {
     if (t) return t;
     const w = Math.min(T, Math.ceil(view.wide - i * T)), ht = Math.min(T, Math.ceil(view.tall - j * T)); // none sticks out of the sheet: it would grow
     if (w <= 0 || ht <= 0) return null;
-    const fast = !this.blend, W = Math.round(w * k), H = Math.round(ht * k), at = this.#spare.findIndex(s => s.fast === fast && s.el.width === W && s.el.height === H);
+    const fast = !this.blend, W = Math.round(w * k), H = Math.round(ht * k), at = this.#spare.findIndex(s => s.fast === fast && s.w === W && s.h === H);
     t = at < 0 ? this.#make(W, H) : this.#spare.splice(at, 1)[0];
     t.el.style.cssText = `left:${i * T}px;top:${j * T}px;width:${W / k}px;height:${H / k}px`;
     this.tiles.set(key, t);
@@ -88,7 +95,7 @@ export class Wet {
     for (let i = Math.max(0, Math.floor((l - 1) / T)); i * T < r + 1; i++) for (let j = Math.max(0, Math.floor((t - 1) / T)); j * T < b + 1; j++) {
       const tile = this.#tile(i, j);
       if (!tile) continue;
-      const { ctx, el } = tile, x0 = Math.max(0, Math.floor((l - i * T) * k) - 1), y0 = Math.max(0, Math.floor((t - j * T) * k) - 1), x1 = Math.min(el.width, Math.ceil((r - i * T) * k) + 1), y1 = Math.min(el.height, Math.ceil((b - j * T) * k) + 1);
+      const { ctx, w: tw, h: th } = tile, x0 = Math.max(0, Math.floor((l - i * T) * k) - 1), y0 = Math.max(0, Math.floor((t - j * T) * k) - 1), x1 = Math.min(tw, Math.ceil((r - i * T) * k) + 1), y1 = Math.min(th, Math.ceil((b - j * T) * k) + 1);
       if (x1 <= x0 || y1 <= y0) continue;
       const part = [l, t, r, b];
       ctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -175,7 +182,7 @@ export class Wet {
     for (let i = Math.max(0, Math.floor((l - 1) / T)); i * T < r + 1; i++) for (let j = Math.max(0, Math.floor((t - 1) / T)); j * T < b + 1; j++) {
       const tile = this.#tile(i, j);
       if (!tile) continue;
-      const { ctx, el } = tile, x0 = Math.max(0, Math.floor((l - i * T) * k) - 1), y0 = Math.max(0, Math.floor((t - j * T) * k) - 1), x1 = Math.min(el.width, Math.ceil((r - i * T) * k) + 1), y1 = Math.min(el.height, Math.ceil((b - j * T) * k) + 1);
+      const { ctx, w: tw, h: th } = tile, x0 = Math.max(0, Math.floor((l - i * T) * k) - 1), y0 = Math.max(0, Math.floor((t - j * T) * k) - 1), x1 = Math.min(tw, Math.ceil((r - i * T) * k) + 1), y1 = Math.min(th, Math.ceil((b - j * T) * k) + 1);
       if (x1 <= x0 || y1 <= y0) continue;
       ctx.setTransform(1, 0, 0, 1, 0, 0);
       ctx.clearRect(x0, y0, x1 - x0, y1 - y0);
@@ -195,10 +202,10 @@ export class Wet {
     for (let i = Math.max(0, Math.floor((l - 1) / T)); i * T < r + 1; i++) for (let j = Math.max(0, Math.floor((t - 1) / T)); j * T < b + 1; j++) {
       const tile = this.#tile(i, j);
       if (!tile) continue;
-      const { ctx, el } = tile;
+      const { ctx } = tile;
       ctx.save();
       if (edge) { // only the page, and only this tile. A clip as large as the zoomed page is what made the pencil wait
-        const x0 = Math.max(0, (pl - i * T) * k), y0 = Math.max(0, (pt - j * T) * k), x1 = Math.min(el.width, (pr - i * T) * k), y1 = Math.min(el.height, (pb - j * T) * k);
+        const x0 = Math.max(0, (pl - i * T) * k), y0 = Math.max(0, (pt - j * T) * k), x1 = Math.min(tile.w, (pr - i * T) * k), y1 = Math.min(tile.h, (pb - j * T) * k);
         ctx.setTransform(1, 0, 0, 1, 0, 0);
         ctx.beginPath();
         ctx.rect(x0, y0, Math.max(0, x1 - x0), Math.max(0, y1 - y0));

@@ -132,6 +132,15 @@ export async function gzInk({ objs, ...rest }) {
   return pipe(new Blob(parts), new CompressionStream("gzip"));
 }
 export const isTouch = matchMedia("(pointer: coarse)").matches || navigator.maxTouchPoints > 1;
+// Safari paints the page at 60 Hz even on a 120 Hz iPhone Pro or iPad Pro. A tiny moving layer is enough for the screen to run at its full rate, and only while the pencil or a pinch needs it.
+let hzWant = false, hzOff = 0;
+export function fastScreen(on) {
+  if (!isIOS || !isWebKit || matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+  if (on) { clearTimeout(hzOff); hzWant = true; document.documentElement.classList.add("hz"); return; }
+  if (!hzWant) return;
+  clearTimeout(hzOff);
+  hzOff = setTimeout(() => { hzWant = false; document.documentElement.classList.remove("hz"); }, 500);
+}
 export const isTablet = matchMedia("(pointer: coarse)").matches; // or a phone: fingers are what it is made for, unlike a computer whose screen can be touched too
 export const isPhone = isTablet && Math.min(screen.width, screen.height) < 600;
 export const canPair = () => innerWidth >= 700 && !isPhone; // two PDFs side by side need room: more than a phone has, also when it is held sideways

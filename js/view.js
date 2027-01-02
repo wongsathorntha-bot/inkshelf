@@ -6,7 +6,7 @@
 // Several pages can be seen at once: two beside each other (1 x 2), or four (2 x 2). Then a column has rows of two pages, and a slot
 // holds two or four. Such a group of pages shares its place along the way (slot, span).
 import { Wet } from "./wet.js?70";
-import { Emitter, h, s, clamp, debounce, idle, ink, meter, isTouch, isIOS, isWebKit } from "./util.js";
+import { Emitter, h, s, clamp, debounce, idle, ink, meter, isTouch, isIOS, isWebKit, fastScreen } from "./util.js";
 import { paint, svgD, drawOn, boxHeight, boxInner, bounds, hit, stacked, NOTE_FONT, LINE, BASE } from "./objects.js?70";
 import { paper, boxes, notes, ruled, isDark, toneOf } from "./paper.js";
 import { icon } from "./ui.js";
@@ -567,6 +567,7 @@ export class Viewer extends Emitter {
       this.pinching = { p, k: 1, l0: p.left, t0: p.top, x: p.left - sl, y: p.top - st }; // the page, how much larger, where it lies in the sheet and on the screen
       this.sheet.style.willChange = "transform";
       this.host.classList.add("zooming");
+      fastScreen(true);
       for (const n of this.#mates(p)) n.el?.classList.add("held");
       if (isWebKit) for (const n of this.pages) { n.task?.cancel(); n.dtask?.cancel(); } // there one and the same thread draws the pages and moves them
     }
@@ -588,6 +589,7 @@ export class Viewer extends Emitter {
     this.pinching = null;
     this.sheet.style.transform = this.sheet.style.willChange = "";
     this.host.classList.remove("zooming");
+    fastScreen(false);
     for (const n of this.pages) if (n.el) n.el.classList.remove("held");
     this.#visible();
   }
@@ -632,6 +634,7 @@ export class Viewer extends Emitter {
     this.pinching = null;
     this.sheet.style.transform = this.sheet.style.willChange = "";
     this.host.classList.remove("zooming");
+    fastScreen(false);
     for (const n of this.pages) if (n.el) n.el.classList.remove("held");
     if (!same) { this.S *= q.k; for (const n of [this.#fitScale(), this.stop]) if (Math.abs(this.S / n - 1) < 1e-6) this.S = n; this.layout(); }
     this.scroll.scrollLeft = q.p.left - q.x;
@@ -897,8 +900,8 @@ export class Viewer extends Emitter {
     ink.down = on;
     meter.on?.writes(on);
     ink.at = now;
-    if (on) { this.#since ||= now; this.writing = true; this.host.classList.add("inking"); for (const p of this.pages) p.dtask?.cancel(); } // a sharp page still being drawn would take the same thread as the pencil
-    else this.#calm = setTimeout(() => { this.writing = false; this.#since = 0; this.host.classList.remove("inking"); this.#release(); }, 320); // the next stroke often starts at once: do not draw a page in between
+    if (on) { this.#since ||= now; this.writing = true; this.host.classList.add("inking"); fastScreen(true); for (const p of this.pages) p.dtask?.cancel(); } // a sharp page still being drawn would take the same thread as the pencil
+    else { fastScreen(false); this.#calm = setTimeout(() => { this.writing = false; this.#since = 0; this.host.classList.remove("inking"); this.#release(); }, 320); } // the next stroke often starts at once: do not draw a page in between
   }
   #release() { // go on with a page that was left half drawn, but not while the pencil or a flick still needs the thread
     if (this.#rushed()) return;

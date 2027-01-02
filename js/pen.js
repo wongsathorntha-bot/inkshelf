@@ -46,15 +46,15 @@ function follow(draw) {
   const soon = () => {
     if (isIOS) {
       const now = performance.now();
-      if (busy || now - last < 7) { wait = true; if (!frame) frame = requestAnimationFrame(run); return; }
+      if (busy || now - last < 8) { wait = true; if (!frame) frame = setTimeout(run, busy ? 8 : Math.max(0, 8 - (now - last))); return; } // the next picture in 8 ms, not on the next 60 Hz refresh
       last = now;
     }
-    if (busy) { wait = true; return; }
+    if (busy) { wait = true; if (!frame) frame = requestAnimationFrame(run); return; }
     busy = true;
     try { draw(); } finally { busy = false; }
-    if (wait && !frame) { wait = false; frame = requestAnimationFrame(run); }
+    if (wait && !frame) { wait = false; frame = isIOS ? setTimeout(run, 8) : requestAnimationFrame(run); }
   };
-  soon.cancel = () => { cancelAnimationFrame(frame); frame = 0; wait = false; };
+  soon.cancel = () => { if (isIOS) clearTimeout(frame); else cancelAnimationFrame(frame); frame = 0; wait = false; };
   return soon;
 }
 
