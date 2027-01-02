@@ -1,6 +1,6 @@
 // Keeps a copy of the app on the device, so it opens without internet.
 // Raise CORE after changing files in js/, css/, icons/ or index.html, and the number behind js/main.js in index.html with it. Raise the others only when vendor/ changes.
-const CORE = "inkshelf-core-89", PDF = "inkshelf-pdf-6.5.438d", OCR = "inkshelf-ocr-7.0.0", TYPE = "inkshelf-type-1";
+const CORE = "inkshelf-core-90", PDF = "inkshelf-pdf-6.5.438d", OCR = "inkshelf-ocr-7.0.0", TYPE = "inkshelf-type-1";
 const FILES = {
   [CORE]: ["./", "config.js", "manifest.webmanifest", "css/app.css", "css/type.css", "icons/icon-192.png", "icons/icon-512.png", "icons/apple-touch-icon.png", "icons/maskable-512.png",
     ...["main", "util", "db", "files", "auth", "connection", "frame", "boot", "drive", "lib", "sync", "model", "objects", "stroke", "wet", "inkmeter", "paper", "inks", "letters", "blocks", "type", "typefaces", "rich", "editor", "textbox", "textbar", "flow", "settle", "pagesetup", "pdftext", "keyboard", "text", "toc", "contents", "title", "naming", "pdfdoc", "view", "pen", "crop", "reader", "tabs", "shelf", "setup", "search", "ocr", "notebook", "camera", "shrink", "peek", "ways", "tags", "tagging", "props", "ui", "backup", "backupview", "cover", "covers", "folders", "lock", "kit", "palette", "signs", "clip", "motion"].map(f => `js/${f}.js`),
@@ -9,10 +9,21 @@ const FILES = {
   [OCR]: ["tesseract.esm.min.js", "worker.min.js", "tesseract-core-simd-lstm.wasm.js", "eng.traineddata.gz", "tha.traineddata.gz"].map(f => `vendor/ocr/${f}`),
   [TYPE]: [...["sarabun", "arimo", "heros", "inksans", "apodi", "tinos", "caladea", "cousine", "trirong", "prompt", "kanit", "niramit", "k2d", "mali"].flatMap(f => ["400", "700", "400i", "700i"].map(s => `type/${f}-${s}.woff`)), "type/signs.woff", "type/maths.woff", "shape.js", "harfbuzz.wasm"].map(f => `vendor/${f}`), // the other fonts for typed text: kept when somebody types for the first time
 };
+async function pull(f) { // a copy as old as 3.0 answers with the files it stored, whatever the address. The new files are under one it has never stored
+  const path = f === "./" ? "index.html" : f, n = /(\d+)$/.exec(CORE)[1];
+  const res = await fetch(new Request(`u/${CORE}/${path}?${CORE}`, { cache: "reload" }));
+  if (!res.ok) throw new Error(`${path}: ${res.status}`);
+  const buf = await res.arrayBuffer();
+  if (f === "./" && !new TextDecoder().decode(buf).includes(`main.js?${n}`)) throw new Error("old copy");
+  const headers = new Headers();
+  const type = res.headers.get("content-type");
+  if (type) headers.set("content-type", type);
+  return new Response(buf, { status: 200, headers });
+}
 async function fill(name) { // the name in the address: the servers of GitHub may hand out the previous version of a file for up to 10 minutes, but not under an address that is new
   const cache = await caches.open(name);
   for (const f of FILES[name]) if (!(await cache.match(f))) {
-    const res = await fetch(new Request(`${f}?${name}`, { cache: "reload" }));
+    const res = name === CORE ? await pull(f) : await fetch(new Request(`${f}?${name}`, { cache: "reload" }));
     if (!res.ok) throw new Error(`${f}: ${res.status}`);
     await cache.put(f, res);
   }
@@ -37,8 +48,20 @@ self.addEventListener("install", e => e.waitUntil((async () => {
   await self.skipWaiting(); // take over at once. Waiting for a Restart tap left people on the old copy
 })()));
 self.addEventListener("activate", e => e.waitUntil((async () => {
-  for (const k of await caches.keys()) if (k.startsWith("inkshelf-") && !(k in FILES)) await caches.delete(k);
-  // Do not claim the open page. Taking it over reloads it at once, and on iPad that closes the app.
+  let oldPage = false; // 3.0 on a Mac stored the page, and a later copy was handed those same files. Reload only that. Reloading a current iPad closes the app
+  for (const k of await caches.keys()) {
+    if (!k.startsWith("inkshelf-") || k in FILES) continue;
+    if (/^inkshelf-core-\d+$/.test(k)) {
+      const cache = await caches.open(k), hit = await cache.match("./") || await cache.match("index.html");
+      const text = hit ? await hit.text().catch(() => "") : "";
+      const q = /main\.js\?(\d+)/.exec(text);
+      if (hit && (!q || +q[1] < 80)) oldPage = true;
+    }
+    await caches.delete(k);
+  }
+  if (!oldPage) return;
+  await self.clients.claim();
+  for (const c of await self.clients.matchAll({ type: "window", includeUncontrolled: true })) { try { await c.navigate(c.url); } catch (err) {} }
 })()));
 self.addEventListener("message", e => {
   if (e.data === "now") self.skipWaiting();

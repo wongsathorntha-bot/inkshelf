@@ -1,0 +1,301 @@
+// Geometry of annotation objects: how they are drawn, touched, moved, erased and written into a PDF.
+import { segDist, heal, even, brush, ribbon } from "./stroke.js?90";
+
+export const NOTE_FONT = '"InkNote", "Sarabun", "Thonburi", "Leelawadee UI", sans-serif';
+export const LINE = 1.32, BASE = 1.078; // text boxes: line height and first baseline, in font sizes (matches the browser's own layout)
+const r2 = v => Math.round(v * 100) / 100;
+
+// ---------- paths: a flat list [op, numbers..., op, ...]  0 move 1 line 2 quadratic 4 close ----------
+const LEN = [2, 2, 4, 6, 0];
+function eachOp(path, fn) {
+  if (!path) return;
+  for (let i = 0; i < path.length;) {
+    const op = path[i], n = LEN[op];
+    if (n === undefined || i + 1 + n > path.length) break; // a broken shape must not spin forever and close the page
+    fn(op, i + 1);
+    i += 1 + n;
+  }
+}
+export function svgD(path) {
+  let d = "";
+  eachOp(path, (op, i) => {
+    d += "MLQCZ"[op];
+    for (let k = 0; k < LEN[op]; k++) d += (k ? " " : "") + r2(path[i + k]);
+  });
+  return d;
+}
+export function trace(ctx, path) {
+  eachOp(path, (op, i) => {
+    if (op === 0) ctx.moveTo(path[i], path[i + 1]);
+    else if (op === 1) ctx.lineTo(path[i], path[i + 1]);
+    else if (op === 2) ctx.quadraticCurveTo(path[i], path[i + 1], path[i + 2], path[i + 3]);
+    else if (op === 3) ctx.bezierCurveTo(path[i], path[i + 1], path[i + 2], path[i + 3], path[i + 4], path[i + 5]);
+    else ctx.closePath();
+  });
+}
+// PDF has no quadratic curves, so they become cubic ones. (x,y) go through `map` into PDF space.
+export function pdfPath(path, map) {
+  let out = "", cx = 0, cy = 0;
+  const f = (x, y) => { const [X, Y] = map(x, y); return `${r2(X)} ${r2(Y)}`; };
+  eachOp(path, (op, i) => {
+    const p = path;
+    if (op === 0) out += `${f(p[i], p[i + 1])} m\n`;
+    else if (op === 1) out += `${f(p[i], p[i + 1])} l\n`;
+    else if (op === 2) out += `${f(cx + 2 / 3 * (p[i] - cx), cy + 2 / 3 * (p[i + 1] - cy))} ${f(p[i + 2] + 2 / 3 * (p[i] - p[i + 2]), p[i + 3] + 2 / 3 * (p[i + 1] - p[i + 3]))} ${f(p[i + 2], p[i + 3])} c\n`;
+    else if (op === 3) out += `${f(p[i], p[i + 1])} ${f(p[i + 2], p[i + 3])} ${f(p[i + 4], p[i + 5])} c\n`;
+    else out += "h\n";
+    if (op !== 4) { cx = p[i + LEN[op] - 2]; cy = p[i + LEN[op] - 1]; }
+  });
+  return out;
+}
+
+const K = 0.5522847498;
+// Stamps: shapes that are put on the page with one tap. pts is the square they fill, r how they are turned (they stand upright on a turned page), w the width of the line
+export const STAMPS = { star: 0.05, check: 0.17, cross: 0.17 }; // and how wide that line is, for a square of 1
+const MARKS = {
+  star: [0, ...Array.from({ length: 10 }, (_, i) => { const a = -Math.PI / 2 + i * Math.PI / 5, r = i % 2 ? 0.205 : 0.47; return [0.5 + r * Math.cos(a), 0.525 + r * Math.sin(a)]; }).flatMap(([x, y], i) => (i ? [1, x, y] : [x, y])), 4],
+  check: [0, 0.12, 0.55, 1, 0.4, 0.84, 1, 0.88, 0.17],
+  cross: [0, 0.16, 0.16, 1, 0.84, 0.84, 0, 0.84, 0.16, 1, 0.16, 0.84],
+};
+function stampPath({ s, pts: [x0, y0, x1, y1], r = 0 }) {
+  const out = [], put = (a, b) => { const [u, v] = r === 90 ? [1 - b, a] : r === 180 ? [1 - a, 1 - b] : r === 270 ? [b, 1 - a] : [a, b]; out.push(x0 + (x1 - x0) * u, y0 + (y1 - y0) * v); };
+  eachOp(MARKS[s], (op, i) => { out.push(op); for (let k = 0; k < LEN[op]; k += 2) put(MARKS[s][i + k], MARKS[s][i + k + 1]); });
+  return out;
+}
+function shapePath(o) {
+  if (STAMPS[o.s]) return stampPath(o);
+  const p = o.pts;
+  if (o.s === "line") return [0, p[0], p[1], 1, p[2], p[3]];
+  if (o.s === "arrow") {
+    const a = Math.atan2(p[3] - p[1], p[2] - p[0]), len = Math.hypot(p[2] - p[0], p[3] - p[1]);
+    const size = Math.min(len * 0.6, 5 + o.w * 3.2);
+    const wing = t => [p[2] - size * Math.cos(a + t), p[3] - size * Math.sin(a + t)];
+    const [ax, ay] = wing(0.46), [bx, by] = wing(-0.46);
+    return [0, p[0], p[1], 1, p[2], p[3], 0, ax, ay, 1, p[2], p[3], 1, bx, by];
+  }
+  if (o.s === "rect") return [0, p[0], p[1], 1, p[2], p[1], 1, p[2], p[3], 1, p[0], p[3], 4];
+  if (o.s === "oval") {
+    const cx = (p[0] + p[2]) / 2, cy = (p[1] + p[3]) / 2, rx = Math.abs(p[2] - p[0]) / 2, ry = Math.abs(p[3] - p[1]) / 2;
+    return [0, cx + rx, cy, 3, cx + rx, cy + ry * K, cx + rx * K, cy + ry, cx, cy + ry, 3, cx - rx * K, cy + ry, cx - rx, cy + ry * K, cx - rx, cy, 3, cx - rx, cy - ry * K, cx - rx * K, cy - ry, cx, cy - ry, 3, cx + rx * K, cy - ry, cx + rx, cy - ry * K, cx + rx, cy, 4];
+  }
+  const out = [0, p[0], p[1]];
+  for (let i = 2; i < p.length; i += 2) out.push(1, p[i], p[i + 1]);
+  out.push(4);
+  return out;
+}
+function markPath(o) {
+  const out = [];
+  for (const q of o.q) {
+    if (o.m === "hl") out.push(0, q[0], q[1], 1, q[2], q[3], 1, q[4], q[5], 1, q[6], q[7], 4);
+    else { // a line along the bottom, or through the middle
+      const t = o.m === "ul" ? 0.96 : 0.56;
+      out.push(0, q[0] + (q[6] - q[0]) * t, q[1] + (q[7] - q[1]) * t, 1, q[2] + (q[4] - q[2]) * t, q[3] + (q[5] - q[3]) * t);
+    }
+  }
+  return out;
+}
+
+// What to paint for an object: { path, fill, stroke, width, cap, alpha, blend }
+export function paint(o) {
+  switch (o.k) {
+    case "pen": return o.s === "fountain"
+      ? { path: brush(o.pts, o.w, { thin: 0, even: false }), fill: o.c }
+      : { path: brush(o.pts, o.w, { size: o.w * 1.2, thin: 0.34, even: !!o.np }), fill: o.c };
+    case "hl": {
+      let path = [];
+      try { path = ribbon(o.pts || [], o.w || 1); } catch { path = []; }
+      return path.length ? { path, fill: o.c, ...(o.b === "n" ? { alpha: 0.42 } : { blend: "multiply" }) } : null;
+    }
+    case "mark": {
+      if (o.m === "hl") return { path: markPath(o), fill: o.c, ...(o.b === "n" ? { alpha: 0.42 } : { blend: "multiply" }) };
+      const q = o.q[0];
+      return { path: markPath(o), stroke: o.c, width: Math.max(0.7, Math.hypot(q[6] - q[0], q[7] - q[1]) * 0.07), cap: "butt" };
+    }
+    case "shape": return { path: shapePath(o), stroke: o.c, width: o.w, cap: "round", ...(o.s === "star" && { fill: o.c }), ...(o.f && { fill: o.f, fillAlpha: 0.22 }) };
+  }
+  return null;
+}
+export function drawOn(ctx, o, plain) {
+  const p = paint(o);
+  if (!p) return;
+  try {
+    ctx.save();
+    ctx.beginPath();
+    trace(ctx, p.path);
+    ctx.globalAlpha = p.alpha ?? 1;
+    if (p.blend && !plain) ctx.globalCompositeOperation = p.blend;
+    if (p.fill) { ctx.globalAlpha = p.fillAlpha ?? p.alpha ?? 1; ctx.fillStyle = p.fill; ctx.fill(); ctx.globalAlpha = p.alpha ?? 1; }
+    if (p.stroke) { ctx.strokeStyle = p.stroke; ctx.lineWidth = p.width; ctx.lineCap = p.cap; ctx.lineJoin = "round"; ctx.stroke(); }
+    ctx.restore();
+  } catch { ctx.restore(); }
+}
+
+// ---------- measuring ----------
+export const textHeight = o => (o.ln?.length || 1) * o.fs * LINE;
+export const boxHeight = o => (o.k === "text" && !o.rl ? textHeight(o) : o.ht);
+// Text boxes and pictures have their own orientation r (0, 90, 180, 270), so they stand upright on a rotated page.
+export function boxPoint(o, u, v) {
+  const c = o.r === 180 ? -1 : o.r ? 0 : 1, n = o.r === 90 ? 1 : o.r === 270 ? -1 : 0;
+  return [o.x + u * c - v * n, o.y + u * n + v * c];
+}
+export function boxInner(o, x, y) { // the other way: a point of the page, seen from the frame
+  const c = o.r === 180 ? -1 : o.r ? 0 : 1, n = o.r === 90 ? 1 : o.r === 270 ? -1 : 0, a = x - o.x, b = y - o.y;
+  return [a * c + b * n, b * c - a * n];
+}
+export function bounds(o) {
+  if (o.k === "text" || o.k === "img") {
+    const [ax, ay] = boxPoint(o, 0, 0), [bx, by] = boxPoint(o, o.wd, boxHeight(o));
+    return [Math.min(ax, bx), Math.min(ay, by), Math.max(ax, bx), Math.max(ay, by)];
+  }
+  let x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
+  const eat = (x, y) => { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; };
+  if (o.k === "mark") for (const q of o.q) for (let i = 0; i < 8; i += 2) eat(q[i], q[i + 1]);
+  else { const st = o.k === "pen" ? 3 : 2; for (let i = 0; i < o.pts.length; i += st) eat(o.pts[i], o.pts[i + 1]); }
+  const m = o.k === "mark" ? 0.8 : (o.w || 1) * (o.s === "fountain" ? 1.4 : 0.6) + (o.s === "arrow" ? 3 + o.w * 1.6 : 0) + 0.5;
+  return [x0 - m, y0 - m, x1 + m, y1 + m];
+}
+// How the things on a page lie on top of each other: pictures that belong to the paper, the text of the page, other pictures, highlights, everything else
+const level = o => (o.k === "img" ? (o.fx ? (o.bl ? 0 : 1) : 2) : o.fl ? 1.5 : o.k === "hl" || o.k === "mark" ? 3 : 4);
+export const stacked = list => [...list].sort((a, b) => level(a) - level(b) || a.z - b.z);
+export const union = list => list.reduce((a, b) => [Math.min(a[0], b[0]), Math.min(a[1], b[1]), Math.max(a[2], b[2]), Math.max(a[3], b[3])]);
+const inPoly = (x, y, p) => {
+  let inside = false;
+  for (let i = 0, j = p.length - 2; i < p.length; j = i, i += 2) if (p[i + 1] > y !== p[j + 1] > y && x < ((p[j] - p[i]) * (y - p[i + 1])) / (p[j + 1] - p[i + 1]) + p[i]) inside = !inside;
+  return inside;
+};
+function outlinePts(o) { // points of the drawn line, for hit tests
+  if (o.k === "pen") { const out = []; for (let i = 0; i < o.pts.length; i += 3) out.push(o.pts[i], o.pts[i + 1]); return out; }
+  if (o.k === "hl") return o.pts;
+  const p = o.pts;
+  if (o.s === "rect") return [p[0], p[1], p[2], p[1], p[2], p[3], p[0], p[3], p[0], p[1]];
+  if (o.s === "oval") { const out = []; const cx = (p[0] + p[2]) / 2, cy = (p[1] + p[3]) / 2; for (let a = 0; a <= 32; a++) out.push(cx + (p[2] - p[0]) / 2 * Math.cos(a * Math.PI / 16), cy + (p[3] - p[1]) / 2 * Math.sin(a * Math.PI / 16)); return out; }
+  if (o.s === "poly") return [...p, p[0], p[1]];
+  return p;
+}
+export function hit(o, x, y, r) {
+  const b = bounds(o);
+  if (x < b[0] - r || x > b[2] + r || y < b[1] - r || y > b[3] + r) return false;
+  if (o.k === "text" || o.k === "img" || STAMPS[o.s]) return true;
+  if (o.k === "mark") return o.q.some(q => inPoly(x, y, q) || [0, 2, 4, 6].some(i => segDist(x, y, q[i], q[i + 1], q[(i + 2) % 8], q[(i + 3) % 8]) < r));
+  const p = outlinePts(o), near = r + (o.w || 1) / 2;
+  if (p.length === 2) return Math.hypot(x - p[0], y - p[1]) < near;
+  for (let i = 0; i + 3 < p.length; i += 2) if (segDist(x, y, p[i], p[i + 1], p[i + 2], p[i + 3]) < near) return true;
+  return !!(o.k === "shape" && o.f && inPoly(x, y, p));
+}
+export function inLasso(o, poly) {
+  const b = bounds(o);
+  if (o.k === "text" || o.k === "img" || STAMPS[o.s]) return inPoly((b[0] + b[2]) / 2, (b[1] + b[3]) / 2, poly);
+  const pts = o.k === "mark" ? o.q.map(q => [(q[0] + q[4]) / 2, (q[1] + q[5]) / 2]).flat() : outlinePts(o);
+  let n = 0;
+  for (let i = 0; i < pts.length; i += 2) if (inPoly(pts[i], pts[i + 1], poly)) n++;
+  return n / (pts.length / 2) >= 0.6;
+}
+
+// ---------- moving and scaling: scale by k around (ox,oy), then shift ----------
+export function moved(o, dx, dy, k = 1, ox = 0, oy = 0) {
+  const X = x => ox + (x - ox) * k + dx, Y = y => oy + (y - oy) * k + dy;
+  const n = { ...o };
+  if (o.pts) { const st = o.k === "pen" ? 3 : 2; n.pts = o.pts.map((v, i) => (i % st === 0 ? X(v) : i % st === 1 ? Y(v) : v)); n.w = o.w * k; }
+  if (o.q) n.q = o.q.map(q => q.map((v, i) => (i % 2 ? Y(v) : X(v))));
+  if (o.k === "text") {
+    Object.assign(n, { x: X(o.x), y: Y(o.y), wd: o.wd * k, fs: o.fs * k });
+    if (o.fw) n.fw = o.fw * k;
+    if (o.rl && k !== 1) Object.assign(n, { ht: o.ht * k, st: o.st.map(([f, z, ...m]) => [f, r2(z * k), ...m]), rl: o.rl.map(([a, b, c, ...m]) => [r2(a * k), r2(b * k), r2(c * k), ...m]), rt: o.rt.map(b => ({ ...b, r: b.r.map(([t, st]) => [t, st.fs ? { ...st, fs: r2(st.fs * k) } : st]) })) });
+  }
+  if (o.k === "img") Object.assign(n, { x: X(o.x), y: Y(o.y), wd: o.wd * k, ht: o.ht * k, ...(o.cr && { cr: o.cr.map(v => v * k) }) });
+  return n;
+}
+
+// ---------- erasing part of a stroke: returns null (untouched) or the pieces that remain ----------
+export function eraseAt(o, ax, ay, bx, by, r) {
+  if (o.k !== "pen" && o.k !== "hl") return null;
+  const st = o.k === "pen" ? 3 : 2, p = heal(o.pts, st, o.w), near = r + o.w / 2;
+  const pieces = [];
+  let cur = [], cut = false;
+  const eat = (x, y, pr) => {
+    if (segDist(x, y, ax, ay, bx, by) < near) { cut = true; if (cur.length > st) pieces.push(cur); cur = []; }
+    else st === 3 ? cur.push(x, y, pr) : cur.push(x, y);
+  };
+  eat(p[0], p[1], p[2]);
+  for (let i = st; i < p.length; i += st) {
+    const x0 = p[i - st], y0 = p[i - st + 1], x1 = p[i], y1 = p[i + 1];
+    const steps = Math.min(64, Math.ceil(Math.hypot(x1 - x0, y1 - y0) / Math.max(0.6, r / 3)));
+    for (let t = 1; t <= steps; t++) eat(x0 + (x1 - x0) * t / steps, y0 + (y1 - y0) * t / steps, st === 3 ? p[i - 1] + (p[i + 2] - p[i - 1]) * t / steps : 0);
+  }
+  if (cur.length > st) pieces.push(cur);
+  return cut ? pieces.map(q => simplify(q, st, 0.05)) : null;
+}
+
+// ---------- fewer points, same line (Ramer-Douglas-Peucker) ----------
+export function simplify(p, st, tol) {
+  const n = p.length / st;
+  if (n < 4) return p;
+  const keep = new Uint8Array(n);
+  keep[0] = keep[n - 1] = 1;
+  const stack = [[0, n - 1]];
+  while (stack.length) {
+    const [a, b] = stack.pop();
+    let best = tol, at = -1;
+    for (let i = a + 1; i < b; i++) {
+      let d = segDist(p[i * st], p[i * st + 1], p[a * st], p[a * st + 1], p[b * st], p[b * st + 1]);
+      if (st === 3) d = Math.max(d, Math.abs(p[i * 3 + 2] - (p[a * 3 + 2] + (p[b * 3 + 2] - p[a * 3 + 2]) * (i - a) / (b - a))) * tol * 14); // keep pressure changes
+      if (d > best) { best = d; at = i; }
+    }
+    if (at > 0) { keep[at] = 1; stack.push([a, at], [at, b]); }
+  }
+  const out = [];
+  for (let i = 0; i < n; i++) if (keep[i]) for (let k = 0; k < st; k++) out.push(p[i * st + k]);
+  return out;
+}
+
+// ---------- hold the pen still at the end of a stroke: turn it into a clean shape ----------
+export function recognize(pts) { // pts: [x,y,...]
+  const n = pts.length / 2;
+  if (n < 6) return null;
+  let len = 0;
+  for (let i = 1; i < n; i++) len += Math.hypot(pts[i * 2] - pts[i * 2 - 2], pts[i * 2 + 1] - pts[i * 2 - 1]);
+  if (len < 14) return null;
+  const [x0, y0] = pts, x1 = pts[n * 2 - 2], y1 = pts[n * 2 - 1], gap = Math.hypot(x1 - x0, y1 - y0);
+  let off = 0;
+  for (let i = 0; i < n; i++) off = Math.max(off, segDist(pts[i * 2], pts[i * 2 + 1], x0, y0, x1, y1));
+  if (off < gap * 0.07 + 1) return { s: "line", pts: straight(x0, y0, x1, y1) };
+  if (gap > len * 0.22) return null;
+  let bx0 = 1e9, by0 = 1e9, bx1 = -1e9, by1 = -1e9, area = 0;
+  for (let i = 0; i < n; i++) {
+    const x = pts[i * 2], y = pts[i * 2 + 1], j = (i + 1) % n;
+    bx0 = Math.min(bx0, x); bx1 = Math.max(bx1, x); by0 = Math.min(by0, y); by1 = Math.max(by1, y);
+    area += x * pts[j * 2 + 1] - pts[j * 2] * y;
+  }
+  area = Math.abs(area) / 2;
+  const w = bx1 - bx0, ht = by1 - by0, box = w * ht;
+  const flat = [...pts, x0, y0];
+  const corners = simplify(flat, 2, Math.max(w, ht) * 0.09).slice(0, -2);
+  const c = corners.length / 2;
+  if (area / box > 0.87) return { s: "rect", pts: [bx0, by0, bx1, by1] };
+  if (c === 3 && area / box < 0.62) return { s: "poly", pts: corners };
+  if (area / box > 0.66 && area / box < 0.87) {
+    let err = 0;
+    for (let i = 0; i < n; i++) err += Math.abs(Math.hypot((pts[i * 2] - (bx0 + bx1) / 2) / (w / 2), (pts[i * 2 + 1] - (by0 + by1) / 2) / (ht / 2)) - 1);
+    if (err / n < 0.13) { if (Math.abs(w - ht) < 0.14 * Math.max(w, ht)) { const r = (w + ht) / 4, cx = (bx0 + bx1) / 2, cy = (by0 + by1) / 2; return { s: "oval", pts: [cx - r, cy - r, cx + r, cy + r] }; } return { s: "oval", pts: [bx0, by0, bx1, by1] }; }
+  }
+  return c >= 3 && c <= 6 ? { s: "poly", pts: corners } : null;
+}
+export function straight(x0, y0, x1, y1) { // snap nearly horizontal / vertical / 45 degree lines
+  const a = Math.atan2(y1 - y0, x1 - x0), step = Math.PI / 4, near = Math.round(a / step) * step, len = Math.hypot(x1 - x0, y1 - y0);
+  return Math.abs(a - near) < 0.07 ? [x0, y0, x0 + len * Math.cos(near), y0 + len * Math.sin(near)] : [x0, y0, x1, y1];
+}
+
+// ---------- pictures in boxes ----------
+// The same rectangle as a picture's own frame, for a picture turned by r
+export function frameOf([x0, y0, x1, y1], r) {
+  const side = r % 180 !== 0;
+  return { x: r === 90 || r === 180 ? x1 : x0, y: r === 180 || r === 270 ? y1 : y0, r, wd: side ? y1 - y0 : x1 - x0, ht: side ? x1 - x0 : y1 - y0 };
+}
+// Where a picture (ar = width / height) lies in its box: [left, top, width, height]. "w" and "h" use the full width or height of
+// the box, "all" shows the whole picture, "fill" leaves no gap.
+export function fitIn(wd, ht, ar, mode) {
+  const wide = [wd, wd / ar], high = [ht * ar, ht], whole = wd / ar <= ht ? wide : high;
+  const [w, h] = mode === "w" ? wide : mode === "h" ? high : mode === "all" ? whole : whole === wide ? high : wide;
+  return [(wd - w) / 2, (ht - h) / 2, w, h].map(r2);
+}
+export const fillMode = (wd, ht, ar) => (wd / ar >= ht ? "w" : "h"); // the one of the two that leaves no gap

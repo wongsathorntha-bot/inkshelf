@@ -4,8 +4,8 @@
 // on the page with all the others: adding it there makes the browser paint a part of the page again, and that must not happen between two letters.
 import { h, isWebKit } from "./util.js";
 import { isDark } from "./paper.js";
-import { trace } from "./objects.js?89";
-import { brush, ribbon } from "./stroke.js?89";
+import { trace } from "./objects.js?90";
+import { brush, ribbon } from "./stroke.js?90";
 
 const T = 256;      // the side of a tile
 const REST = 600;   // so long after the last line the ink dries, in milliseconds
