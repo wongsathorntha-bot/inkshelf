@@ -29,7 +29,7 @@ import { drawn, inWords, says } from "./signs.js";
 import { FACES, family } from "./type.js";
 import { flag, editTag, tagPdfs, choosePdfs } from "./tagging.js";
 
-export const VERSION = "5.8.7", NAME = "";
+export const VERSION = "5.8.8", NAME = "";
 export const HOME = "OVRA Drive"; // the library, with its folders
 const LOOSE = "Not in a folder"; // with all folders at the left: the PDFs beside the folders
 const narrow = () => innerWidth <= 700; // a phone: no sidebar
@@ -151,7 +151,10 @@ export class Shelf {
   }
   get #inArch() { return this.view === "archive" || (this.view.startsWith("f:") && lib.inArchive(this.view.slice(2))); }
   get #inLib() { return ["all", "device", "loose", "recent", "archive"].includes(this.view) || /^[ft]:/.test(this.view); }
-  #refresh() { this.#rail(); if (this.#inLib) this.#library(true); if (this.#inSet && !document.activeElement?.matches("select")) this.#settings(); } // a list that somebody has opened stays open
+  #refresh() { // while a PDF is open the library is covered. Building it then is what makes the pencil wait
+    if (this.pdfs?.front) return;
+    this.#rail(); if (this.#inLib) this.#library(true); if (this.#inSet && !document.activeElement?.matches("select")) this.#settings();
+  }
 
   // ---------- navigation ----------
   #rail() {

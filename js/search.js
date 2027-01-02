@@ -8,7 +8,7 @@ import { openPdf, split, baseId } from "./pdfdoc.js";
 import { files, first, packed, unpacked } from "./files.js";
 import { drive } from "./drive.js";
 import { parseQuery, matches, nameHits, pageHits, snippet } from "./text.js";
-import { idle, isIOS, toDataUrl, cleanName, Emitter } from "./util.js";
+import { idle, isIOS, toDataUrl, cleanName, Emitter, ink } from "./util.js";
 
 export const needsOcr = t => !t || t.replace(/\s/g, "").length < 12;
 
@@ -82,7 +82,7 @@ class Indexer extends Emitter {
     this.busy = { done: 0, total: list.length };
     this.emit("change");
     for (const d of list) {
-      if (this.#stop.signal.aborted || sync.fronts.size) break;
+      if (this.#stop.signal.aborted || sync.fronts.size || !ink.rests()) break;
       this.busy.name = d.name;
       this.emit("change");
       let pdf = null, temp = "";

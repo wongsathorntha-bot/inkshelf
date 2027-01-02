@@ -630,6 +630,8 @@ html.hz::before { content: ""; position: fixed; left: 0; top: 0; width: 2px; hei
 .zooming ~ .pop, .zooming .adder { opacity: 0; pointer-events: none; }
 .across.zooming .page:not(.held) { visibility: hidden; }
 .page .pdf { position: absolute; inset: 0; width: 100%; height: 100%; }
+.page canvas.inkflat { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+.page canvas.inkflat.high { mix-blend-mode: multiply; }
 .page .detail { position: absolute; }
 .page.broken::after { content: "This page could not be drawn"; position: absolute; inset: 0; display: grid; place-content: center; color: #5b667a; }
 .lay { display: none; position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; overflow: hidden; }

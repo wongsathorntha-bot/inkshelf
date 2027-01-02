@@ -986,23 +986,24 @@ export class Viewer extends Emitter {
     try { add(); } finally { this.#fresh = null; }
     return ids;
   }
-  settled(ids) { // ink that is dry now
+  settled(ids) { // ink that is dry now. The picture of the older lines stays: only the new line is added to it
+    const t0 = meter.on ? performance.now() : 0;
     const on = new Set();
     for (const id of ids) {
       const o = this.model.get(id), p = o && this.pages.find(q => q.key === o.p);
-      if (!p?.el) continue;
-      if (p.flatIds) this.#promote(p); // writing on this page: the shapes come back, so the new line joins them
-      if (p.nodes.has(id)) continue;
-      this.#draw(p, o);
+      if (!p?.el || o.gone || p.nodes.has(id)) continue;
+      if (p.flatIds && this.#flatKind(o) && this.#stamp(p, o)) { (p.recentIds ||= new Set()).add(id); if (p.recentIds.size >= 48) this.#mergeRecent(p); }
+      else this.#draw(p, o);
       on.add(p);
     }
     for (const p of on) { lit(p); if (p.tpl || p.pp) this.#slots(p); }
+    if (meter.on) meter.on.settled(performance.now() - t0);
   }
   changed(ids) {
     if (this.closed) return;
     if (this.wet.kept.length && !this.#fresh && ids.some(id => this.wet.has(id))) this.wet.dry();
     let structure = false;
-    const boxed = new Set();
+    const boxed = new Set(), later = new Set();
     for (const id of ids) {
       const o = this.model.objs.get(id);
       if (!o) continue;
@@ -1015,12 +1016,17 @@ export class Viewer extends Emitter {
         continue;
       }
       if (o.p) boxed.add(o.p);
-      for (const p of this.pages) if (p.flatIds?.has(id)) this.#promote(p);
+      let recent = false;
+      for (const p of this.pages) if (p.recentIds?.has(id)) { p.recentIds.delete(id); later.add(p); recent = true; }
+      if (!recent) for (const p of this.pages) if (p.flatIds?.has(id)) this.#promote(p); // an older line changed: the shapes come back, so it can be edited
       for (const p of this.pages) if (p.nodes?.has(id)) { p.nodes.get(id).remove(); p.nodes.delete(id); }
       if (o.gone || !o.p) continue;
       const p = this.pages.find(q => q.key === o.p);
-      if (p?.el) this.#draw(p, o);
+      if (!p?.el) continue;
+      if (p.flatIds && this.#flatKind(o)) { (p.recentIds ||= new Set()).add(o.id); if (!later.has(p) && !this.#stamp(p, o)) { p.recentIds.delete(o.id); this.#draw(p, o); } }
+      else this.#draw(p, o);
     }
+    for (const p of later) this.#restamp(p);
     if (structure) { this.relist(); this.#visible(); }
     for (const p of this.pages) if (p.el) { lit(p); if ((p.tpl || p.pp) && boxed.has(p.key)) this.#slots(p); }
     this.emit("ink", ids);
@@ -1028,16 +1034,17 @@ export class Viewer extends Emitter {
   // Many settled strokes are one picture, so a long page does not carry hundreds of shapes while it scrolls.
   // Writing, erasing or selecting on that page brings the shapes back.
   promote(p) { this.#promote(p); }
-  #promoteIds(ids) { for (const p of this.pages) if (p.flatIds && ids.some(id => p.flatIds.has(id))) this.#promote(p); }
+  #promoteIds(ids) { for (const p of this.pages) if (p.flatIds && ids.some(id => p.flatIds.has(id)) || p.recentIds && ids.some(id => p.recentIds.has(id))) this.#promote(p); }
   #flatKind(o) { return o.k === "pen" || o.k === "hl" || o.k === "mark"; }
   #asHighlight(o) { return (o.k === "hl" || o.k === "mark" && o.m === "hl") && o.b !== "n"; }
   #clearFlat(p) {
-    for (const c of p.flats || []) { c.remove(); c.width = c.height = 0; }
-    p.flats = p.flat = p.flatIds = null;
+    for (const c of [...(p.flats || []), p.recentPen, p.recentHigh]) if (c) { c.remove(); c.width = c.height = 0; }
+    p.flats = p.flat = p.flatIds = p.recentIds = p.recentPen = p.recentHigh = null;
+    p.flatScale = 0;
   }
   #promote(p) {
-    if (!p?.flatIds) return;
-    const ids = p.flatIds;
+    if (!p?.flatIds && !p.recentIds?.size) return;
+    const ids = new Set([...(p.flatIds || []), ...(p.recentIds || [])]);
     this.#clearFlat(p);
     if (!p.el) return;
     for (const o of this.model.onPage(p.key)) if (ids.has(o.id) && !o.gone && !p.nodes.has(o.id)) this.#draw(p, o);
@@ -1048,6 +1055,7 @@ export class Viewer extends Emitter {
     if (!p.el || !list.length) return;
     const edge = Math.max(p.dw, p.dh, 1), scale = Math.min(2, Math.max(p.s || 1, 0.75), 1600 / edge);
     if (p.dw * p.dh * scale * scale > 3.2e6) return; // bigger than this and the device closes the page
+    p.flatScale = scale;
     const highs = [], pens = [];
     for (const o of list) (this.#asHighlight(o) ? highs : pens).push(o);
     const sheet = (items, high) => {
@@ -1065,6 +1073,58 @@ export class Viewer extends Emitter {
     p.flats = made;
     p.flat = made[0] || null;
     p.flatIds = new Set(list.map(o => o.id));
+  }
+  #flatCanvas(p, high) {
+    const c = h(high ? "canvas.inkflat.high" : "canvas.inkflat"), scale = p.flatScale;
+    c.width = Math.max(1, Math.round(p.dw * scale));
+    c.height = Math.max(1, Math.round(p.dh * scale));
+    p.L.ink.el.before(c);
+    return c;
+  }
+  // The new line joins the picture of the recent lines. The older picture is not drawn again.
+  #stamp(p, o) {
+    if (!p.flatScale || !p.el) return false;
+    const high = this.#asHighlight(o), key = high ? "recentHigh" : "recentPen";
+    let c = p[key];
+    if (!c) {
+      c = p[key] = this.#flatCanvas(p, high);
+      if (high && p.recentPen) p.recentPen.before(c); // a highlight stays under the pen lines
+    }
+    const ctx = c.getContext("2d"), scale = p.flatScale, [a, b, c0, d, e, f] = p.M;
+    ctx.save();
+    ctx.setTransform(a * scale, b * scale, c0 * scale, d * scale, e * scale, f * scale);
+    drawOn(ctx, o, high);
+    ctx.restore();
+    return true;
+  }
+  #restamp(p) { // one of the recent lines was undone: draw those few again, not the whole page
+    for (const c of [p.recentPen, p.recentHigh]) if (c) { const x = c.getContext("2d"); x.setTransform(1, 0, 0, 1, 0, 0); x.clearRect(0, 0, c.width, c.height); }
+    if (!p.recentIds?.size || !p.flatScale) return;
+    const list = [];
+    for (const id of p.recentIds) { const o = this.model.get(id); if (o && !o.gone) list.push(o); }
+    list.sort((x, y) => (x.z || 0) - (y.z || 0));
+    for (const o of list) this.#stamp(p, o);
+  }
+  #mergeRecent(p) { // recent pen lines join the older pen picture. Highlights stay above the pens, so they are not moved under them
+    if (!p.recentIds?.size || !p.recentPen) return;
+    const ids = [];
+    for (const id of p.recentIds) { const o = this.model.get(id); if (o && !o.gone && !this.#asHighlight(o)) ids.push(id); }
+    if (ids.length < 48) return;
+    let dst = (p.flats || []).find(c => !c.classList.contains("high"));
+    if (!dst) {
+      dst = this.#flatCanvas(p, false);
+      const top = p.recentHigh || p.recentPen;
+      if (top) top.before(dst);
+      p.flats = [...(p.flats || []), dst];
+      if (!p.flat) p.flat = dst;
+    }
+    const ctx = dst.getContext("2d");
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.drawImage(p.recentPen, 0, 0);
+    const x = p.recentPen.getContext("2d");
+    x.setTransform(1, 0, 0, 1, 0, 0);
+    x.clearRect(0, 0, p.recentPen.width, p.recentPen.height);
+    for (const id of ids) { p.recentIds.delete(id); p.flatIds.add(id); }
   }
   #draw(p, o) {
     const el = this.node(o);

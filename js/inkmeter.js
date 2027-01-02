@@ -2,8 +2,8 @@
 // version in the settings is tapped seven times. While it is off, nothing is measured.
 import { h, meter } from "./util.js";
 import { db } from "./db.js";
-import { VERSION } from "./shelf.js?69";
-import { Wet } from "./wet.js?69";
+import { VERSION } from "./shelf.js?70";
+import { Wet } from "./wet.js?70";
 
 const mid = a => { const s = [...a].sort((x, y) => x - y); return s[s.length >> 1] || 0; }, at = (a, q) => { const s = [...a].sort((x, y) => x - y); return s[Math.min(s.length - 1, Math.floor(s.length * q))] || 0; }, n1 = x => x.toFixed(1);
 const MOST = 4000;
@@ -18,7 +18,7 @@ class Meter {
     this.timer = setInterval(() => this.show(), 500);
     this.screen(); // how often the screen shows a new picture
   }
-  reset() { Object.assign(this, { strokes: 0, events: 0, points: 0, twice: 0, time: 0, frames: [], late: [], work: [], off: [], guess: null, theirs: 0, own: 0, fine: 0, whole: 0, first: [], press: [1, 0], tilt: null, most: 0, since: 0, last: 0 }); this.show(); }
+  reset() { Object.assign(this, { strokes: 0, events: 0, points: 0, twice: 0, time: 0, frames: [], late: [], work: [], off: [], dry: [], guess: null, theirs: 0, own: 0, fine: 0, whole: 0, first: [], press: [1, 0], tilt: null, most: 0, since: 0, last: 0 }); this.show(); }
   screen() { const a = []; let last = 0; const tick = t => { if (last) a.push(t - last); last = t; if (a.length < 50) requestAnimationFrame(tick); else this.beat = mid(a); }; requestAnimationFrame(tick); }
   // ----- called by the pen -----
   writes(on) {
@@ -43,7 +43,7 @@ class Meter {
     if (g && g.line === line && T >= g.t) { let i = line.n - 1; while (i > 0 && line.t[i - 1] >= g.t) i--; const a = Math.max(0, i - 1), u = line.t[i] > line.t[a] ? (g.t - line.t[a]) / (line.t[i] - line.t[a]) : 1, x = line.raw[a * 3] + (line.raw[i * 3] - line.raw[a * 3]) * u, y = line.raw[a * 3 + 1] + (line.raw[i * 3 + 1] - line.raw[a * 3 + 1]) * u; push(this.off, [Math.hypot(g.x - x, g.y - y) / px, Math.hypot(g.x0 - x, g.y0 - y) / px]); this.guess = null; }
     if (more?.length) { theirs ? this.theirs++ : this.own++; this.guess ||= { line, t: T + 16, x: more.at(-3), y: more.at(-2), x0: line.raw.at(-3), y0: line.raw.at(-2) }; }
   }
-  // ----- shown -----
+  settled(ms) { push(this.dry, ms); }
   text() {
     const s = this.time / 1000 || 1e9, beat = this.beat || 16.7, f = this.frames, lost = f.reduce((n, x) => n + Math.max(0, Math.round(x / beat) - 1), 0), r = window.inkshelf?.reader, v = r?.view, all = [...document.querySelectorAll("canvas")], mb = all.reduce((n, c) => n + c.width * c.height * 4, 0) / 1e6, ua = /Version\/([\d.]+)/.exec(navigator.userAgent)?.[1], m = performance.memory;
     return [
@@ -59,6 +59,7 @@ class Meter {
       `Picture every ${n1(mid(f))} ms, 95%: ${n1(at(f, 0.95))}, worst ${n1(at(f, 1))}`,
       `Pictures missed ${lost} of ${f.length + lost}`,
       `Drawing ${n1(mid(this.work))} ms, 95%: ${n1(at(this.work, 0.95))}`,
+      `Ink settles ${n1(mid(this.dry))} ms, 95%: ${n1(at(this.dry, 0.95))}`,
       `Point to drawn ${n1(mid(this.late))} ms, 95%: ${n1(at(this.late, 0.95))}`,
       `First dot ${n1(mid(this.first))} ms`,
       `Memory ${m ? `${(m.usedJSHeapSize / 1e6).toFixed(0)} MB` : "not told by Safari"}, canvases ${all.length}, ${mb.toFixed(0)} MB`,

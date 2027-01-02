@@ -7,7 +7,7 @@ import { auth } from "./auth.js";
 import { openPdf, baseId } from "./pdfdoc.js";
 import { files } from "./files.js";
 import { dialog } from "./ui.js";
-import { h, Emitter, fmtBytes, cleanName, isIOS } from "./util.js";
+import { h, Emitter, fmtBytes, cleanName, isIOS, ink } from "./util.js";
 
 // dpi: on a page as large as A4, whatever size the page says it has (a page made of a photo says it is 1.4 m wide)
 const LEVELS = { small: { dpi: 150, quality: 0.72 }, mid: { dpi: 120, quality: 0.56, bare: true }, tiny: { dpi: 100, quality: 0.42, bare: true } };
@@ -146,7 +146,7 @@ class Shrinker extends Emitter {
     if (this.running || this.#job) return;
     this.running = true;
     try {
-      for (const tried = new Set(); !sync.fronts.size && !this.#job; ) {
+      for (const tried = new Set(); !sync.fronts.size && !this.#job && ink.rests(); ) {
         const doc = (mine?.shrink && !tried.has(mine) && mine) || [...lib.docs.values()].find(d => d.shrink && !tried.has(d) && !d.trash && !d.readOnly && !d.stale && (d.has || (auth.connected && navigator.onLine !== false)));
         if (!doc) break;
         tried.add(doc);
