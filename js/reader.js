@@ -88,9 +88,12 @@ export class Reader {
       if (doc.shrink && !doc.readOnly) await this.#smallerFirst();
       if (this.closed) return;
       this.wait.querySelector("p").textContent = "Opening";
-      const model = await lib.model(doc), lost = () => lib.save(doc, { has: false });
-      this.pdf = await openPdf(source || files.open(doc.base), { onlost: () => { lost(); this.say("The copy of this PDF on this device was removed by the system.", { action: "Download again", ms: 60000, run: () => this.#reload() }); }, askPassword: wrong => askText("This PDF is locked", { type: "password", label: wrong ? "That password was not right. Try again." : "Password", yes: "Open" }) }).catch(e => { if (e.name === "MissingFile" && doc.driveId) lost(); throw e; });
+      const model = await lib.model(doc), opened = source?.key || doc.base?.key;
+      const gone = () => { if (!doc.base?.key || doc.base.key === opened) lib.save(doc, { has: false }); };
+      this.pdf = await openPdf(source || files.open(doc.base), { onlost: () => { if (doc.has && doc.base?.key && doc.base.key !== opened) { this.say("A newer copy has arrived.", { action: "Load it", ms: 60000, run: () => this.#reload() }); return; } gone(); this.say("The copy of this PDF on this device was removed by the system.", { action: "Download again", ms: 60000, run: () => this.#reload() }); }, askPassword: wrong => askText("This PDF is locked", { type: "password", label: wrong ? "That password was not right. Try again." : "Password", yes: "Open" }) }).catch(e => { if (e.name === "MissingFile" && doc.driveId) gone(); throw e; });
       if (this.closed) return this.pdf.close();
+      this.fileKey = opened;
+      files.hold(this.fileKey);
       this.model = model;
       this.key = doc.base.key; // which file this is: a newer version has another one
       sync.fronts.set(doc.id, this.pdf);
@@ -237,6 +240,7 @@ export class Reader {
     await sync.still(doc);
     if (sync.open.get(doc.id) === pdf) sync.open.delete(doc.id);
     pdf.close();
+    await files.release(this.fileKey);
     lib.release(doc);
     sync.kick();
   }

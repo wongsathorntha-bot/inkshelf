@@ -29,7 +29,7 @@ import { drawn, inWords, says } from "./signs.js";
 import { FACES, family } from "./type.js";
 import { flag, editTag, tagPdfs, choosePdfs } from "./tagging.js";
 
-export const VERSION = "5.9.4", NAME = "";
+export const VERSION = "5.9.5", NAME = "";
 export const HOME = "OVRA Drive"; // the library, with its folders
 const LOOSE = "Not in a folder"; // with all folders at the left: the PDFs beside the folders
 const narrow = () => innerWidth <= 700; // a phone: no sidebar
@@ -228,7 +228,7 @@ export class Shelf {
     const { style } = this.rail.parentNode;
     if (w) { w = Math.round(Math.min(Math.max(190, w), innerWidth * 0.5)); style.setProperty("--rail", `${w}px`); } else style.removeProperty("--rail");
     if (keep) settings.set("sideWide", w);
-    this._win?.();
+    const s = this.#spot(); this._win?.(true); this.#back(s); this._win?.();
   }
   #widen(e) {
     if (e.button) return;
@@ -314,7 +314,7 @@ export class Shelf {
     return docs.sort(by[settings.sort] || by.opened);
   }
   #library(keep) {
-    const top = keep ? this.main.scrollTop : 0, place = this.view.startsWith("f:") ? this.view.slice(2) : "", folder = lib.folders.get(place), tag = this.view.startsWith("t:") ? tags.get(this.view.slice(2)) : null, recent = this.view === "recent", device = this.view === "device" || !!tag || recent; // device: PDFs from all folders in one list
+    const spot = keep ? this.#spot() : null, top = keep ? this.main.scrollTop : 0, place = this.view.startsWith("f:") ? this.view.slice(2) : "", folder = lib.folders.get(place), tag = this.view.startsWith("t:") ? tags.get(this.view.slice(2)) : null, recent = this.view === "recent", device = this.view === "device" || !!tag || recent; // device: PDFs from all folders in one list
     if ((place && !lib.place(place)) || (this.view.startsWith("t:") && !tag) || (this.view === "loose" && !settings.side)) return this.show("all");
     const arch = this.#inArch, put = lib.archive, tree = lib.tree(), { kids, total } = tree, side = settings.side && !device && !arch && (kids.get("").length > 0 || narrow()), loose = this.view === "loose", bare = side && !!place && !tree.docs.get(place).length && total.get(place) > 0; // bare: it has only folders in it
     const deep = !device && !loose && !arch && (settings.flat || bare || (side && !place));
@@ -347,9 +347,25 @@ export class Shelf {
     else if (device || loose || !kids.get(place).length) parts.push(this.#empty(place));
     else parts.push(h("p.empty", total.get(place) ? "The PDFs are in the folders above." : "No PDFs here yet."));
     fill(this.main, ...parts);
-    this.main.scrollTop = top;
-    if (!this._scroll) { this._scroll = true; this.main.addEventListener("scroll", () => this._win?.(), { passive: true }); addEventListener("resize", () => this._win?.()); }
-    this._win?.();
+    if (!this._scroll) {
+      this._scroll = true;
+      this.main.addEventListener("scroll", () => this._win?.(), { passive: true });
+      addEventListener("resize", () => { const s = this.#spot(); this._win?.(true); this.#back(s); this._win?.(); });
+    }
+    if (this._win) { this._win(true); this.#back(spot, top); this._win(); }
+    else this.main.scrollTop = top;
+  }
+  // Which PDF is at the top of the window, and how far into its row the scroll sits
+  #spot() {
+    const docs = this._docs, box = this._box;
+    if (!docs?.length || !box?.isConnected) return null;
+    const y = this.main.scrollTop - box.offsetTop, cols = this._cols || 1, row = this._row || 1;
+    const i = Math.max(0, Math.min(docs.length - 1, Math.floor(Math.max(0, y) / row) * cols));
+    return { id: docs[i].id, off: y - Math.floor(i / cols) * row };
+  }
+  #back(spot, fallback = 0) {
+    if (spot && this._at?.has(spot.id) && this._box) this.main.scrollTop = Math.max(0, this._box.offsetTop + Math.floor(this._at.get(spot.id) / this._cols) * this._row + spot.off);
+    else this.main.scrollTop = fallback;
   }
   // A long library keeps only the rows on screen, plus a few just outside it. The rest are not built.
   #window(docs) {
@@ -357,7 +373,7 @@ export class Shelf {
     box.style.position = "relative";
     const at = new Map(docs.map((d, i) => [d.id, i]));
     let cols = 1, row = grid ? 320 : 64, wide = 0;
-    const paint = () => {
+    const paint = (prep) => {
       if (!box.isConnected) return;
       const w = box.clientWidth || this.main.clientWidth;
       const next = grid ? (narrow() ? 2 : Math.max(1, Math.floor(w / 158))) : 1;
@@ -371,22 +387,25 @@ export class Shelf {
         if (!row) row = grid ? 320 : 64;
         probe.style.cssText = "";
       }
-      const n = docs.length, rows = Math.ceil(n / cols), viewTop = box.offsetTop, top = this.main.scrollTop, hgt = this.main.clientHeight || 700;
+      const n = docs.length, rows = Math.ceil(n / cols);
       box.style.height = `${rows * row - (grid ? 20 : 0)}px`;
+      this._at = at; this._box = box; this._cols = cols; this._row = row; this._docs = docs;
+      if (prep) return;
+      const viewTop = box.offsetTop, top = this.main.scrollTop, hgt = this.main.clientHeight || 700;
       const a = Math.max(0, Math.floor((top - viewTop) / row) - 3) * cols;
       const b = Math.min(n, Math.ceil((top - viewTop + hgt) / row + 3) * cols);
       const keep = new Set();
       for (let i = a; i < b; i++) {
         const el = this.#same(docs[i], grid ? this.#tile : this.#row), c = i % cols, r = Math.floor(i / cols);
-        el.style.position = "absolute";
-        el.style.top = `${r * row}px`;
-        el.style.left = grid ? `${c / cols * 100}%` : "0";
-        el.style.width = grid ? `${100 / cols}%` : "100%";
+        const topPx = `${r * row}px`, left = grid ? `${c / cols * 100}%` : "0", width = grid ? `${100 / cols}%` : "100%";
+        if (el.style.position !== "absolute") el.style.position = "absolute";
+        if (el.style.top !== topPx) el.style.top = topPx;
+        if (el.style.left !== left) el.style.left = left;
+        if (el.style.width !== width) el.style.width = width;
         keep.add(el);
-        box.append(el);
+        if (el.parentNode !== box) box.append(el);
       }
       for (const c of [...box.children]) if (!keep.has(c)) c.remove();
-      this._at = at; this._box = box; this._cols = cols; this._row = row;
     };
     this._win = paint;
     return box;
@@ -678,6 +697,7 @@ export class Shelf {
     if (old?.look === look) { old.el.style.cssText = ""; return old.el; }
     const el = make.call(this, d);
     this.#kept.set(d.id, { look, el });
+    if (this.#kept.size > 240) for (const [id, v] of this.#kept) { if (this.#kept.size <= 180) break; if (!v.el.isConnected) this.#kept.delete(id); }
     return el;
   }
   #tile(d) {

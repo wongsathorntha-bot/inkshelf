@@ -63,9 +63,14 @@ class Stored {
   }
 }
 const alone = u8 => (u8.byteLength === u8.buffer.byteLength ? u8.buffer : u8.slice().buffer);
+const held = new Map(); // key -> how many open readers still need this file
+const later = new Set(); // delete these once the last reader lets go
 
 export const files = {
   open: base => new Stored(base.key, base.size),
+  hold(key) { if (key) held.set(key, (held.get(key) || 0) + 1); },
+  release(key) { if (!key || !held.has(key)) return Promise.resolve(); const n = held.get(key) - 1; if (n > 0) { held.set(key, n); return Promise.resolve(); } held.delete(key); return later.delete(key) ? files.remove(key) : Promise.resolve(); },
+  using: key => (held.get(key) || 0) > 0,
   // Copies a source onto this device. Returns the key that finds it again.
   async save(src, { size = src.size, onProgress, signal } = {}) {
     const key = `${Date.now().toString(36)}-${uid(6)}`;
@@ -87,12 +92,12 @@ export const files = {
   },
   // For a file that arrives in finished pieces of 1 MB
   writer() { const key = `${Date.now().toString(36)}-${uid(6)}`; return { key, put: (i, buf) => db.put("files", [key, i], buf) }; },
-  async remove(key) { if (key) await db.del("files", IDBKeyRange.bound([key], [key, []])); },
+  async remove(key) { if (!key) return; if (held.get(key)) { later.add(key); return; } await db.del("files", IDBKeyRange.bound([key], [key, []])); },
   // Takes away pieces that no PDF uses any more (the app was closed in the middle of a download). Resolves with the files that are complete here
   async tidy(used) { // used: key -> size
     const have = new Map();
     for (const [key] of await db.keys("files")) have.set(key, (have.get(key) || 0) + 1);
-    for (const key of have.keys()) if (!used.has(key) && Date.now() - parseInt(key, 36) > 3600e3) await files.remove(key);
+    for (const key of have.keys()) if (!used.has(key) && !held.get(key) && Date.now() - parseInt(key, 36) > 3600e3) await files.remove(key);
     return new Set([...used].filter(([key, size]) => have.get(key) >= Math.ceil(size / PIECE)).map(x => x[0]));
   },
 };
