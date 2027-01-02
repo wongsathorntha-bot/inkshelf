@@ -121,6 +121,11 @@ export const isWebKit = /AppleWebKit/.test(navigator.userAgent) && !/Chrom(e|ium
 // When somebody writes, and when that was the last time: work that can wait does so
 export const ink = { down: false, at: -1e9, until: 0, rests: (ms = 1200) => !ink.down && performance.now() - ink.at > ms && performance.now() >= ink.until, calm(ms = 450) { ink.until = Math.max(ink.until, performance.now() + ms); }, async pause(most = 15000) { const t = performance.now(); while (!ink.rests(500) && !document.hidden && performance.now() - t < most) await new Promise(r => setTimeout(r, 200)); } };
 export const meter = { on: null }; // measures the pen, for whoever works on it: see inkmeter.js
+let beat = 16.7; // milliseconds between the pictures we actually get, not the rate a screen claims
+export function noteBeat(dt) { if (dt > 4 && dt < 40) beat = beat * 0.82 + dt * 0.18; }
+export const frameBeat = () => beat;
+export const frameGap = () => Math.round(Math.min(12, Math.max(6, beat * 0.55))); // how soon the next stroke may be drawn
+export const paintSlice = () => Math.round(Math.min(12, Math.max(4, beat * 0.5))); // how long one piece of a page may draw
 // The same as gzJSON(json) for the notes of a PDF, { v, objs: [...] }, in small steps: thousands of lines at once would stop the pen for a moment
 export async function gzInk({ objs, ...rest }) {
   const parts = [`${JSON.stringify(rest).slice(0, -1)},"objs":[`];
@@ -133,13 +138,14 @@ export async function gzInk({ objs, ...rest }) {
 }
 export const isTouch = matchMedia("(pointer: coarse)").matches || navigator.maxTouchPoints > 1;
 // Safari paints the page at 60 Hz even on a 120 Hz iPhone Pro or iPad Pro. A tiny moving layer is enough for the screen to run at its full rate, and only while the pencil or a pinch needs it.
-let hzWant = false, hzOff = 0;
+let hzWant = false, hzOff = 0, hzTick = 0, hzLast = 0;
+const hzSample = t => { if (!hzWant) { hzTick = 0; hzLast = 0; return; } if (hzLast) noteBeat(t - hzLast); hzLast = t; hzTick = requestAnimationFrame(hzSample); };
 export function fastScreen(on) {
   if (!isIOS || !isWebKit || matchMedia("(prefers-reduced-motion: reduce)").matches) return;
-  if (on) { clearTimeout(hzOff); hzWant = true; document.documentElement.classList.add("hz"); return; }
+  if (on) { clearTimeout(hzOff); hzWant = true; document.documentElement.classList.add("hz"); if (!hzTick) hzTick = requestAnimationFrame(hzSample); return; }
   if (!hzWant) return;
   clearTimeout(hzOff);
-  hzOff = setTimeout(() => { hzWant = false; document.documentElement.classList.remove("hz"); }, 500);
+  hzOff = setTimeout(() => { hzWant = false; cancelAnimationFrame(hzTick); hzTick = 0; hzLast = 0; document.documentElement.classList.remove("hz"); }, 500);
 }
 export const isTablet = matchMedia("(pointer: coarse)").matches; // or a phone: fingers are what it is made for, unlike a computer whose screen can be touched too
 export const isPhone = isTablet && Math.min(screen.width, screen.height) < 600;

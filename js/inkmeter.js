@@ -1,6 +1,6 @@
 // For whoever works on the pen: how fast the points come, how evenly the pictures follow, how late the ink is. Nobody sees it unless the line with the
 // version in the settings is tapped seven times. While it is off, nothing is measured.
-import { h, meter } from "./util.js";
+import { h, meter, frameBeat } from "./util.js";
 import { db } from "./db.js";
 import { VERSION } from "./shelf.js?70";
 import { Wet } from "./wet.js?70";
@@ -18,7 +18,7 @@ class Meter {
     this.timer = setInterval(() => this.show(), 500);
     this.screen(); // how often the screen shows a new picture
   }
-  reset() { Object.assign(this, { strokes: 0, events: 0, points: 0, twice: 0, time: 0, frames: [], late: [], work: [], off: [], dry: [], guess: null, theirs: 0, own: 0, fine: 0, whole: 0, first: [], press: [1, 0], tilt: null, most: 0, since: 0, last: 0 }); this.show(); }
+  reset() { Object.assign(this, { strokes: 0, events: 0, points: 0, twice: 0, time: 0, frames: [], late: [], work: [], off: [], dry: [], rub: [], guess: null, theirs: 0, own: 0, fine: 0, whole: 0, first: [], press: [1, 0], tilt: null, most: 0, since: 0, last: 0 }); this.show(); }
   screen() { const a = []; let last = 0; const tick = t => { if (last) a.push(t - last); last = t; if (a.length < 50) requestAnimationFrame(tick); else this.beat = mid(a); }; requestAnimationFrame(tick); }
   // ----- called by the pen -----
   writes(on) {
@@ -44,13 +44,15 @@ class Meter {
     if (more?.length) { theirs ? this.theirs++ : this.own++; this.guess ||= { line, t: T + 16, x: more.at(-3), y: more.at(-2), x0: line.raw.at(-3), y0: line.raw.at(-2) }; }
   }
   settled(ms) { push(this.dry, ms); }
+  rubbed(ms) { push(this.rub, ms); }
   text() {
-    const s = this.time / 1000 || 1e9, beat = this.beat || 16.7, f = this.frames, lost = f.reduce((n, x) => n + Math.max(0, Math.round(x / beat) - 1), 0), r = window.inkshelf?.reader, v = r?.view, all = [...document.querySelectorAll("canvas")], mb = all.reduce((n, c) => n + c.width * c.height * 4, 0) / 1e6, ua = /Version\/([\d.]+)/.exec(navigator.userAgent)?.[1], m = performance.memory;
+    const s = this.time / 1000 || 1e9, writing = this.frames.length > 8 ? mid(this.frames) : 0, beat = writing || this.beat || frameBeat(), f = this.frames, lost = f.reduce((n, x) => n + Math.max(0, Math.round(x / beat) - 1), 0), r = window.inkshelf?.reader, v = r?.view, all = [...document.querySelectorAll("canvas")], mb = all.reduce((n, c) => n + c.width * c.height * 4, 0) / 1e6, ua = /Version\/([\d.]+)/.exec(navigator.userAgent)?.[1], m = performance.memory, on = v ? v.pages.reduce((n, p) => n + (p.el ? 1 : 0), 0) : 0;
     return [
       `OVRA ${VERSION}  ${ua ? `Safari ${ua}` : /Chrome\/(\d+)/.exec(navigator.userAgent)?.[0] || ""}  ${matchMedia("(display-mode: standalone)").matches ? "installed app" : "browser"}`,
-      `Screen ${Math.round(1000 / beat)} Hz, ${innerWidth} x ${innerHeight} x ${devicePixelRatio}`,
+      `Screen ${Math.round(1000 / beat)} Hz${writing ? " while writing" : this.beat ? " at start" : ""}, ${innerWidth} x ${innerHeight} x ${devicePixelRatio}`,
       `Ink on ${Wet.whole ? "one canvas as large as the screen (as before)" : "small tiles"}`,
       `Lines written ${this.strokes}, on this page ${v ? r.model.onPage(v.pages[v.current]?.key).length : 0}`,
+      v ? `Pages on screen ${on} of ${v.pages.length}` : "",
       "MEASURED",
       `Events ${n1(this.events / s)}/s, points ${n1(this.points / s)}/s`,
       `Points in one event: up to ${this.most}, came twice: ${this.twice}`,
@@ -60,13 +62,14 @@ class Meter {
       `Pictures missed ${lost} of ${f.length + lost}`,
       `Drawing ${n1(mid(this.work))} ms, 95%: ${n1(at(this.work, 0.95))}`,
       `Ink settles ${n1(mid(this.dry))} ms, 95%: ${n1(at(this.dry, 0.95))}`,
+      this.rub.length ? `Erase ${n1(mid(this.rub))} ms, 95%: ${n1(at(this.rub, 0.95))}` : "",
       `Point to drawn ${n1(mid(this.late))} ms, 95%: ${n1(at(this.late, 0.95))}`,
       `First dot ${n1(mid(this.first))} ms`,
       `Memory ${m ? `${(m.usedJSHeapSize / 1e6).toFixed(0)} MB` : "not told by Safari"}, canvases ${all.length}, ${mb.toFixed(0)} MB`,
       "ESTIMATED",
       `Pencil to light about ${n1(mid(this.late) + beat)} to ${n1(mid(this.late) + 2 * beat)} ms`,
       `Look-ahead: ${this.theirs ? "by the browser" : this.own ? "by InkShelf" : "none"}${this.off.length ? `, off by ${n1(mid(this.off.map(x => x[0])))} px, without it ${n1(mid(this.off.map(x => x[1])))} px` : ""}`,
-    ].join("\n");
+    ].filter(Boolean).join("\n");
   }
   show() { if (!this.down) this.out.textContent = this.text(); } // not while somebody writes: that would be measured too
   end() { clearInterval(this.timer); this.el.remove(); }

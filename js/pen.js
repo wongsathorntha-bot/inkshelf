@@ -1,5 +1,5 @@
 // Everything the pencil, fingers and mouse do on the page.
-import { Emitter, h, uid, clamp, isTouch, isIOS, isWebKit, meter } from "./util.js";
+import { Emitter, h, uid, clamp, isTouch, isIOS, isWebKit, meter, frameGap } from "./util.js";
 import { db, settings } from "./db.js";
 import { packed, unpacked } from "./files.js";
 import { STAMPS, paint, bounds, union, hit, inLasso, moved, eraseAt, simplify, recognize, straight, stacked, frameOf, boxPoint, fitIn, fillMode } from "./objects.js?70";
@@ -57,20 +57,21 @@ export const palmed = () => performance.now() - pencilAt < 450; // the tip was j
 // On iPad the pencil reports far more often than the screen can show, and each paint has to finish before the next one starts.
 // Painting once straight away, then at most once a frame, keeps the ink on the tip instead of a queue of pictures behind it.
 function follow(draw) {
-  let frame = 0, busy = false, wait = false, last = 0;
+  let frame = 0, busy = false, wait = false, last = 0, timed = false;
+  const stop = () => { if (timed) clearTimeout(frame); else cancelAnimationFrame(frame); frame = 0; };
   const run = () => { frame = 0; if (wait) { wait = false; soon(); } };
   const soon = () => {
     if (isIOS) {
-      const now = performance.now();
-      if (busy || now - last < 8) { wait = true; if (!frame) frame = setTimeout(run, busy ? 8 : Math.max(0, 8 - (now - last))); return; } // the next picture in 8 ms, not on the next 60 Hz refresh
+      const now = performance.now(), gap = frameGap();
+      if (busy || now - last < gap) { wait = true; if (!frame) { timed = true; frame = setTimeout(run, busy ? gap : Math.max(0, gap - (now - last))); } return; }
       last = now;
     }
-    if (busy) { wait = true; if (!frame) frame = requestAnimationFrame(run); return; }
+    if (busy) { wait = true; if (!frame) { timed = false; frame = requestAnimationFrame(run); } return; }
     busy = true;
     try { draw(); } finally { busy = false; }
-    if (wait && !frame) { wait = false; frame = isIOS ? setTimeout(run, 8) : requestAnimationFrame(run); }
+    if (wait && !frame) { wait = false; timed = isIOS; frame = isIOS ? setTimeout(run, frameGap()) : requestAnimationFrame(run); }
   };
-  soon.cancel = () => { if (isIOS) clearTimeout(frame); else cancelAnimationFrame(frame); frame = 0; wait = false; };
+  soon.cancel = () => { stop(); wait = false; };
   return soon;
 }
 
@@ -801,9 +802,10 @@ export class Pen extends Emitter {
       move: evs => { for (const ev of evs) go(ev.clientX, ev.clientY); frame ||= requestAnimationFrame(draw); },
       up: () => {
         cancelAnimationFrame(frame);
-        const changes = [];
+        const t0 = performance.now(), changes = [];
         for (const [id, parts] of left) { changes.push({ id, to: null }); for (const { g, ...q } of parts) changes.push({ id: uid(), to: q }); }
         this.model.apply(changes);
+        meter.on?.rubbed?.(performance.now() - t0);
         v.clearLive();
       },
       cancel: () => { cancelAnimationFrame(frame); v.ghost([...left.keys()], false); },

@@ -6,7 +6,7 @@
 // Several pages can be seen at once: two beside each other (1 x 2), or four (2 x 2). Then a column has rows of two pages, and a slot
 // holds two or four. Such a group of pages shares its place along the way (slot, span).
 import { Wet } from "./wet.js?70";
-import { Emitter, h, s, clamp, debounce, idle, ink, meter, isTouch, isIOS, isWebKit, fastScreen } from "./util.js";
+import { Emitter, h, s, clamp, debounce, idle, ink, meter, isTouch, isIOS, isWebKit, fastScreen, noteBeat, paintSlice } from "./util.js";
 import { paint, svgD, drawOn, boxHeight, boxInner, bounds, hit, stacked, NOTE_FONT, LINE, BASE } from "./objects.js?70";
 import { paper, boxes, notes, ruled, isDark, toneOf } from "./paper.js";
 import { icon } from "./ui.js";
@@ -52,6 +52,9 @@ export class Viewer extends Emitter {
   #geo = new Map();
   #typed = new WeakMap(); // the same for pages to type on
   #small = new Map(); // page key -> a small picture of a page seen before, shown until the page is drawn again
+  #live = new Set(); // pages that are on the screen: scrolling must not look at the rest of the book
+  #loose = null; // page numbers whose pictures can be dropped once nothing shows them
+  #dropAt = 0;
 
   constructor(host, { pdf, model, picture, text, flow = "y", up = 1, full = false, lock = false, fits = "page" }) {
     super();
@@ -148,6 +151,7 @@ export class Viewer extends Emitter {
   close() {
     this.closed = true;
     clearTimeout(this.#calm);
+    clearTimeout(this.#dropAt);
     this.wet.close();
     this.#peek.cancel();
     this.halt();
@@ -702,7 +706,7 @@ export class Viewer extends Emitter {
     const a = (this.joined && this.pages[p.i - 1]) || p, b = (this.joined && this.pages[p.i + 1]) || p;
     return [p.left, a.top, p.left + p.dw * p.s, b.top + b.dh * b.s];
   }
-  #mates(p) { const i = this.first(this.pages.indexOf(p)); return i < 0 ? [p] : this.pages.slice(i, i + this.group); } // the pages that belong together with p
+  #mates(p) { const i = this.pages[p.i] === p ? this.first(p.i) : this.pages.indexOf(p); return i < 0 ? [p] : this.pages.slice(i, i + this.group); } // the pages that belong together with p
   fromDisplay(p, dx, dy) { return p.rot === 90 ? [dy, p.h - dx] : p.rot === 180 ? [p.w - dx, p.h - dy] : p.rot === 270 ? [p.w - dy, dx] : [dx, dy]; }
   toDisplay(p, x, y) { const [a, b, c, d, e, f] = p.M; return [a * x + c * y + e, b * x + d * y + f]; }
   toSheet(p, x, y) { const [dx, dy] = this.toDisplay(p, x, y); return [p.left + dx * p.s, p.top + dy * p.s]; }
@@ -738,6 +742,7 @@ export class Viewer extends Emitter {
     requestAnimationFrame(now => {
       ink.calm(420);
       const v = this.along, q = this.#seenAt, dt = now - q.t;
+      if (q.t) noteBeat(dt);
       this.#speed = dt > 0 && dt < 120 ? this.#speed * 0.6 + (v - q.v) / dt * 0.4 : 0;
       this.#seenAt = { t: now, v };
       this.#ticking = false;
@@ -753,7 +758,7 @@ export class Viewer extends Emitter {
     const over = room * (zoomed ? 0.35 : long ? 1 - Math.max(0, go) * 0.7 - Math.min(0, go) * 0.8 : 0.6), under = room * (zoomed ? 0.45 : long ? 1 + Math.max(0, go) * 0.8 + Math.min(0, go) * 0.7 : 0.6), far = room * (zoomed ? 0.75 : long ? 2.4 : 1.5);
     const from = this.indexAt(a - over), want = new Set();
     for (let i = from; i < this.pages.length && this.pages[i].slot < b + under; i++) want.add(this.pages[i]);
-    for (const p of this.pages) if (p.el && !want.has(p) && (p.slot > b + far || p.slot + p.span < a - far)) this.#unmount(p);
+    for (const p of this.#live) if (!want.has(p) && (p.slot > b + far || p.slot + p.span < a - far)) this.#unmount(p);
     for (const p of want) if (!p.el) this.#mount(p);
     this.#queue();
     this.settle();
@@ -773,6 +778,7 @@ export class Viewer extends Emitter {
     p.stand = this.#small.get(p.key) || null;
     if (p.stand) p.el.prepend(p.stand);
     this.#place(p);
+    this.#live.add(p);
     let after = null;
     for (let i = p.i + 1; i < this.pages.length && !after; i++) after = this.pages[i].el || null;
     this.leaves.insertBefore(p.el, after); // a later page lies on the edge of the one before it
@@ -839,6 +845,7 @@ export class Viewer extends Emitter {
     for (const p of this.pages) { const im = p.nodes?.get(id)?.querySelector("image"); if (im) ["x", "y", "width", "height"].forEach((k, i) => im.setAttribute(k, cr[i])); }
   }
   #unmount(p) {
+    this.#live.delete(p);
     if (p.el) this.wet.dry();
     p.task?.cancel();
     p.dtask?.cancel();
@@ -849,7 +856,7 @@ export class Viewer extends Emitter {
     p.drawn = p.limit = 0;
     p.failed = false;
     const src = p.src;
-    if (src >= 0) setTimeout(() => { if (!this.closed && !this.pages.some(q => q.src === src && q.el)) this.pdf.release?.(src); }, 1200);
+    if (src >= 0) { (this.#loose ||= new Set()).add(src); if (!this.#dropAt) this.#dropAt = setTimeout(() => { this.#dropAt = 0; const on = new Set(); for (const q of this.#live) if (q.src >= 0) on.add(q.src); for (const s of this.#loose || []) if (!on.has(s)) this.pdf.release?.(s); this.#loose = null; }, 1200); }
   }
   // A small copy of the page as it was drawn, for the next time it comes into sight
   async #remember(p) {
@@ -875,8 +882,9 @@ export class Viewer extends Emitter {
     if (this.closed || this.#bound !== null || this.#rushed()) return; // while a page slides, somebody writes, or the pages are still flying, nothing else needs the processor
     const zoom = this.pinching;
     const mid = zoom ? zoom.t0 + (this.vh / 2 - zoom.y) / zoom.k : this.along + this.room / 2 + clamp(this.#speed * 260, -this.room, this.room), off = p => Math.abs(p.slot + p.span / 2 - mid), other = (p, scale) => Math.abs(this.#scaleFor(p) / (scale || 1e-6) - 1) > 0.02;
-    for (const p of this.pages) if (p.task && (!p.el || (!zoom && (p.drawn || p.stand) && p.task.scale && other(p, p.task.scale)))) p.task.cancel(); // gone, or zoomed meanwhile
-    const jobs = this.pages.filter(p => p.el && p.src >= 0 && !p.task && !p.failed && (zoom ? !p.drawn && !p.stand : other(p, p.drawn))).sort((a, b) => off(a) - off(b));
+    const list = [...this.#live];
+    for (const p of list) if (p.task && (!p.el || (!zoom && (p.drawn || p.stand) && p.task.scale && other(p, p.task.scale)))) p.task.cancel(); // gone, or zoomed meanwhile
+    const jobs = list.filter(p => p.el && p.src >= 0 && !p.task && !p.failed && (zoom ? !p.drawn && !p.stand : other(p, p.drawn))).sort((a, b) => off(a) - off(b));
     while (this.#jobs < (isIOS ? 1 : 2) && jobs.length) this.#render(jobs.shift());
   }
   async #render(p) {
@@ -918,7 +926,7 @@ export class Viewer extends Emitter {
   }
   // Safari draws the pages with the same processor thread that moves them and that follows the pencil: there drawing gives way
   #gently(task) {
-    if (isWebKit) task.onContinue = go => { if (this.#rushed()) return this.#held.push(go); self.inkshelfSlice = 15; go(); };
+    if (isWebKit) task.onContinue = go => { if (this.#rushed()) return this.#held.push(go); self.inkshelfSlice = paintSlice(); go(); };
     return task;
   }
   #calm = 0;

@@ -23,7 +23,7 @@ export async function readText(doc, pdf, signal) {
     let s = "";
     for (const it of c.items) { if (it.str) s += it.str; if (it.hasEOL) s += "\n"; }
     p.push(s);
-    if (i % 4 === 3) await idle();
+    if (i % 2 === 1) { await idle(); if (!ink.rests(300)) await ink.pause(8000); }
   }
   // Pages without text are only worth recognizing when they show pictures: an empty notebook is not a scan
   let scan = false;

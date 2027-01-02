@@ -1,5 +1,5 @@
 // The reading and writing screen of one PDF. It lives in a tab (see tabs.js): it can rest while another PDF is in front.
-import { h, fill, clamp, debounce, fmtBytes, cleanName, latin, canPair, isPhone, isTouch, isIOS, sleep, PREVIEW } from "./util.js";
+import { h, fill, clamp, debounce, fmtBytes, cleanName, latin, canPair, isPhone, isTouch, isIOS, sleep, ink, PREVIEW } from "./util.js";
 import { btn, icon, toast, menu, dialog, ask, askText, chooseFiles } from "./ui.js";
 import { takePhoto } from "./camera.js";
 import { db, settings } from "./db.js";
@@ -143,6 +143,8 @@ export class Reader {
     this.quiet?.abort();
     const { doc, pdf } = this, { signal } = (this.quiet = new AbortController());
     await sleep(900);
+    if (signal.aborted) return;
+    if (!ink.rests(300)) await ink.pause(12000);
     if (signal.aborted) return;
     if (doc.unnamed) tell([await nameByItself(doc, pdf)]);
     const t = await readText(doc, pdf, signal).catch(e => console.warn("text", e));
