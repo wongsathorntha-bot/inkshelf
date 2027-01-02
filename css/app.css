@@ -568,7 +568,7 @@ html.hz::before { content: ""; position: fixed; left: 0; top: 0; width: 2px; hei
 .inkmeter pre { margin: 0 0 6px; font: inherit; font-variant-numeric: tabular-nums; white-space: pre-wrap; }
 .inkmeter div { display: flex; gap: 6px; }
 .inkmeter button { color: #17233b; background: #fff; }
-.live { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+.live, .tip { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
 .across .scroll { overflow: scroll; scrollbar-width: none; }
 .across .scroll::-webkit-scrollbar { display: none; }
 .viewer.across.reading .scroll { touch-action: none; }
@@ -643,7 +643,7 @@ html.hz::before { content: ""; position: fixed; left: 0; top: 0; width: 2px; hei
 .lay.find polygon { fill: #ffe552; fill-opacity: .75; }
 .lay.find .now { fill: #ff9d2e; fill-opacity: .85; }
 .lay.find .sel { fill: #9dbdff; fill-opacity: .75; }
-.night .page:not(.dusk), .night .live:not(.dusk), .night .wet:not(.dusk) canvas { filter: invert(1) hue-rotate(180deg); }
+.night .page:not(.dusk), .night .live:not(.dusk), .night .tip:not(.dusk), .night .wet:not(.dusk) canvas { filter: invert(1) hue-rotate(180deg); }
 .night .page { background: #fff; box-shadow: none; }
 .night .mat { background: #0b0c0e; }
 .sel:not(polygon) { position: absolute; border: 1.5px dashed #1f49c7; border-radius: 3px; cursor: move; touch-action: none; background: rgba(31, 73, 199, .04); }

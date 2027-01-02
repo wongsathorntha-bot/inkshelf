@@ -4,8 +4,8 @@
 // on the page with all the others: adding it there makes the browser paint a part of the page again, and that must not happen between two letters.
 import { h, isWebKit } from "./util.js";
 import { isDark } from "./paper.js";
-import { trace } from "./objects.js?87";
-import { brush, ribbon } from "./stroke.js?87";
+import { trace } from "./objects.js?88";
+import { brush, ribbon } from "./stroke.js?88";
 
 const T = 256;      // the side of a tile
 const REST = 600;   // so long after the last line the ink dries, in milliseconds
@@ -19,6 +19,8 @@ export class Wet {
   tiles = new Map();
   #spare = [];
   #timer = 0;
+  #ctx = null;
+  #screenOn = false;
   static whole = false; // one canvas as large as the screen instead, as before 2.9: to compare the two, see inkmeter.js
   constructor(view) { this.view = view; this.el = h(".wet"); view.sheet.append(this.el); }
 
@@ -38,9 +40,10 @@ export class Wet {
     trace(P, path);
     this.kept.push({ ids, page: live.page, look: live.look, box: join(live.whole, live.last), path: P });
     this.paint(live.page, join(live.whole, live.last)); // as it will stay: nothing changes when it dries
+    this.#clearTip();
     this.rest();
   }
-  drop(live) { if (this.live !== live) return; this.live = null; if (this.kept.length) { this.paint(live.page, join(live.whole, live.last)); this.rest(); } else this.clear(); }
+  drop(live) { if (this.live !== live) return; this.live = null; if (this.kept.length) { this.paint(live.page, join(live.whole, live.last)); this.rest(); } else this.clear(); this.#clearTip(); }
   rest() { clearTimeout(this.#timer); this.#timer = setTimeout(() => this.dry(), REST); }
   has(id) { return this.kept.some(k => k.ids.includes(id)); }
   dry() { // everything gets its place on the page, and the tiles leave in the same moment
@@ -53,6 +56,7 @@ export class Wet {
     if (this.live) this.paint(this.live.page, join(this.live.whole, this.live.last));
   }
   clear() {
+    this.#clearTip();
     if (Wet.whole) this.view.clearLive();
     for (const t of this.tiles.values()) {
       t.el.remove();
@@ -136,47 +140,91 @@ export class Wet {
     const size = look.w * 1.2;
     return 2 * Math.max(0.02, size * (0.5 - 0.34 * (0.5 - (p ?? 0.5))));
   }
+  // A zoomed page is larger than the screen. The stroke is drawn on a layer of that size, and only put on the page when the pencil lifts.
+  #zoomed(page) { const { view } = this; return !Wet.whole && !!page && page.wd * page.ht > view.vw * view.vh * 1.15; }
+  #tipCtx() {
+    const v = this.view, c = v.tip;
+    if (!c) return null;
+    const g = v.origin(), k = this.k, w = Math.max(1, Math.round((g.hw || v.vw) * k)), h = Math.max(1, Math.round((g.hh || v.vh) * k));
+    if (c.width !== w || c.height !== h) {
+      if (this.live && c.width) return this.#ctx; // the picture stays until the pencil lifts
+      c.width = w; c.height = h; this.#ctx = null;
+    }
+    if (!this.#ctx) { try { this.#ctx = c.getContext("2d", { alpha: true, desynchronized: true }); } catch { this.#ctx = null; } this.#ctx ||= c.getContext("2d"); }
+    return this.#ctx;
+  }
+  #clearTip() { const c = this.view.tip; if (this.#screenOn && c?.width && this.#ctx) this.#ctx.setTransform(1, 0, 0, 1, 0, 0), this.#ctx.clearRect(0, 0, c.width, c.height); this.#screenOn = false; }
+  #dashScreen(page, look, pts) {
+    const ctx = this.#tipCtx();
+    if (!ctx || !pts.length) return false;
+    const v = this.view, g = v.origin(), k = this.k, el = v.tip, [a, bb, c, d, e, f] = page.M;
+    const sx = page.wd / page.dw * k, sy = page.ht / page.dh * k;
+    const ox = (g.left - g.hx + page.left - v.scroll.scrollLeft) * k, oy = (g.top - g.hy + page.top - v.scroll.scrollTop) * k;
+    const blend = look.blend || "normal";
+    if (el.style.mixBlendMode !== blend) el.style.mixBlendMode = blend;
+    el.classList.toggle("dusk", isDark(page.pc));
+    ctx.save();
+    const [pl, pt, pr, pb] = v.ground(page);
+    const x0 = (pl - v.scroll.scrollLeft + g.left - g.hx) * k, y0 = (pt - v.scroll.scrollTop + g.top - g.hy) * k;
+    const x1 = (pr - v.scroll.scrollLeft + g.left - g.hx) * k, y1 = (pb - v.scroll.scrollTop + g.top - g.hy) * k;
+    const L = Math.max(0, x0), T = Math.max(0, y0), R = Math.min(el.width, x1), B = Math.min(el.height, y1);
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.beginPath();
+    ctx.rect(L, T, Math.max(0, R - L), Math.max(0, B - T));
+    ctx.clip();
+    ctx.setTransform(a * sx, bb * sy, c * sx, d * sy, e * sx + ox, f * sy + oy);
+    this.#stroke(ctx, look, pts);
+    ctx.restore();
+    this.#screenOn = true;
+    return true;
+  }
+  #stroke(ctx, look, pts) {
+    const n = pts.length / 3;
+    if (!n) return;
+    const w = i => this.#width(look, pts[i * 3 + 2]);
+    ctx.globalAlpha = look.alpha ?? 1;
+    ctx.strokeStyle = look.c;
+    ctx.fillStyle = look.c;
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+    if (n === 1) { ctx.beginPath(); ctx.arc(pts[0], pts[1], w(0) / 2, 0, Math.PI * 2); ctx.fill(); return; }
+    if (look.s === "fountain" || look.s === "hl") {
+      ctx.lineWidth = w(0);
+      ctx.beginPath();
+      ctx.moveTo(pts[0], pts[1]);
+      for (let i = 1; i < n; i++) ctx.lineTo(pts[i * 3], pts[i * 3 + 1]);
+      ctx.stroke();
+      return;
+    }
+    let i = 1; // one stroke for a run of the same width. A stroke per sample is what the pencil waits on, most of all when the page is large
+    while (i < n) {
+      const width = (w(i - 1) + w(i)) / 2;
+      let j = i + 1;
+      while (j < n && Math.abs((w(j - 1) + w(j)) / 2 - width) < 0.12) j++;
+      ctx.beginPath();
+      ctx.lineWidth = width;
+      ctx.moveTo(pts[(i - 1) * 3], pts[(i - 1) * 3 + 1]);
+      for (let q = i; q < j; q++) ctx.lineTo(pts[q * 3], pts[q * 3 + 1]);
+      ctx.stroke();
+      i = j;
+    }
+  }
   // Add ink. Nothing already on the tile is cleared: that is what keeps the pencil from waiting.
   dash(page, look, pts) {
     const n = pts.length / 3;
     if (!n) return;
+    if (this.#zoomed(page) && this.#dashScreen(page, look, pts)) return;
     const w = i => this.#width(look, pts[i * 3 + 2]);
     let x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9, maxR = 0;
     for (let i = 0; i < n; i++) {
       const x = pts[i * 3], y = pts[i * 3 + 1], r = w(i) / 2;
       if (x < x0) x0 = x; if (y < y0) y0 = y; if (x > x1) x1 = x; if (y > y1) y1 = y; if (r > maxR) maxR = r;
     }
-    this.#mark(page, [x0 - maxR - 1, y0 - maxR - 1, x1 + maxR + 1, y1 + maxR + 1], ctx => {
-      ctx.globalAlpha = look.alpha ?? 1;
-      ctx.strokeStyle = look.c;
-      ctx.fillStyle = look.c;
-      ctx.lineCap = "round";
-      ctx.lineJoin = "round";
-      if (n === 1) { ctx.beginPath(); ctx.arc(pts[0], pts[1], w(0) / 2, 0, Math.PI * 2); ctx.fill(); return; }
-      if (look.s === "fountain" || look.s === "hl") {
-        ctx.lineWidth = w(0);
-        ctx.beginPath();
-        ctx.moveTo(pts[0], pts[1]);
-        for (let i = 1; i < n; i++) ctx.lineTo(pts[i * 3], pts[i * 3 + 1]);
-        ctx.stroke();
-      } else {
-        let i = 1; // one stroke for a run of the same width. A stroke per sample is what the pencil waits on, most of all when the page is large
-        while (i < n) {
-          const width = (w(i - 1) + w(i)) / 2;
-          let j = i + 1;
-          while (j < n && Math.abs((w(j - 1) + w(j)) / 2 - width) < 0.12) j++;
-          ctx.beginPath();
-          ctx.lineWidth = width;
-          ctx.moveTo(pts[(i - 1) * 3], pts[(i - 1) * 3 + 1]);
-          for (let k = i; k < j; k++) ctx.lineTo(pts[k * 3], pts[k * 3 + 1]);
-          ctx.stroke();
-          i = j;
-        }
-      }
-    });
+    this.#mark(page, [x0 - maxR - 1, y0 - maxR - 1, x1 + maxR + 1, y1 + maxR + 1], ctx => this.#stroke(ctx, look, pts));
   }
   // Take back only the bit that was drawn ahead of the pencil.
   undoTip(page, look, raw, sent, box) {
+    if (this.#zoomed(page)) { this.#clearTip(); if (sent >= 1) this.#dashScreen(page, look, raw.slice(0, sent * 3)); return; }
     const { view, k } = this, [l, t, r, b] = view.boxOnSheet(page, box), part = [l, t, r, b];
     const all = this.kept.filter(x => x.page !== page || meet(x.box, box));
     for (let i = Math.max(0, Math.floor((l - 1) / T)); i * T < r + 1; i++) for (let j = Math.max(0, Math.floor((t - 1) / T)); j * T < b + 1; j++) {

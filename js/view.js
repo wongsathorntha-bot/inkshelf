@@ -5,9 +5,9 @@
 // In a column the pages join into one long sheet: no gap, only a thin line where the next page begins, and what is written runs on over it.
 // Several pages can be seen at once: two beside each other (1 x 2), or four (2 x 2). Then a column has rows of two pages, and a slot
 // holds two or four. Such a group of pages shares its place along the way (slot, span).
-import { Wet } from "./wet.js?87";
+import { Wet } from "./wet.js?88";
 import { Emitter, h, s, clamp, debounce, idle, ink, meter, isTouch, isIOS, isWebKit, fastScreen, noteBeat, paintSlice } from "./util.js";
-import { paint, svgD, drawOn, boxHeight, boxInner, bounds, hit, stacked, NOTE_FONT, LINE, BASE } from "./objects.js?87";
+import { paint, svgD, drawOn, boxHeight, boxInner, bounds, hit, stacked, NOTE_FONT, LINE, BASE } from "./objects.js?88";
 import { paper, boxes, notes, ruled, isDark, toneOf } from "./paper.js";
 import { icon } from "./ui.js";
 import { pageList } from "./model.js";
@@ -65,7 +65,8 @@ export class Viewer extends Emitter {
     this.corner = h("i.corner"); // holds the scroll range open while the sheet is stretched: else the browser would move the pages
     this.scroll = h(".scroll", { tabIndex: 0 }, this.sheet, this.corner);
     this.live = h("canvas.live");
-    host.replaceChildren(this.scroll, this.live);
+    this.tip = h("canvas.tip"); // the stroke while zoomed: only as large as the screen, never the whole page
+    host.replaceChildren(this.scroll, this.live, this.tip);
     this.ctx = this.live.getContext("2d");
     this.wet = new Wet(this);
     this.scroll.addEventListener("scroll", () => this.#onScroll(), { passive: true });
@@ -131,6 +132,7 @@ export class Viewer extends Emitter {
     this.#forget(4); // the last ones are there at once when it comes back
     this.wet.close();
     this.live.width = this.live.height = 0;
+    this.tip.width = this.tip.height = 0;
   }
   wake(how) { // how: { flow, up, full, lock, fits } as they are set now
     const spot = this.nap;
@@ -166,6 +168,7 @@ export class Viewer extends Emitter {
     for (const p of this.pages) this.#unmount(p);
     this.#forget(0);
     this.live.width = this.live.height = 0;
+    this.tip.width = this.tip.height = 0;
   }
 
   // ---------- layout ----------
@@ -692,8 +695,8 @@ export class Viewer extends Emitter {
   #where() {
     const o = this.#origin;
     if (o && (this.writing || performance.now() - o.at < 50)) return o;
-    const r = this.scroll.getBoundingClientRect();
-    return (this.#origin = { left: r.left, top: r.top, right: r.right, bottom: r.bottom, at: performance.now() });
+    const hr = this.host.getBoundingClientRect(), r = this.scroll.getBoundingClientRect();
+    return (this.#origin = { left: r.left, top: r.top, right: r.right, bottom: r.bottom, hx: hr.left, hy: hr.top, hw: hr.width, hh: hr.height, at: performance.now() });
   }
   origin() { return this.#where(); }
   at(clientX, clientY, within) { // -> { page, x, y } in page points; `within` keeps a stroke on the page where it began
@@ -889,7 +892,12 @@ export class Viewer extends Emitter {
 
   // ---------- drawing the PDF itself ----------
   get #pic() { return Math.min(this.dpr, 2); } // the whole page stays at 2×. A sharp tile covers what is on screen once everything is still.
-  #scaleFor(p) { return Math.min(p.s * (this.pinching?.k || 1) * this.#pic, Math.sqrt(MAXPX / (p.dw * p.dh)), p.limit || 1e9); }
+  #scaleFor(p) {
+    const pic = this.#pic, want = p.s * (this.pinching?.k || 1) * pic, fit = Math.sqrt(MAXPX / (p.dw * p.dh));
+    const viewPx = Math.max(1, this.vw * this.vh) * pic * pic, shown = p.dw * p.s * p.dh * p.s;
+    const soft = shown > viewPx * 1.25 ? Math.sqrt(viewPx * 1.35 / (p.dw * p.dh)) : want; // zoomed: the whole page stays a picture of the screen, and the sharp patch covers what is visible
+    return Math.min(want, soft, fit, p.limit || 1e9);
+  }
   #rushed() { return !!(this.writing || this.pinching || this.#frame || this.#hold || Math.abs(this.#speed) > 0.75); }
   #queue() {
     if (this.closed || this.#bound !== null || this.#rushed()) return; // while a page slides, somebody writes, or the pages are still flying, nothing else needs the processor
@@ -950,7 +958,7 @@ export class Viewer extends Emitter {
     ink.down = on;
     meter.on?.writes(on);
     ink.at = now;
-    if (on) { this.#since ||= now; this.writing = true; this.host.classList.add("inking"); fastScreen(true); for (const p of this.pages) p.dtask?.cancel(); } // a sharp page still being drawn would take the same thread as the pencil
+    if (on) { this.#since ||= now; this.writing = true; this.host.classList.add("inking"); fastScreen(true); for (const p of this.#live) { p.dtask?.cancel(); p.task?.cancel(); } } // a page still being drawn would take the same thread as the pencil
     else { fastScreen(false); this.#calm = setTimeout(() => { this.writing = false; this.#since = 0; this.host.classList.remove("inking"); this.#release(); }, 320); } // the next stroke often starts at once: do not draw a page in between
   }
   #release() { // go on with a page that was left half drawn, but not while the pencil or a flick still needs the thread
@@ -997,14 +1005,14 @@ export class Viewer extends Emitter {
   async #sharpen() {
     if (this.closed || this.pinching || this.nap) return;
     const a = this.scroll.scrollTop, l = this.scroll.scrollLeft, k = this.dpr, pic = this.#pic;
-    for (const p of this.pages) if (p.canvas && p.drawn && !p.task && k === window.devicePixelRatio && this.#scaleFor(p) === p.s * pic && (p.canvas.width !== Math.round(p.wd * pic) || p.canvas.height !== Math.round(p.ht * pic))) p.drawn = 0;
+    for (const p of this.#live) if (p.canvas && p.drawn && !p.task && k === window.devicePixelRatio && this.#scaleFor(p) === p.s * pic && (p.canvas.width !== Math.round(p.wd * pic) || p.canvas.height !== Math.round(p.ht * pic))) p.drawn = 0;
     this.#queue();
-    const focus = this.pages[this.current];
-    for (const p of this.pages) {
+    const focus = this.pages[this.current], cap = Math.max(2.4e6, this.vw * this.vh * k * k * 1.2);
+    for (const p of this.#live) {
       if (p !== focus) { if (p.detail || p.dtask) this.#dropDetail(p); continue; } // one sharp tile: the page on the screen
       if (!p.el || p.src < 0 || p.failed) continue;
       const full = p.s * k, w = Math.round(p.wd * k), ht = Math.round(p.ht * k), x0 = Math.max(0, Math.floor((l - p.left) * k)), y0 = Math.max(0, Math.floor((a - p.top) * k)), x1 = Math.min(w, Math.ceil((l + this.vw - p.left) * k)), y1 = Math.min(ht, Math.ceil((a + this.vh - p.top) * k)); // in whole pixels of the screen
-      if (full <= this.#scaleFor(p) * 1.08 || x1 <= x0 || y1 <= y0 || (x1 - x0) * (y1 - y0) > 2.4e6) { p.dtask?.cancel(); if (p.detail && !p.task) this.#dropDetail(p); continue; } // a second picture this large closes the page
+      if (full <= this.#scaleFor(p) * 1.08 || x1 <= x0 || y1 <= y0 || (x1 - x0) * (y1 - y0) > cap) { p.dtask?.cancel(); if (p.detail && !p.task) this.#dropDetail(p); continue; } // a second picture larger than the screen is not drawn
       const box = [x0, y0, x1, y1, full].join();
       if (p.detail?.box === box || p.dtask?.box === box) continue;
       p.dtask?.cancel();
