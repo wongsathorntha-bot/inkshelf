@@ -74,19 +74,43 @@ export class Viewer extends Emitter {
     this.off = model.on("change", ({ ids }) => this.changed(ids));
   }
   async init({ page = 0, spot } = {}) {
-    const n = this.pdf.count, first = await this.pdf.info(0);
+    const n = this.pdf.count, here = clamp(page, 0, Math.max(0, n - 1)), known = new Set();
+    const take = async i => {
+      if (i < 0 || i >= n || known.has(i) || this.closed) return false;
+      let info;
+      try { info = await this.pdf.info(i); } catch { return false; }
+      if (this.closed) return false;
+      const was = this.infos[i];
+      this.infos[i] = info;
+      known.add(i);
+      return !was || was.w !== info.w || was.h !== info.h || was.rot !== info.rot;
+    };
+    const first = await this.pdf.info(here); // the page being opened, not every page in the book
     this.infos = Array(n).fill(first);
-    const load = async i => { this.infos[i] = await this.pdf.info(i); };
-    if (n <= 300) await Promise.all(Array.from({ length: n }, (_, i) => load(i)));
-    else { // big books: first what is needed now, then the rest without holding up the first page
-      await Promise.all(Array.from({ length: 40 }, (_, i) => clamp(page - 10 + i, 0, n - 1)).map(load));
-      (async () => { for (let i = 0; i < n && !this.closed; i += 50) await Promise.all(Array.from({ length: Math.min(50, n - i) }, (_, k) => load(i + k))); if (!this.closed) this.relist(); })().catch(() => {});
-    }
+    known.add(here);
+    const around = [];
+    for (let d = 1; d <= 2; d++) { if (here - d >= 0) around.push(here - d); if (here + d < n) around.push(here + d); }
+    await Promise.all(around.map(take));
     this.#measure();
     this.relist();
     this.fit();
     this.goTo(clamp(page, 0, this.pages.length - 1));
     if (spot) this.#spotTo(spot);
+    this.#sizes(here, take);
+  }
+  // The other pages take the size of the one that is open until their own size arrives. Same-size pages never move.
+  #sizes(here, take) {
+    const n = this.pdf.count;
+    (async () => {
+      let changed = 0;
+      for (let d = 3; d < n && !this.closed; d++) {
+        if (this.writing || this.pinching || this.#hold) await new Promise(r => setTimeout(r, 280));
+        for (const i of [here - d, here + d]) if (await take(i)) changed++;
+        if (changed && !this.#rushed() && !this.nap && (d % 16 === 15 || d + 1 >= n)) { changed = 0; this.relist(); }
+        if (d % 8 === 7) await new Promise(r => setTimeout(r, 0));
+      }
+      if (changed && !this.closed && !this.nap) this.relist();
+    })().catch(() => {});
   }
   // Another PDF comes to the front: the pages leave the screen, and their pictures give the memory back. wake() puts everything where it was.
   get spot() { return this.nap || { at: this.rest || this.#anchor(), S: this.S, fitted: this.fitted, flow: this.flow, up: this.up }; }
