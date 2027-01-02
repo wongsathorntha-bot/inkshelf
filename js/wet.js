@@ -4,8 +4,8 @@
 // on the page with all the others: adding it there makes the browser paint a part of the page again, and that must not happen between two letters.
 import { h } from "./util.js";
 import { isDark } from "./paper.js";
-import { trace } from "./objects.js?69";
-import { brush, ribbon } from "./stroke.js?69";
+import { trace } from "./objects.js?70";
+import { brush, ribbon } from "./stroke.js?70";
 
 const T = 256;      // the side of a tile
 const REST = 600;   // so long after the last line the ink dries, in milliseconds
@@ -184,15 +184,20 @@ export class Wet {
   #mark(page, box, draw) {
     const { view, k } = this, [l, t, r, b] = view.boxOnSheet(page, box), [pl, pt, pr, pb] = view.ground(page);
     const sx = page.wd / page.dw * k, sy = page.ht / page.dh * k, [a, bb, c, d, e, f] = page.M;
+    const edge = l < pl - 1 || t < pt - 1 || r > pr + 1 || b > pb + 1;
     for (let i = Math.max(0, Math.floor((l - 1) / T)); i * T < r + 1; i++) for (let j = Math.max(0, Math.floor((t - 1) / T)); j * T < b + 1; j++) {
       const tile = this.#tile(i, j);
       if (!tile) continue;
-      const { ctx } = tile;
+      const { ctx, el } = tile;
       ctx.save();
+      if (edge) { // only the page, and only this tile. A clip as large as the zoomed page is what made the pencil wait
+        const x0 = Math.max(0, (pl - i * T) * k), y0 = Math.max(0, (pt - j * T) * k), x1 = Math.min(el.width, (pr - i * T) * k), y1 = Math.min(el.height, (pb - j * T) * k);
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        ctx.beginPath();
+        ctx.rect(x0, y0, Math.max(0, x1 - x0), Math.max(0, y1 - y0));
+        ctx.clip();
+      }
       ctx.setTransform(a * sx, bb * sy, c * sx, d * sy, (page.left - i * T) * k + e * sx, (page.top - j * T) * k + f * sy);
-      ctx.beginPath();
-      ctx.rect(pl, pt, pr - pl, pb - pt);
-      ctx.clip();
       draw(ctx);
       ctx.restore();
     }
