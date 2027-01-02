@@ -1,17 +1,17 @@
 // The library, the Drive browser, search and settings.
 import { h, fill, fmtBytes, fmtAgo, cleanName, debounce, canPair, isIOS, isWebKit, isStandalone, inApp, isTouch, PREVIEW } from "./util.js";
-import { btn, icon, pdfSign, toast, menu, dialog, ask, askText, chooseFiles } from "./ui.js";
+import { btn, icon, pdfSign, toast, menu, dialog, ask, askText, chooseFiles, fileRow } from "./ui.js";
 import { db, settings } from "./db.js";
 import { unpacked } from "./files.js";
 import { lib, byName } from "./lib.js";
 import { sync, APP_FOLDER, FULL, TINTS, PAINTS } from "./sync.js";
 import { auth } from "./auth.js";
 import { lock, WHEN } from "./lock.js";
-import { LIMITS } from "./tabs.js";
+import { LIMITS } from "./tabs.js?67";
 import { drive, FOLDER, SHORTCUT, PDF } from "./drive.js";
 import { peek, kept } from "./peek.js";
 import { indexer, searchAll, searchNames, hitWords } from "./search.js";
-import { exportDoc, canShare } from "./reader.js";
+import { exportDoc, canShare } from "./reader.js?67";
 import { showWays, waysHint } from "./ways.js";
 import { setupView, connectDevice, siteBox, friendsDialog, whoDialog, ownerDialog, wrongAccount, outsideDialog } from "./setup.js";
 import { newNotebook, choosePaper } from "./notebook.js";
@@ -29,8 +29,8 @@ import { drawn, inWords, says } from "./signs.js";
 import { FACES, family } from "./type.js";
 import { flag, editTag, tagPdfs, choosePdfs } from "./tagging.js";
 
-export const VERSION = "3.0", NAME = "";
-export const HOME = "InkShelf Drive"; // the library, with its folders
+export const VERSION = "5.6", NAME = "";
+export const HOME = "OVRA Drive"; // the library, with its folders
 const LOOSE = "Not in a folder"; // with all folders at the left: the PDFs beside the folders
 const narrow = () => innerWidth <= 700; // a phone: no sidebar
 const SHOWN = 200; // search results on one screen
@@ -147,7 +147,7 @@ export class Shelf {
     if (!auth.configured && !auth.asks && (await auth.look()) && this.view === "setup") { this.show("all"); toast("This copy is registered now. Sign in with Google to start."); }
   }
   #noDrive() {
-    fill(this.main, this.#top("Google Drive"), h(".welcome", h("h2", "Google Drive works in your own copy"), h("p", "This is a preview to try reading, writing, text recognition and search. PDFs you open here stay in this browser. To open PDFs from Drive and sync your devices, put the app online with the guide that came with it."), h(".actions", h("button.primary", { type: "button", onclick: () => this.pick() }, "Open a PDF from this device"))));
+    fill(this.main, this.#top("Google Drive"), h(".welcome", h("h2", "Sign in with a Google code"), h("p", "This copy does not send you to the GitHub website. Press Continue, enter the code on Google, and press Allow."), h(".actions", h("button.primary", { type: "button", onclick: () => this.signIn() }, "Continue with Google"), this.#fileLabel("Open a PDF from this device"))));
   }
   get #inArch() { return this.view === "archive" || (this.view.startsWith("f:") && lib.inArchive(this.view.slice(2))); }
   get #inLib() { return ["all", "device", "loose", "recent", "archive"].includes(this.view) || /^[ft]:/.test(this.view); }
@@ -172,7 +172,7 @@ export class Shelf {
       return [h(".branch", nav, twist, options), ...(open ? list.flatMap(f => branch(f.id, f.name, Math.min(depth + 1, 7))) : [])];
     };
     const at = this.rail.scrollTop;
-    const recent = item("recent", "clock", "Recently used"), brand = h(".brand", h("img", { src: "icons/icon.svg", alt: "", width: 30, height: 30 }), h("b", "InkShelf"), lock.set && this.#lockBtn()), device = local > 0 && item("device", "device", "Only on this device", local), stored = item("archive", "archive", "Archive", lib.archive ? total.get(lib.archive.id) : 0), others = [item("drive", "drive", "Open from Google Drive"), !PREVIEW && stored, item("search", "search", "Search all PDFs")];
+    const recent = item("recent", "clock", "Recently used"), brand = h(".brand", h("img", { src: "icons/icon.svg", alt: "", width: 30, height: 30 }), h("b", "OVRA"), lock.set && this.#lockBtn()), device = local > 0 && item("device", "device", "Only on this device", local), stored = item("archive", "archive", "Archive", lib.archive ? total.get(lib.archive.id) : 0), others = [item("drive", "drive", "Open from Google Drive"), stored, item("search", "search", "Search all PDFs")];
     this.#onArchive(stored);
     const top = side && kids.get("").length > 0 && item("all", "shelf", HOME, total.get("")), loose = tree.docs.get("").length;
     if (top) this.#target(top, "");
@@ -243,9 +243,48 @@ export class Shelf {
   }
   #chip() { const c = this.main.querySelector(".topbar .state"); if (c) c.replaceWith(this.#state()); }
   blocked() { if (auth.fresh) ownerDialog(() => this.show("setup", { friend: true })); else if (auth.apart) wrongAccount(); } // came back from Google's page Access blocked
-  signIn() { if (inApp && !PREVIEW) outsideDialog(); else if (auth.asks && !PREVIEW) whoDialog(); else if (auth.configured && !PREVIEW) auth.signIn().catch(e => toast(e.message, { kind: "bad" })); else this.show("setup"); }
+  signIn() { if (inApp) return outsideDialog(); if (auth.asks) return whoDialog(); if (auth.configured) auth.signIn().catch(e => toast(e.message, { kind: "bad" })); else this.show("setup"); }
+  #codeSign() {
+    let stop = false, busy = false;
+    const id = h("input", { type: "text", placeholder: "123456-abc.apps.googleusercontent.com", autocomplete: "off", autocapitalize: "off", spellcheck: false, value: auth.device?.id || "" });
+    const secret = h("input", { type: "password", placeholder: "GOCSPX-...", autocomplete: "off", value: auth.device?.secret || "" });
+    const code = h("b", { style: { display: "block", margin: "8px 0", padding: "14px 8px", fontSize: "34px", letterSpacing: ".16em", textAlign: "center", background: "rgba(255,255,255,.72)", borderRadius: "16px" } }, "No code yet");
+    const copy = h("button.plain", { type: "button", hidden: true, onclick: async () => { try { await navigator.clipboard.writeText(code.textContent); wait.textContent = "Code copied. Open Safari, go to google.com/device, paste the code, then press Continue. Do not open Google inside this preview."; } catch { wait.textContent = "Select the code above and copy it by hand."; } } }, "Copy the code");
+    const link = h("button.plain", { type: "button", hidden: true, onclick: async () => { try { await navigator.clipboard.writeText("https://www.google.com/device"); wait.textContent = "Link copied. Paste it in Safari. Opening it here closes the app."; } catch { wait.textContent = "In Safari, open https://www.google.com/device"; } } }, "Copy the Google link");
+    const wait = h("p", "The code is not on Google. It appears in this box after you press Show the code.");
+    const signal = { get aborted() { return stop; } };
+    const go = async () => {
+      if (busy) return;
+      busy = true;
+      try {
+        if (!auth.hasDevice || id.value.trim() !== auth.device?.id || secret.value.trim() !== auth.device?.secret) await auth.saveDevice(id.value, secret.value);
+        wait.textContent = "Asking Google for a code…";
+        await auth.signInWithCode({
+          signal, onCode: ({ userCode }) => { code.textContent = userCode; link.hidden = false; copy.hidden = false; wait.textContent = "Copy this code. Open Safari and go to google.com/device. Do not open Google inside this preview, or the app closes."; },
+        });
+        stop = true;
+        d.close();
+        const { user } = await drive.about();
+        await auth.remember(user.emailAddress);
+        toast(`Signed in as ${user.emailAddress}`);
+        sync.kick();
+        this.show("all");
+      } catch (e) { if (!signal.aborted) { wait.textContent = e.message; toast(e.message, { kind: "bad", ms: 10000 }); } }
+      busy = false;
+    };
+    const d = dialog({
+      title: "Sign in with Google", wide: true, onclose: () => { stop = true; },
+      body: h("div",
+        h("p", "Press Show the code. A short code then appears in the box below. Google’s page does not make the code."),
+        code, copy, h("p", { style: { textAlign: "center" } }, link), wait,
+        h("label.field", h("span", "Client ID"), id),
+        h("label.field", h("span", "Client secret"), secret),
+        h("p.fine", "The client must be of the type TVs and Limited Input devices. A website client never produces a code.")),
+      actions: [{ label: "Cancel", run: () => { stop = true; } }, { label: "Show the code", kind: "primary", run: () => { go(); return false; } }],
+    });
+  }
   #lockBtn() { return btn("lock", "Lock InkShelf", () => lock.now(), { className: "ib lockbtn" }); }
-  #top(title, ...right) { return h("header.topbar", this.#inLib && this.#sideBtn(), (this.view.startsWith("s:") || (this.view === "setup" && this.came.startsWith("s:"))) && btn("back", "Back to the settings", () => this.#up(), { className: "ib upbtn" }), h("h1", title), h(".grow"), this.#state(), lock.set && this.#lockBtn(), ...right); }
+  #top(title, ...right) { return h("header.topbar", this.#inLib && this.#sideBtn(), (this.view.startsWith("s:") || (this.view === "setup" && this.came.startsWith("s:"))) && btn("back", "Back to the settings", () => this.#up(), { className: "ib upbtn" }), h("h1", title, title === "Settings" && h("b.ver", `v${VERSION}`)), h(".grow"), this.#state(), lock.set && this.#lockBtn(), ...right); }
 
   // ---------- InkShelf Drive: folders, and the PDFs in them ----------
   #sorted(docs) {
@@ -366,7 +405,7 @@ export class Shelf {
         docs.length === 2 && n === 2 && canPair() && act("split", "Side by side", "Open side by side", () => { this.picked = null; this.pdfs.both(...docs); }),
         act("folder", "Move", "Move to folder", () => this.#moveTo(keys), !n),
         !this.#inArch && act("tag", "Tag", "Tags", () => this.#tag(keys), !this.#pdfs(keys).length),
-        !PREVIEW && (this.#inArch ? act("archive", "Take out", "Take out of the archive", () => this.#unarchive(keys), !n) : act("archive", "Archive", "Archive", () => this.#archive(keys), !n)),
+        this.#inArch ? act("archive", "Take out", "Take out of the archive", () => this.#unarchive(keys), !n) : act("archive", "Archive", "Archive", () => this.#archive(keys), !n),
         act("titled", "Rename", "Rename by title", () => this.#rename(docs), !docs.length),
         local.length > 0 && act("cloudup", "Upload", "Upload to Google Drive", () => this.upload(local)),
         act("trash", "Delete", "Delete", () => this.#remove(keys), !n, ".bad")));
@@ -499,7 +538,7 @@ export class Shelf {
       { icon: "rename", label: "Rename", run: async () => { const v = await askText("Rename folder", { value: f.name, yes: "Rename" }); if (v?.trim()) sync.renameFolder(sync.now(f.id), v.trim()); } },
       { icon: "palette", label: "Colour", hint: "The same as in Google Drive", run: () => this.#colour(f) },
       !lib.inArchive(f.id) && { icon: "move", label: "Move to folder", run: () => this.#moveTo([key]) },
-      !PREVIEW && f !== lib.archive && (lib.inArchive(f.id) ? { icon: "archive", label: "Take out of the archive", run: () => this.#unarchive([key]) } : { icon: "archive", label: "Archive", hint: "Only in Google Drive, not searched", run: () => this.#archive([key]) }),
+      f !== lib.archive && (lib.inArchive(f.id) ? { icon: "archive", label: "Take out of the archive", run: () => this.#unarchive([key]) } : { icon: "archive", label: "Archive", hint: "Only in Google Drive, not searched", run: () => this.#archive([key]) }),
       this.#pdfs([key]).length > 0 && { icon: "tag", label: "Tag its PDFs", run: () => this.#tag([key]) },
       { icon: "select", label: "Select several", run: () => this.#pick(key) },
       docs.length > 0 && { icon: "titled", label: "Rename its PDFs by title", run: () => this.#rename(this.#sorted(docs)) },
@@ -531,12 +570,12 @@ export class Shelf {
   }
 
   #empty(folder) { // the id of the folder, "" at the top
-    if (PREVIEW) return h(".welcome", h("h2", "Try writing on a PDF"), h("p", "Open one from this device, or start with an empty notebook. Drag past the last page to add another one. This preview has no Google Drive."), h(".actions", h("button.primary", { type: "button", onclick: () => this.pick() }, "Open a PDF from this device"), h("button.plain", { type: "button", onclick: () => this.#notebook("My first notebook", { tpl: "lined" }) }, "Start an empty notebook"), h("button.plain", { type: "button", onclick: () => this.#notebook("Picture boxes", { tpl: "box22" }) }, "Try picture boxes")));
+    if (PREVIEW) return h(".welcome", h("h2", "Try writing on a PDF"), h("p", "Open one from this device, or start with an empty notebook. To use Google Drive from here, sign in with a code. It does not use the GitHub website."), h(".actions", h("button.primary", { type: "button", onclick: () => this.signIn() }, "Continue with Google"), this.#fileLabel("Open a PDF from this device"), h("button.plain", { type: "button", onclick: () => this.#notebook("My first notebook", { tpl: "lined" }) }, "Start an empty notebook")));
     if (!auth.connected && this.view === "all") return h(".welcome",
       h(".sheetpic", { html: `<svg viewBox="0 0 300 190" role="img" aria-label="A page with a highlighted line and handwriting"><rect x="42" y="8" width="150" height="182" fill="#fff" stroke="#C9D3E6"/><g stroke="#C9D3E6" stroke-width="6"><path d="M60 34h84M60 52h112M60 88h112M60 106h96M60 142h112M60 160h70"/></g><path d="M58 70h104" stroke="#FFE552" stroke-width="15"/><path d="M60 70h100" stroke="#17233B" stroke-width="5"/><path d="M206 62c14-18 26-20 28-8s-16 22-14 34 20-4 26-14 14-14 14-2-10 16-6 22 14-4 20-12" fill="none" stroke="#1F49C7" stroke-width="3.500" stroke-linecap="round"/><path d="M206 128l70 0" stroke="#D8343B" stroke-width="3" stroke-linecap="round"/><path d="M170 70c16 0 20-4 30-8" fill="none" stroke="#1F49C7" stroke-width="2" stroke-linecap="round"/></svg>` }),
-      h("h2", "Read, write on and search your Drive PDFs"),
-      h("p", `Open any PDF in Google Drive. InkShelf copies it into its own ${APP_FOLDER} folder, so your original stays as it is, and keeps your handwriting in sync on every device.`),
-      h(".actions", h("button.primary", { type: "button", onclick: () => this.signIn() }, "Sign in with Google"), h("button.plain", { type: "button", onclick: () => this.pick() }, "Open a PDF from this device")),
+      h("h2", "Connect Google Drive"),
+      h("p", "Sign in with Google and press Allow. That is the only step. OVRA can then open your PDFs and keep your notes in your Drive."),
+      h(".actions", h("button.primary", { type: "button", onclick: () => this.signIn() }, "Continue with Google"), h("button.plain", { type: "button", onclick: () => this.pick() }, "Open a PDF from this device")),
       isIOS && !isStandalone ? h("p.fine", "On iPhone and iPad, add InkShelf to the Home Screen first (Share, then Add to Home Screen) and sign in there. The app on the Home Screen keeps its own sign-in.") : "",
       auth.configured || auth.asks ? h("button.linky", { type: "button", onclick: () => connectDevice.choose(() => this.show("all")) }, "Use a code from another device") : "");
     return h(".welcome", h("h2", folder ? "This folder is empty" : "No PDFs here yet"), h("p", folder ? "Add a PDF here, or move one here: drag it onto this folder, or choose Move to folder in its menu." : "Open a PDF from Google Drive or from this device to start."), h(".actions", h("button.primary", { type: "button", onclick: () => this.show("drive") }, "Open from Google Drive"), h("button.plain", { type: "button", onclick: () => this.pick() }, "Open from this device")));
@@ -602,7 +641,7 @@ export class Shelf {
   add(anchor) {
     menu(anchor, [
       { icon: "drive", label: "From Google Drive", hint: "My Drive, shared folders, shortcuts", run: () => this.show("drive") },
-      { icon: "device", label: "From this device", hint: settings.newIn === "drive" ? "Also uploaded to Google Drive" : "Stays only on this device", run: () => this.pick() },
+      fileRow({ icon: "device", label: "From this device", hint: settings.newIn === "drive" ? "Also uploaded to Google Drive" : "Stays only on this device", accept: "application/pdf,.pdf", multiple: true, onfiles: files => this.importFiles(files) }),
       !isIOS && "webkitdirectory" in HTMLInputElement.prototype && { icon: "folder", label: "Folder from this device", hint: "With its subfolders", run: () => this.pick(true) },
       !PREVIEW && { icon: "share", label: "From another app", hint: isIOS ? "With its Share button" : "Drag it here, paste it, or Open with", run: () => this.#ways() },
       { icon: "link", label: "From a Drive link", hint: "Paste the link of a shared PDF", off: !auth.connected, run: () => this.fromLink() },
@@ -614,6 +653,14 @@ export class Shelf {
   }
   async #notebook(name, paper, parent) { const doc = paper.tpl === "doc", made = await newNotebook(name, paper, parent); this.#stays(made); this.openDoc(made, { tool: doc || hasBoxes(paper.tpl) ? "read" : "pen", type: doc, ...(paper.cover && { page: 1 }) }); } // with a cover: the first page to write on
   async pick(folder, open) { const files = await chooseFiles(folder ? { webkitdirectory: true } : { accept: "application/pdf,.pdf", multiple: true }); if (files.length) this.importFiles(files, open); }
+  // The tap has to land on the file input itself. A button that only calls click() does nothing on iPhone inside a preview.
+  #fileLabel(label, open) {
+    return h("label.primary", { style: { position: "relative" } }, label, h("input", {
+      type: "file", accept: "application/pdf,.pdf", multiple: true,
+      style: { position: "absolute", inset: "0", width: "100%", height: "100%", opacity: "0", fontSize: "16px" },
+      onchange: e => { const files = [...(e.target.files || [])]; e.target.value = ""; if (files.length) this.importFiles(files, open); },
+    }));
+  }
   // Files from this device. Those from a folder say where they were (webkitRelativePath, or the path a dropped folder gave them): the same folders are made here.
   // open: they are wanted now, each in its tab. Else several PDFs are only added.
   async importFiles(files, open) {
@@ -714,7 +761,7 @@ export class Shelf {
       { icon: "file", label: "Open", run: () => this.openDoc(d) },
       this.#mate(d) && { icon: "split", label: "Open side by side", hint: `Beside ${cleanName(this.#mate(d).name)}`, run: () => this.pdfs.join(d) },
       { icon: "rename", label: "Rename", hint: "Also by its title", run: () => renameOne(d) },
-      !PREVIEW && (lib.archived(d) ? { icon: "archive", label: "Take out of the archive", run: () => this.#unarchive([d.id]) } : { icon: "archive", label: "Archive", hint: "Only in Google Drive, not searched", run: () => this.#archive([d.id]) }),
+      lib.archived(d) ? { icon: "archive", label: "Take out of the archive", run: () => this.#unarchive([d.id]) } : { icon: "archive", label: "Archive", hint: "Only in Google Drive, not searched", run: () => this.#archive([d.id]) },
       !lib.archived(d) && { icon: "move", label: "Move to folder", hint: `Now in ${lib.folders.get(lib.place(d.parent))?.name || HOME}`, run: () => this.#moveTo([d.id]) },
       { icon: "tag", label: "Tags", hint: tags.of(d).map(t => t.name).join(", ") || "Colours and names for PDFs that belong together", run: () => tagPdfs([d]) },
       { icon: "select", label: "Select several", run: () => this.#pick(d.id) },
@@ -734,7 +781,7 @@ export class Shelf {
   // ---------- Google Drive browser ----------
   #drive(extra = {}) {
     if (!auth.connected) {
-      fill(this.main, this.#top("Google Drive"), h(".welcome", h("h2", "Sign in to see your Drive"), h("p", "Then you can open PDFs from My Drive, shared folders and shortcuts here."), h(".actions", h("button.primary", { type: "button", onclick: () => this.signIn() }, "Sign in with Google"))));
+      fill(this.main, this.#top("Google Drive"), h(".welcome", h("h2", "Connect Google Drive"), h("p", "Sign in with Google and press Allow. Then you can open PDFs from My Drive."), h(".actions", h("button.primary", { type: "button", onclick: () => this.signIn() }, "Continue with Google"))));
       return;
     }
     const st = (this.dv ||= { place: "mine", path: [] });
@@ -919,7 +966,7 @@ export class Shelf {
       const groups = [[]];
       for (const x of parts) x.length ? groups.at(-1).push(x) : groups.push([]);
       fill(this.main, this.#top("Settings"), h(".settings", { dataset: { of: "" } }, groups.map(g => h(".setlist", g.map(([k, ic, label, hint, warn]) => h("button.setrow", { type: "button", onclick: () => { this.setTop = this.main.scrollTop; this.show(`s:${k}`); } }, icon(ic, 22), h("span", h("b", label), h(`small${warn ? ".bad" : ""}`, hint)), icon("down", 16))))),
-        h("p.fine", { onclick: e => { const p = e.currentTarget; p.taps = e.timeStamp - p.at < 900 ? p.taps + 1 : 1; p.at = e.timeStamp; if (p.taps === 7) { p.taps = 0; import("./inkmeter.js").then(m => toast(m.measure() ? "The pen is measured now. Write something." : "The pen is not measured any more.")); } } }, `InkShelf V${VERSION}${NAME && ` ${NAME}`}. Built with PDF.js, Tesseract.js, HarfBuzz and free fonts, among them Bai Jamjuree and Sarabun.`)));
+        h("p.fine", { onclick: e => { const p = e.currentTarget; p.taps = e.timeStamp - p.at < 900 ? p.taps + 1 : 1; p.at = e.timeStamp; if (p.taps === 7) { p.taps = 0; import("./inkmeter.js").then(m => toast(m.measure() ? "The pen is measured now. Write something." : "The pen is not measured any more.")); } } }, `OVRA v${VERSION}${NAME && ` ${NAME}`}. Built with PDF.js, Tesseract.js, HarfBuzz and free fonts, among them Bai Jamjuree and Sarabun.`)));
     }
     this.main.scrollTop = top;
   }
@@ -986,7 +1033,7 @@ export class Shelf {
           act("Lock now", isTouch ? "There is also a lock at the top of the library" : "There is also a lock at the top of the sidebar", "Lock", () => lock.now())]
         : [act("Passcode", "Asks for it when the app was not used for a while, or when you lock it", "Set a passcode", () => lock.choose())]),
         h("p.setp", "This keeps other people out of the app on this device. It does not encrypt the PDFs that are stored here.")];
-    if (id === "look") return [flip("side", "Folders at the left", "All folders and subfolders are at the left, and only PDFs in the middle", () => this.#rail()), flip("motion", "Animations", asked() ? "This device is set to less motion, so there are none now" : "Folders, windows, settings and PDFs open with a short movement", dress), h(".set.barset", h("span", h("b", "Colour of the tabs"), h("small", "The bar at the top with the open PDFs")), h(".barhues", { role: "group", "aria-label": "Colour of the tabs" }, BARS.map(([v, label, c]) => h(`button.hue${settings.bar === v ? ".on" : ""}`, { type: "button", title: label, "aria-label": label, "aria-pressed": String(settings.bar === v), style: { "--tint": c }, onclick: async () => { await settings.set("bar", v); applyTheme(); this.#settings(); } })))), pick("theme", "Theme", [["auto", "Like the device"], ["light", "Light"], ["dark", "Dark"]]), flip("night", "Dark pages while reading", "Inverts the colours of PDF pages")];
+    if (id === "look") return [flip("side", "Folders at the left", "All folders and subfolders are at the left, and only PDFs in the middle", () => this.#rail()), flip("motion", "Animations", asked() ? "This device is set to less motion, so there are none now" : "Folders, windows, settings and PDFs open with a movement", dress), pick("pace", "How the movement feels", [["smooth", "Smooth"], ["slow", "Slow, like the new iOS"]], "Slow takes longer, the way the new iOS does. It applies when animations are on.", dress), h(".set.barset", h("span", h("b", "Colour of the tabs"), h("small", "The bar at the top with the open PDFs")), h(".barhues", { role: "group", "aria-label": "Colour of the tabs" }, BARS.map(([v, label, c]) => h(`button.hue${settings.bar === v ? ".on" : ""}`, { type: "button", title: label, "aria-label": label, "aria-pressed": String(settings.bar === v), style: { "--tint": c }, onclick: async () => { await settings.set("bar", v); applyTheme(); this.#settings(); } })))), pick("theme", "Theme", [["auto", "Like the device"], ["light", "Light"], ["dark", "Dark"]]), flip("night", "Dark pages while reading", "Inverts the colours of PDF pages")];
     return [h(".set", h("span", h("b", "Use it like an app"), h("small", isIOS ? "In Safari: Share, then Add to Home Screen. Then open InkShelf from the Home Screen. Safari may delete the data of websites you have not used for 7 days, but not of apps on the Home Screen." : /Mac/.test(navigator.platform) ? "In Safari: File, Add to Dock. In Chrome or Edge: the install button in the address bar." : "In Edge or Chrome: the install button in the address bar.")))];
   }
   async #uploadAll(docs) {
