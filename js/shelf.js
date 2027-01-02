@@ -7,11 +7,11 @@ import { lib, byName } from "./lib.js";
 import { sync, APP_FOLDER, FULL, TINTS, PAINTS } from "./sync.js";
 import { auth } from "./auth.js";
 import { lock, WHEN } from "./lock.js";
-import { LIMITS } from "./tabs.js?86";
+import { LIMITS } from "./tabs.js?87";
 import { drive, FOLDER, SHORTCUT, PDF } from "./drive.js";
 import { peek, kept } from "./peek.js";
 import { indexer, searchAll, searchNames, hitWords } from "./search.js";
-import { exportDoc, canShare } from "./reader.js?86";
+import { exportDoc, canShare } from "./reader.js?87";
 import { showWays, waysHint } from "./ways.js";
 import { setupView, connectDevice, siteBox, friendsDialog, whoDialog, ownerDialog, wrongAccount, outsideDialog } from "./setup.js";
 import { newNotebook, choosePaper } from "./notebook.js";
@@ -29,7 +29,7 @@ import { drawn, inWords, says } from "./signs.js";
 import { FACES, family } from "./type.js";
 import { flag, editTag, tagPdfs, choosePdfs } from "./tagging.js";
 
-export const VERSION = "6.0.0", NAME = "";
+export const VERSION = "6.0.1", NAME = "";
 export const HOME = "OVRA Drive"; // the library, with its folders
 const LOOSE = "Not in a folder"; // with all folders at the left: the PDFs beside the folders
 const narrow = () => innerWidth <= 700; // a phone: no sidebar

@@ -2,8 +2,8 @@
 import { Emitter, h, uid, clamp, isTouch, isIOS, isWebKit, meter, frameGap } from "./util.js";
 import { db, settings } from "./db.js";
 import { packed, unpacked } from "./files.js";
-import { STAMPS, paint, bounds, union, hit, inLasso, moved, eraseAt, simplify, recognize, straight, stacked, frameOf, boxPoint, fitIn, fillMode } from "./objects.js?86";
-import { heal, soften, Line } from "./stroke.js?86";
+import { STAMPS, paint, bounds, union, hit, inLasso, moved, eraseAt, simplify, recognize, straight, stacked, frameOf, boxPoint, fitIn, fillMode } from "./objects.js?87";
+import { heal, soften, Line } from "./stroke.js?87";
 import { PENS, MARKERS, inkOn } from "./inks.js";
 import { kit, PLAIN, tidy, alike } from "./kit.js";
 import { posAfter, spotsAfter } from "./model.js";
@@ -63,7 +63,7 @@ function follow(draw) {
   const soon = () => {
     if (isIOS) {
       const now = performance.now(), gap = frameGap();
-      if (busy || now - last < gap) { wait = true; if (!frame) { timed = true; frame = setTimeout(run, busy ? gap : Math.max(0, gap - (now - last))); } return; }
+      if (busy || now - last < gap) { wait = true; if (!frame) { timed = true; frame = setTimeout(run, now - last >= gap ? 0 : Math.max(0, gap - (now - last))); } return; } // only the time still left in this frame, not another whole one
       last = now;
     }
     if (busy) { wait = true; if (!frame) { timed = false; frame = requestAnimationFrame(run); } return; }
@@ -359,7 +359,7 @@ export class Pen extends Emitter {
   }
   // First they only move the page. It is zoomed as soon as they clearly spread or close: scrolling with two fingers never changes the size.
   #twoFingers(a, b) {
-    const v = this.view, r = v.scroll.getBoundingClientRect(), X = (a.clientX + b.clientX) / 2, Y = (a.clientY + b.clientY) / 2, d = Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY), id = `${a.identifier} ${b.identifier}`;
+    const v = this.view, r = v.origin(), X = (a.clientX + b.clientX) / 2, Y = (a.clientY + b.clientY) / 2, d = Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY), id = `${a.identifier} ${b.identifier}`;
     if (this.two && this.two.id !== id) this.#endTwo(false); // a third finger, or another one stayed
     if (!this.two) { this.#abort(); this.#pinched = true; this.two = { id, X, Y, d, how: "", at: performance.now() }; return; }
     const two = this.two, spread = Math.abs(d - two.d), moved = Math.hypot(X - two.X, Y - two.Y);
@@ -418,7 +418,7 @@ export class Pen extends Emitter {
       this.wt = setTimeout(() => this.#keepFrame(), 250);
       return;
     }
-    const v = this.view, r = v.scroll.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top, d = e.deltaY * (e.deltaMode ? 20 : 1);
+    const v = this.view, r = v.origin(), x = e.clientX - r.left, y = e.clientY - r.top, d = e.deltaY * (e.deltaMode ? 20 : 1);
     if (!e.ctrlKey && !e.metaKey) { if (v.pinching) e.preventDefault(); else if (v.flow === "x") this.#turnByWheel(e); return; }
     e.preventDefault();
     clearTimeout(this.wt);
@@ -431,7 +431,7 @@ export class Pen extends Emitter {
   #gesture(e) { // trackpad pinch in Safari on the Mac
     e.preventDefault();
     if (isTouch) return;
-    const r = this.view.scroll.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
+    const r = this.view.origin(), x = e.clientX - r.left, y = e.clientY - r.top;
     if (e.type === "gesturestart") { this.#follow(e.target); this.view.pinchStart(x, y); }
     else if (this.view.pinching) e.type === "gesturechange" ? this.view.pinchMove(x, y, e.scale) : this.view.pinchEnd();
   }
@@ -506,7 +506,7 @@ export class Pen extends Emitter {
       if (from >= 0 && to >= 0) this.#pickText(page, g, from, to);
     };
     const edge = () => {
-      const r = v.scroll.getBoundingClientRect(), d = v.flow === "x" ? 0 : Math.min(0, now.clientY - r.top - 34) || Math.max(0, now.clientY - r.bottom + 34);
+      const r = v.origin(), d = v.flow === "x" ? 0 : Math.min(0, now.clientY - r.top - 34) || Math.max(0, now.clientY - r.bottom + 34);
       roll = d && this.act === act ? requestAnimationFrame(edge) : 0;
       if (d) { v.scroll.scrollTop += clamp(d * 0.4, -16, 16); pick(); }
     };

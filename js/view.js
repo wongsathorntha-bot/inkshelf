@@ -5,9 +5,9 @@
 // In a column the pages join into one long sheet: no gap, only a thin line where the next page begins, and what is written runs on over it.
 // Several pages can be seen at once: two beside each other (1 x 2), or four (2 x 2). Then a column has rows of two pages, and a slot
 // holds two or four. Such a group of pages shares its place along the way (slot, span).
-import { Wet } from "./wet.js?86";
+import { Wet } from "./wet.js?87";
 import { Emitter, h, s, clamp, debounce, idle, ink, meter, isTouch, isIOS, isWebKit, fastScreen, noteBeat, paintSlice } from "./util.js";
-import { paint, svgD, drawOn, boxHeight, boxInner, bounds, hit, stacked, NOTE_FONT, LINE, BASE } from "./objects.js?86";
+import { paint, svgD, drawOn, boxHeight, boxInner, bounds, hit, stacked, NOTE_FONT, LINE, BASE } from "./objects.js?87";
 import { paper, boxes, notes, ruled, isDark, toneOf } from "./paper.js";
 import { icon } from "./ui.js";
 import { pageList } from "./model.js";
@@ -54,6 +54,7 @@ export class Viewer extends Emitter {
   #small = new Map(); // page key -> a small picture of a page seen before, shown until the page is drawn again
   #live = new Set(); // pages that are on the screen: scrolling must not look at the rest of the book
   #byKey = new Map(); // page key -> page, so a stroke does not search the whole book
+  #origin = null; // where the page area sits on the screen. Measuring it forces a layout, so a stroke reuses it
   #loose = null; // page numbers whose pictures can be dropped once nothing shows them
   #dropAt = 0;
 
@@ -259,6 +260,7 @@ export class Viewer extends Emitter {
   #measure() {
     const r = this.host.getBoundingClientRect(), real = window.devicePixelRatio || 1;
     this.dpr = Math.min(real, 3);
+    this.#origin = null;
     this.px = Number.isInteger(real) ? 1 : real;
     this.vw = this.scroll.clientWidth || r.width;
     this.vh = this.scroll.clientHeight || r.height;
@@ -686,8 +688,16 @@ export class Viewer extends Emitter {
   }
 
   // ---------- coordinates ----------
+  // Where the scroll area sits. A stroke keeps the last answer: the area does not move while the pencil is down.
+  #where() {
+    const o = this.#origin;
+    if (o && (this.writing || performance.now() - o.at < 50)) return o;
+    const r = this.scroll.getBoundingClientRect();
+    return (this.#origin = { left: r.left, top: r.top, right: r.right, bottom: r.bottom, at: performance.now() });
+  }
+  origin() { return this.#where(); }
   at(clientX, clientY, within) { // -> { page, x, y } in page points; `within` keeps a stroke on the page where it began
-    const r = this.scroll.getBoundingClientRect(), sx = clientX - r.left + this.scroll.scrollLeft, sy = clientY - r.top + this.scroll.scrollTop;
+    const g = this.#where(), sx = clientX - g.left + this.scroll.scrollLeft, sy = clientY - g.top + this.scroll.scrollTop;
     let p = within;
     if (!p) {
       let i = this.indexAt(this.flow === "x" ? sx : sy);
@@ -701,7 +711,7 @@ export class Viewer extends Emitter {
     return { page: p, x, y, dx, dy, inside };
   }
   lens(p) { // the same for many points of one page at once: (clientX, clientY) -> [x, y]
-    const r = this.scroll.getBoundingClientRect(), x0 = r.left - this.scroll.scrollLeft + p.left, y0 = r.top - this.scroll.scrollTop + p.top;
+    const g = this.#where(), x0 = g.left - this.scroll.scrollLeft + p.left, y0 = g.top - this.scroll.scrollTop + p.top;
     const sx = p.wd / p.dw, sy = p.ht / p.dh; // the page ends at whole pixels: so the ink lies right under the tip
     return (x, y) => this.fromDisplay(p, (x - x0) / sx, (y - y0) / sy);
   }
