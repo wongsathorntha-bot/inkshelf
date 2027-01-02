@@ -1,6 +1,6 @@
 // Keeps a copy of the app on the device, so it opens without internet.
 // Raise CORE after changing files in js/, css/, icons/ or index.html, and the number behind js/main.js in index.html with it. Raise the others only when vendor/ changes.
-const CORE = "inkshelf-core-68", PDF = "inkshelf-pdf-6.5.438d", OCR = "inkshelf-ocr-7.0.0", TYPE = "inkshelf-type-1";
+const CORE = "inkshelf-core-69", PDF = "inkshelf-pdf-6.5.438d", OCR = "inkshelf-ocr-7.0.0", TYPE = "inkshelf-type-1";
 const FILES = {
   [CORE]: ["./", "config.js", "manifest.webmanifest", "css/app.css", "css/type.css", "icons/icon.svg", "icons/icon-192.png", "icons/apple-touch-icon.png",
     ...["main", "util", "db", "files", "auth", "connection", "frame", "boot", "drive", "lib", "sync", "model", "objects", "stroke", "wet", "inkmeter", "paper", "inks", "letters", "blocks", "type", "typefaces", "rich", "editor", "textbox", "textbar", "flow", "settle", "pagesetup", "pdftext", "keyboard", "text", "toc", "contents", "title", "naming", "pdfdoc", "view", "pen", "crop", "reader", "tabs", "shelf", "setup", "search", "ocr", "notebook", "camera", "shrink", "peek", "ways", "tags", "tagging", "props", "ui", "backup", "backupview", "cover", "covers", "folders", "lock", "kit", "palette", "signs", "clip", "motion"].map(f => `js/${f}.js`),
@@ -37,8 +37,8 @@ self.addEventListener("install", e => e.waitUntil((async () => {
   await self.skipWaiting(); // take over at once. Waiting for a Restart tap left people on the old copy
 })()));
 self.addEventListener("activate", e => e.waitUntil((async () => {
-  for (const k of await caches.keys()) if (k.startsWith("inkshelf-") && !(k in FILES)) await caches.delete(k);
   await self.clients.claim();
+  for (const k of await caches.keys()) if (k.startsWith("inkshelf-") && !(k in FILES)) await caches.delete(k);
 })()));
 self.addEventListener("message", e => {
   if (e.data === "now") self.skipWaiting();
