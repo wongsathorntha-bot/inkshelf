@@ -37,8 +37,8 @@ self.addEventListener("install", e => e.waitUntil((async () => {
   await self.skipWaiting(); // take over at once. Waiting for a Restart tap left people on the old copy
 })()));
 self.addEventListener("activate", e => e.waitUntil((async () => {
-  await self.clients.claim();
   for (const k of await caches.keys()) if (k.startsWith("inkshelf-") && !(k in FILES)) await caches.delete(k);
+  await self.clients.claim();
 })()));
 self.addEventListener("message", e => {
   if (e.data === "now") self.skipWaiting();
