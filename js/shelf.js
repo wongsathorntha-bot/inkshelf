@@ -7,11 +7,11 @@ import { lib, byName } from "./lib.js";
 import { sync, APP_FOLDER, FULL, TINTS, PAINTS } from "./sync.js";
 import { auth } from "./auth.js";
 import { lock, WHEN } from "./lock.js";
-import { LIMITS } from "./tabs.js?88";
+import { LIMITS } from "./tabs.js?89";
 import { drive, FOLDER, SHORTCUT, PDF } from "./drive.js";
 import { peek, kept } from "./peek.js";
 import { indexer, searchAll, searchNames, hitWords } from "./search.js";
-import { exportDoc, canShare } from "./reader.js?88";
+import { exportDoc, canShare } from "./reader.js?89";
 import { showWays, waysHint } from "./ways.js";
 import { setupView, connectDevice, siteBox, friendsDialog, whoDialog, ownerDialog, wrongAccount, outsideDialog } from "./setup.js";
 import { newNotebook, choosePaper } from "./notebook.js";
@@ -29,7 +29,7 @@ import { drawn, inWords, says } from "./signs.js";
 import { FACES, family } from "./type.js";
 import { flag, editTag, tagPdfs, choosePdfs } from "./tagging.js";
 
-export const VERSION = "6.0.2", NAME = "";
+export const VERSION = "6.0.3", NAME = "";
 export const HOME = "OVRA Drive"; // the library, with its folders
 const LOOSE = "Not in a folder"; // with all folders at the left: the PDFs beside the folders
 const narrow = () => innerWidth <= 700; // a phone: no sidebar
@@ -85,6 +85,7 @@ export class Shelf {
     this.tabs = h("nav.tabbar", { "aria-label": "Sections" });
     const grip = h(".railgrip", { role: "separator", tabIndex: 0, "aria-orientation": "vertical", "aria-label": "Width of the left side", title: "Drag to make the left side wider. Double click: as before", onpointerdown: e => this.#widen(e), ondblclick: () => this.#wide(0, true), onkeydown: e => { const d = { ArrowLeft: -16, ArrowRight: 16 }[e.key]; if (d) { e.preventDefault(); this.#wide(this.rail.offsetWidth + d, true); } } });
     fill(host, h(".shelf", h(".openrow", h("span", "Open PDFs"), slot), this.rail, this.main, this.tabs, grip));
+    if (settings.rail === false) this.rail.parentNode.classList.add("norail");
     this.#wide(settings.sideWide);
     matchMedia("(max-width: 700px)").addEventListener("change", () => { this.#drawer(false); this.#refresh(); });
     pdfs.place(slot);
@@ -190,10 +191,20 @@ export class Shelf {
       const twist = list.length > 0 && h(`button.twist${open ? ".open" : ""}`, { type: "button", style: { "--deep": depth }, "aria-label": `${open ? "Hide" : "Show"} the folders in ${name}`, "aria-expanded": String(open), onclick: () => this.#fold(place, open) }, icon("down", 14));
       const options = side && place && btn("more", `Options for the folder ${name}`, e => this.#folderMenu(e.currentTarget, lib.folders.get(place)), { className: "ib tm" });
       if (options) nav.oncontextmenu = e => { e.preventDefault(); this.#folderMenu(options, lib.folders.get(place)); };
-      return [h(".branch", nav, twist, options), ...(open ? list.flatMap(f => branch(f.id, f.name, Math.min(depth + 1, 7))) : [])];
+      const row = h(".branch", nav, twist, options);
+      // The arrow sits on the left when every folder is listed there, and it is easy to miss: that tap then opens the folder instead of hiding what is inside
+      if (twist) row.addEventListener("click", e => {
+        const x = e.clientX - row.getBoundingClientRect().left;
+        const edge = side ? x < 48 + Math.min(depth, 7) * 17 : x > row.clientWidth - 46;
+        if (!edge) return;
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        this.#fold(place, this.#isOpen(place));
+      }, true);
+      return [row, ...(open ? list.flatMap(f => branch(f.id, f.name, Math.min(depth + 1, 7))) : [])];
     };
     const at = this.rail.scrollTop;
-    const recent = item("recent", "clock", "Recently used"), brand = h(".brand", h("img", { src: "icons/icon-192.png", alt: "", width: 30, height: 30 }), h("b", "OVRA"), lock.set && this.#lockBtn()), device = local > 0 && item("device", "device", "Only on this device", local), stored = item("archive", "archive", "Archive", lib.archive ? total.get(lib.archive.id) : 0), others = [item("drive", "drive", "Open from Google Drive"), stored, item("search", "search", "Search all PDFs")];
+    const recent = item("recent", "clock", "Recently used"), brand = h(".brand", btn("close", narrow() ? "Hide the folders" : "Hide the left side", () => this.#left(false), { className: "ib railhide" }), h("img", { src: "icons/icon-192.png", alt: "", width: 30, height: 30 }), h("b", "OVRA"), lock.set && this.#lockBtn()), device = local > 0 && item("device", "device", "Only on this device", local), stored = item("archive", "archive", "Archive", lib.archive ? total.get(lib.archive.id) : 0), others = [item("drive", "drive", "Open from Google Drive"), stored, item("search", "search", "Search all PDFs")];
     this.#onArchive(stored);
     const top = side && kids.get("").length > 0 && item("all", "shelf", HOME, total.get("")), loose = tree.docs.get("").length;
     if (top) this.#target(top, "");
@@ -219,13 +230,31 @@ export class Shelf {
   async #aside(on) {
     if (on && !this.known && lib.folders.size > 60) this.folded = new Set([...lib.tree().kids].filter(([id, list]) => id && list.length).map(x => x[0])); // so many that it is easier to unfold what one needs
     await settings.set("side", on); this.show(!on && this.view === "loose" ? "all" : this.view); }
-  #sideBtn() { // on a phone there is no room for both: there the folders come in from the left
-    const { side } = settings;
-    if ((narrow() && !side) || ![...lib.folders.keys()].some(id => id !== lib.root)) return null;
-    return btn("side", narrow() ? "Folders" : side ? "Folders in the middle again" : "Folders at the left, PDFs in the middle", () => (narrow() ? this.#drawer(true) : this.#aside(!side)), { className: `ib sidebtn${side && !narrow() ? ".on" : ""}`.replaceAll(".", " "), "aria-pressed": String(!!side) });
+  #sideBtn() { // hides the left side, or brings it back. On a phone the folders come in from the left and this same tap puts them away
+    const phone = narrow(), box = this.rail.parentNode;
+    const open = phone ? box.classList.contains("drawn") : !box.classList.contains("norail");
+    if (phone && !settings.side && !open) return null;
+    return btn("side", open ? (phone ? "Hide the folders" : "Hide the left side") : (phone ? "Folders" : "Show the left side"), () => {
+      const now = narrow() ? this.rail.parentNode.classList.contains("drawn") : !this.rail.parentNode.classList.contains("norail");
+      this.#left(!now);
+    }, { className: "ib sidebtn", "aria-pressed": String(open) });
   }
-  #wide(w, keep) { // 0: as it comes
-    const { style } = this.rail.parentNode;
+  #left(show) { // the left side, as a column on a larger screen or as a drawer on a phone
+    if (narrow()) { this.#drawer(!!show); return; }
+    this.rail.parentNode.classList.toggle("norail", !show);
+    settings.set("rail", !!show);
+    this.#paintSide();
+    const s = this.#spot(); this._win?.(true); this.#back(s); this._win?.();
+  }
+  #paintSide() {
+    const b = this.main.querySelector(".topbar .sidebtn");
+    if (!b) return;
+    const next = this.#sideBtn();
+    if (next) b.replaceWith(next); else b.remove();
+  }
+  #wide(w, keep) { // 0: as it comes. Dragged almost shut: hide it, the same as the button
+    const box = this.rail.parentNode, { style } = box;
+    if (keep && w > 0 && w < 120 && !narrow()) { settings.sideWide = 0; this.#left(false); return; }
     if (w) { w = Math.round(Math.min(Math.max(190, w), innerWidth * 0.5)); style.setProperty("--rail", `${w}px`); } else style.removeProperty("--rail");
     if (keep) settings.set("sideWide", w);
     const s = this.#spot(); this._win?.(true); this.#back(s); this._win?.();
@@ -247,6 +276,7 @@ export class Shelf {
     this.veil?.remove();
     this.veil = null;
     if (on) { box.append((this.veil = h(".railveil", { onclick: () => this.#drawer(false) }))); this.rail.querySelector(".nav.on")?.scrollIntoView({ block: "nearest" }); }
+    this.#paintSide();
   }
   #tagList(item) { // in the sidebar
     if (!lib.docs.size && !tags.list.length) return [];
@@ -306,7 +336,7 @@ export class Shelf {
     });
   }
   #lockBtn() { return btn("lock", "Lock InkShelf", () => lock.now(), { className: "ib lockbtn" }); }
-  #top(title, ...right) { return h("header.topbar", this.#inLib && this.#sideBtn(), (this.view.startsWith("s:") || (this.view === "setup" && this.came.startsWith("s:"))) && btn("back", "Back to the settings", () => this.#up(), { className: "ib upbtn" }), h("h1", title, title === "Settings" && h("b.ver", `v${VERSION}`)), h(".grow"), this.#state(), lock.set && this.#lockBtn(), ...right); }
+  #top(title, ...right) { return h("header.topbar", (this.#inLib || this.rail.parentNode.classList.contains("norail")) && this.#sideBtn(), (this.view.startsWith("s:") || (this.view === "setup" && this.came.startsWith("s:"))) && btn("back", "Back to the settings", () => this.#up(), { className: "ib upbtn" }), h("h1", title, title === "Settings" && h("b.ver", `v${VERSION}`)), h(".grow"), this.#state(), lock.set && this.#lockBtn(), ...right); }
 
   // ---------- InkShelf Drive: folders, and the PDFs in them ----------
   #sorted(docs) {

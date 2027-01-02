@@ -96,6 +96,7 @@ const DEFAULTS = {
   flat: false,           // a folder also shows the PDFs of its subfolders
   side: false,           // all folders and subfolders are at the left, and only PDFs in the middle
   sideWide: 0,           // how wide the left side is, in pixels. 0: as it comes
+  rail: true,            // the left side is shown. false: hidden, until the button at the top brings it back
   bar: "sky",            // the colour of the bar with the open PDFs, see BARS in shelf.js
   thumbs: 1,             // how large the pages are when many of them are shown at once: 0, 1 or 2
   motion: true,          // folders, settings, windows and PDFs open with a short movement

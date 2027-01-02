@@ -1,5 +1,5 @@
 // Geometry of annotation objects: how they are drawn, touched, moved, erased and written into a PDF.
-import { segDist, heal, even, brush, ribbon } from "./stroke.js?88";
+import { segDist, heal, even, brush, ribbon } from "./stroke.js?89";
 
 export const NOTE_FONT = '"InkNote", "Sarabun", "Thonburi", "Leelawadee UI", sans-serif';
 export const LINE = 1.32, BASE = 1.078; // text boxes: line height and first baseline, in font sizes (matches the browser's own layout)
