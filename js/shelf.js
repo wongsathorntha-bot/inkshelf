@@ -7,11 +7,11 @@ import { lib, byName } from "./lib.js";
 import { sync, APP_FOLDER, FULL, TINTS, PAINTS } from "./sync.js";
 import { auth } from "./auth.js";
 import { lock, WHEN } from "./lock.js";
-import { LIMITS } from "./tabs.js?67";
+import { LIMITS } from "./tabs.js?69";
 import { drive, FOLDER, SHORTCUT, PDF } from "./drive.js";
 import { peek, kept } from "./peek.js";
 import { indexer, searchAll, searchNames, hitWords } from "./search.js";
-import { exportDoc, canShare } from "./reader.js?67";
+import { exportDoc, canShare } from "./reader.js?69";
 import { showWays, waysHint } from "./ways.js";
 import { setupView, connectDevice, siteBox, friendsDialog, whoDialog, ownerDialog, wrongAccount, outsideDialog } from "./setup.js";
 import { newNotebook, choosePaper } from "./notebook.js";
@@ -29,7 +29,7 @@ import { drawn, inWords, says } from "./signs.js";
 import { FACES, family } from "./type.js";
 import { flag, editTag, tagPdfs, choosePdfs } from "./tagging.js";
 
-export const VERSION = "5.6", NAME = "";
+export const VERSION = "5.8", NAME = "";
 export const HOME = "OVRA Drive"; // the library, with its folders
 const LOOSE = "Not in a folder"; // with all folders at the left: the PDFs beside the folders
 const narrow = () => innerWidth <= 700; // a phone: no sidebar
@@ -953,7 +953,8 @@ export class Shelf {
       [],
       ["look", "palette", "Look", "Theme, colour of the tabs, animations"],
       ["lock", "lock", "Lock", lock.set ? "On, with a passcode" : "Off"],
-      !isStandalone && !PREVIEW && ["install", "grid", "Install", "Use InkShelf like an app"],
+      ["update", "sync", "Updates", `You have v${VERSION}`],
+      !isStandalone && !PREVIEW && ["install", "grid", "Install", "Use OVRA like an app"],
     ].filter(Boolean);
   }
   #settings() {
@@ -966,7 +967,8 @@ export class Shelf {
       const groups = [[]];
       for (const x of parts) x.length ? groups.at(-1).push(x) : groups.push([]);
       fill(this.main, this.#top("Settings"), h(".settings", { dataset: { of: "" } }, groups.map(g => h(".setlist", g.map(([k, ic, label, hint, warn]) => h("button.setrow", { type: "button", onclick: () => { this.setTop = this.main.scrollTop; this.show(`s:${k}`); } }, icon(ic, 22), h("span", h("b", label), h(`small${warn ? ".bad" : ""}`, hint)), icon("down", 16))))),
-        h("p.fine", { onclick: e => { const p = e.currentTarget; p.taps = e.timeStamp - p.at < 900 ? p.taps + 1 : 1; p.at = e.timeStamp; if (p.taps === 7) { p.taps = 0; import("./inkmeter.js").then(m => toast(m.measure() ? "The pen is measured now. Write something." : "The pen is not measured any more.")); } } }, `OVRA v${VERSION}${NAME && ` ${NAME}`}. Built with PDF.js, Tesseract.js, HarfBuzz and free fonts, among them Bai Jamjuree and Sarabun.`)));
+        h("p.fine", { onclick: e => { const p = e.currentTarget; p.taps = e.timeStamp - p.at < 900 ? p.taps + 1 : 1; p.at = e.timeStamp; if (p.taps === 7) { p.taps = 0; import("./inkmeter.js").then(m => toast(m.measure() ? "The pen is measured now. Write something." : "The pen is not measured any more.")); } } }, `OVRA v${VERSION}${NAME && ` ${NAME}`}. Built with PDF.js, Tesseract.js, HarfBuzz and free fonts, among them Bai Jamjuree and Sarabun.`),
+        h("p.updatebtn", h("button.plain", { type: "button", onclick: e => this.#checkUpdate(e.currentTarget) }, "Check for updates"))));
     }
     this.main.scrollTop = top;
   }
@@ -1033,8 +1035,35 @@ export class Shelf {
           act("Lock now", isTouch ? "There is also a lock at the top of the library" : "There is also a lock at the top of the sidebar", "Lock", () => lock.now())]
         : [act("Passcode", "Asks for it when the app was not used for a while, or when you lock it", "Set a passcode", () => lock.choose())]),
         h("p.setp", "This keeps other people out of the app on this device. It does not encrypt the PDFs that are stored here.")];
+    if (id === "update") return [
+      h(".set", h("span", h("b", `OVRA v${VERSION}`), h("small", "This is the copy on this device. A newer one downloads and then the app reloads.")), h("button.primary.small", { type: "button", onclick: e => this.#checkUpdate(e.currentTarget) }, "Check for updates"))];
     if (id === "look") return [flip("side", "Folders at the left", "All folders and subfolders are at the left, and only PDFs in the middle", () => this.#rail()), flip("motion", "Animations", asked() ? "This device is set to less motion, so there are none now" : "Folders, windows, settings and PDFs open with a movement", dress), pick("pace", "How the movement feels", [["smooth", "Smooth"], ["slow", "Slow, like the new iOS"]], "Slow takes longer, the way the new iOS does. It applies when animations are on.", dress), h(".set.barset", h("span", h("b", "Colour of the tabs"), h("small", "The bar at the top with the open PDFs")), h(".barhues", { role: "group", "aria-label": "Colour of the tabs" }, BARS.map(([v, label, c]) => h(`button.hue${settings.bar === v ? ".on" : ""}`, { type: "button", title: label, "aria-label": label, "aria-pressed": String(settings.bar === v), style: { "--tint": c }, onclick: async () => { await settings.set("bar", v); applyTheme(); this.#settings(); } })))), pick("theme", "Theme", [["auto", "Like the device"], ["light", "Light"], ["dark", "Dark"]]), flip("night", "Dark pages while reading", "Inverts the colours of PDF pages")];
     return [h(".set", h("span", h("b", "Use it like an app"), h("small", isIOS ? "In Safari: Share, then Add to Home Screen. Then open InkShelf from the Home Screen. Safari may delete the data of websites you have not used for 7 days, but not of apps on the Home Screen." : /Mac/.test(navigator.platform) ? "In Safari: File, Add to Dock. In Chrome or Edge: the install button in the address bar." : "In Edge or Chrome: the install button in the address bar.")))];
+  }
+  async #checkUpdate(btn) {
+    if (btn) btn.disabled = true;
+    const note = toast("Looking for a new version…", { ms: 30000 });
+    const take = w => { w?.postMessage?.("now"); note.text("Installing the new version…"); setTimeout(() => location.reload(), 800); };
+    try {
+      if (!navigator.serviceWorker || self.INKSHELF_CONFIG?.noServiceWorker) { note.text(`This copy is OVRA v${VERSION}.`); return; }
+      const reg = await navigator.serviceWorker.getRegistration() || await navigator.serviceWorker.register("sw.js", { updateViaCache: "none" });
+      if (reg.waiting) { take(reg.waiting); return; }
+      let saw = false;
+      const ready = new Promise(ok => {
+        const giveUp = setTimeout(() => { if (!saw) ok(false); }, 6000);
+        reg.addEventListener("updatefound", () => {
+          saw = true; clearTimeout(giveUp);
+          note.text("Downloading the new version…");
+          const w = reg.installing, slow = setTimeout(() => ok(true), 90000);
+          w?.addEventListener("statechange", () => { if (w.state === "installed" || w.state === "activated") { clearTimeout(slow); ok(true); } });
+        });
+      });
+      await reg.update().catch(() => {});
+      if (reg.waiting) { take(reg.waiting); return; }
+      if (await ready) take(reg.waiting || reg.installing || reg.active);
+      else note.text(`OVRA v${VERSION} is the latest version.`);
+    } catch { note.text("Could not check. Try again when you are online."); }
+    finally { if (btn) btn.disabled = false; }
   }
   async #uploadAll(docs) {
     if (!(await ask(`Upload ${docs.length === 1 ? "1 PDF" : `${docs.length} PDFs`} to Google Drive?`, `${docs.length === 1 ? `"${cleanName(docs[0].name)}" is` : "They are"} only on this device now. In Google Drive ${docs.length === 1 ? "it takes" : "they take"} ${fmtBytes(docs.reduce((n, d) => n + (d.size || 0), 0))}, and your other devices get ${docs.length === 1 ? "it" : "them"} too.`, "Upload"))) return;
