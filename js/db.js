@@ -99,6 +99,7 @@ const DEFAULTS = {
   bar: "sky",            // the colour of the bar with the open PDFs, see BARS in shelf.js
   thumbs: 1,             // how large the pages are when many of them are shown at once: 0, 1 or 2
   motion: true,          // folders, settings, windows and PDFs open with a short movement
+  pace: "smooth",        // "smooth" or "slow": how long those movements take
   tabs: 0,               // so many tabs are seen, those used last. The others stay open. 0: all
   searchIn: "all",       // searching looks in "names", "text", or both
   doc: null,             // how the last page to type on was set up: { pg, ff, fs, sp, gap, num }
