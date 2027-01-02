@@ -1,8 +1,8 @@
 // Keeps a copy of the app on the device, so it opens without internet.
 // Raise CORE after changing files in js/, css/, icons/ or index.html, and the number behind js/main.js in index.html with it. Raise the others only when vendor/ changes.
-const CORE = "inkshelf-core-72", PDF = "inkshelf-pdf-6.5.438d", OCR = "inkshelf-ocr-7.0.0", TYPE = "inkshelf-type-1";
+const CORE = "inkshelf-core-73", PDF = "inkshelf-pdf-6.5.438d", OCR = "inkshelf-ocr-7.0.0", TYPE = "inkshelf-type-1";
 const FILES = {
-  [CORE]: ["./", "config.js", "manifest.webmanifest", "css/app.css", "css/type.css", "icons/icon.svg", "icons/icon-192.png", "icons/apple-touch-icon.png",
+  [CORE]: ["./", "config.js", "manifest.webmanifest", "css/app.css", "css/type.css", "icons/icon-192.png", "icons/icon-512.png", "icons/apple-touch-icon.png", "icons/maskable-512.png",
     ...["main", "util", "db", "files", "auth", "connection", "frame", "boot", "drive", "lib", "sync", "model", "objects", "stroke", "wet", "inkmeter", "paper", "inks", "letters", "blocks", "type", "typefaces", "rich", "editor", "textbox", "textbar", "flow", "settle", "pagesetup", "pdftext", "keyboard", "text", "toc", "contents", "title", "naming", "pdfdoc", "view", "pen", "crop", "reader", "tabs", "shelf", "setup", "search", "ocr", "notebook", "camera", "shrink", "peek", "ways", "tags", "tagging", "props", "ui", "backup", "backupview", "cover", "covers", "folders", "lock", "kit", "palette", "signs", "clip", "motion"].map(f => `js/${f}.js`),
     ...["ui-latin-400", "ui-latin-500", "ui-latin-600", "ui-thai-400", "ui-thai-500", "ui-thai-600", "ui-extra-400", "note-latin-400", "note-thai-400", "note-extra-400"].map(f => `vendor/fonts/${f}.woff2`), "vendor/type/sarabun-400.woff", "vendor/type/sarabun-700.woff", "vendor/qr.js"],
   [PDF]: ["pdf.min.mjs", "pdf.worker.min.mjs", "pdf.renderer.min.mjs", "cmaps.pack", "fonts.pack"].map(f => `vendor/pdfjs/${f}`),

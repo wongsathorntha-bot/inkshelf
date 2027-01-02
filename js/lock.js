@@ -122,7 +122,7 @@ class Lock extends Emitter {
   }
   #front(d) {
     const p = (this.#pad = pad(this.cfg.n, code => this.#try(code)));
-    fill(d, h(".lockbox", h("img", { src: "icons/icon.svg", alt: "", width: 64, height: 64 }), h("h1", "OVRA is locked"), p.el, h("button.linky.forgot", { type: "button", onclick: () => this.#forgot(d) }, "Forgot the passcode?")));
+    fill(d, h(".lockbox", h("img", { src: "icons/icon-192.png", alt: "", width: 64, height: 64 }), h("h1", "OVRA is locked"), p.el, h("button.linky.forgot", { type: "button", onclick: () => this.#forgot(d) }, "Forgot the passcode?")));
     this.#pause();
   }
   async #try(code) {
@@ -156,7 +156,7 @@ class Lock extends Emitter {
   #forgot(d) {
     this.#pad = null;
     const back = h("button.plain", { type: "button", onclick: () => this.#front(d) }, "Back");
-    fill(d, h(".lockbox", h("img", { src: "icons/icon.svg", alt: "", width: 64, height: 64 }), h("h1", "Forgot the passcode?"),
+    fill(d, h(".lockbox", h("img", { src: "icons/icon-192.png", alt: "", width: 64, height: 64 }), h("h1", "Forgot the passcode?"),
       auth.configured && auth.who
         ? [h("p", `Sign in with the Google account of this library (${auth.masked}). Then the passcode is gone, and you can set a new one. Your PDFs and notes stay as they are.`), h("button.primary", { type: "button", onclick: () => auth.signIn({ prove: true }).catch(e => { fill(back.parentElement.querySelector(".padsay"), e.message); }) }, "Sign in with Google")]
         : [h("p", "This device is not signed in to Google, so InkShelf cannot check who you are. You can only start again: that removes everything InkShelf has stored on this device, also what is not in Google Drive."), h("button.danger", { type: "button", onclick: e => { if (e.currentTarget.dataset.sure) wipe(); else { e.currentTarget.dataset.sure = "1"; e.currentTarget.textContent = "Yes, remove everything from this device"; } } }, "Start again")],
