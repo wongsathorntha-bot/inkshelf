@@ -2,8 +2,8 @@
 import { Emitter, h, uid, clamp, isTouch, isIOS, meter } from "./util.js";
 import { db, settings } from "./db.js";
 import { packed, unpacked } from "./files.js";
-import { STAMPS, paint, bounds, union, hit, inLasso, moved, eraseAt, simplify, recognize, straight, stacked, frameOf, boxPoint, fitIn, fillMode } from "./objects.js";
-import { heal, soften, Line } from "./stroke.js";
+import { STAMPS, paint, bounds, union, hit, inLasso, moved, eraseAt, simplify, recognize, straight, stacked, frameOf, boxPoint, fitIn, fillMode } from "./objects.js?67";
+import { heal, soften, Line } from "./stroke.js?67";
 import { PENS, MARKERS, inkOn } from "./inks.js";
 import { kit, PLAIN, tidy, alike } from "./kit.js";
 import { posAfter, spotsAfter } from "./model.js";
@@ -35,8 +35,21 @@ const common = structuredClone(DEFAULT);
 const USERS = { pens: () => [[common.pen, "c"], [common.shape, "c"], [common.hl, "line"]], marks: () => [[common.hl, "c"], [common.free, "c"]] };
 function suit(kind, was = []) { const list = kit[kind]; for (const [o, k] of USERS[kind]()) if (!list.includes(o[k])) o[k] = list[clamp(was.indexOf(o[k]), 0, list.length - 1)]; }
 kit.on("change", ({ kind, was }) => { if (USERS[kind]) suit(kind, was); });
-let pencil = false, pencilAt = -1e9; // was one used on this device, and when was it seen last?
-export const palmed = () => performance.now() - pencilAt < 450; // what touches the screen now may be the hand that writes
+let pencil = false, pencilAt = -1e9; // was one used on this device, and when did its tip last touch? Hovering does not count: the hand must still be able to move the page
+export const palmed = () => performance.now() - pencilAt < 450; // the tip was just down: a tap now may be the hand, not a choice
+// The line is painted in this turn, not on the next refresh: that wait is what makes it trail the pencil.
+function follow(draw) {
+  let frame = 0, busy = false, wait = false;
+  const run = () => { frame = 0; if (wait) { wait = false; soon(); } };
+  const soon = () => {
+    if (busy) { wait = true; return; }
+    busy = true;
+    try { draw(); } finally { busy = false; }
+    if (wait && !frame) { wait = false; frame = requestAnimationFrame(run); }
+  };
+  soon.cancel = () => { cancelAnimationFrame(frame); frame = 0; wait = false; };
+  return soon;
+}
 
 export class Pen extends Emitter {
   sel = null;   // { page, ids }
@@ -45,7 +58,8 @@ export class Pen extends Emitter {
   deaf = 0;
   #touches = 0;
   #fingers = new Set(); // what touches the glass right now, without the pencil
-  #rests = new Set();   // those of them that are a hand resting on it
+  #rests = new Set();   // those of them that are a hand resting on it, and only while the pencil is down
+  #heldHand = new Set(); // a touch that began while the pencil was down: the browser will not scroll it, so this app does once the pencil lifts
   #pinched = false;
   #palm = new Set();
   #over = 0;
@@ -55,7 +69,9 @@ export class Pen extends Emitter {
     super();
     Object.assign(this, { view, model, el: view.host, opts: { ...common, tool: DEFAULT.tool } });
     const on = (t, f, o) => this.el.addEventListener(t, f.bind(this), o);
-    on("pointerdown", this.#down); on("pointermove", this.#move); on("pointerup", this.#up); on("pointercancel", this.#cancel);
+    on("pointerdown", this.#down); on("pointermove", this.#move); on("pointerrawupdate", this.#move); on("pointerup", this.#up); on("pointercancel", this.#cancel); on("pointerleave", () => this.#nib(null));
+    this.nib = h("i.nib");
+    document.body.append(this.nib);
     for (const t of ["touchstart", "touchmove", "touchend", "touchcancel"]) on(t, this.#touch, { passive: false });
     on("wheel", this.#wheel, { passive: false });
     for (const t of ["gesturestart", "gesturechange", "gestureend"]) on(t, this.#gesture, { passive: false });
@@ -86,6 +102,7 @@ export class Pen extends Emitter {
     if (saved) { for (const k in DEFAULT) if (saved[k] && typeof DEFAULT[k] === "object") { if (Array.isArray(DEFAULT[k])) common[k].splice(0, Infinity, ...saved[k]); else Object.assign(common[k], DEFAULT[k], saved[k]); } this.penSeen = !!saved.penSeen; }
     suit("pens");
     suit("marks");
+    if (settings.glide === false) settings.set("glide", true); // an older build turned this off after one stroke, and then a hand could not move the page
     this.#fresh();
     this.mode();
   }
@@ -102,9 +119,9 @@ export class Pen extends Emitter {
     this.emit("opts");
   }
   get fingerDraws() { return settings.finger === "both" || (settings.finger !== "off" && !this.penSeen); } // else it moves the page
-  // An Apple Pencil (or another pen) is in use, even if it only hovers over the page. A web page cannot know earlier that there is one.
-  #pencil() {
-    pencilAt = performance.now();
+  // An Apple Pencil (or another pen) is in use. Hovering over the page is enough to know that, but only the tip touching counts as writing: otherwise the hand can never move the page.
+  #pencil(down) {
+    if (down) pencilAt = performance.now();
     if (this.penSeen) return;
     this.penSeen = true;
     this.mode();
@@ -112,8 +129,8 @@ export class Pen extends Emitter {
     this.emit("opts");
     this.emit("pencil");
   }
-  // On an iPad the system itself scrolls under a finger, also while a drawing tool is chosen: nothing is smoother. The pencil and a
-  // resting hand are kept from it in #touch. If it takes a pencil stroke away all the same, this app moves the pages again, see #cancel.
+  // On an iPad the system itself scrolls under a finger, in a drawing tool as well as with the hand: nothing is smoother.
+  // The pencil, and a hand that rests while the pencil is down, are kept from it in #touch. If a stroke is taken away all the same, #cancel puts the page back.
   get glides() { return isIOS && this.view.flow === "y" && settings.glide !== false && !["read", "text"].includes(this.opts.tool) && !this.fingerDraws; }
   mode() {
     const t = this.opts.tool, el = this.el;
@@ -145,16 +162,17 @@ export class Pen extends Emitter {
     if (now < this.deaf) return e.preventDefault();
     this.byMouse = type === "mouse";
     if (type === "pen") {
-      this.#pencil();
-      this.#endTwo(false); // the palm landed first and looked like two fingers
-      for (const id of this.#fingers) this.#rests.add(id); // what lay there before the pencil came holds the hand, until it is lifted
-      this.view.land();
+      this.#nib(null);
+      this.#pencil(true);
+      this.#endTwo(false, true); // the palm landed first and looked like two fingers: that pinch is thrown away
+      for (const id of this.#fingers) { this.#rests.add(id); this.#heldHand.add(id); } // already on the glass: a resting hand, until the pencil lifts
+      this.view.pinchCancel();
     }
-    if (type === "touch" && (this.#pinched || this.act?.pen || palmed())) { this.#palm.add(e.pointerId); return; } // the hand resting while writing
+    if (type === "touch" && (this.#pinched || this.act?.pen)) { this.#palm.add(e.pointerId); return; } // a hand resting while the pencil is actually down
     if (this.act) { if (!(type === "pen" && !this.act.pen)) return; this.#abort(); } // the pencil always wins over a finger
     if (this.editor?.kind === "flow" && e.button === 0 && !e.target.closest?.(".adder") && this.view.at(e.clientX, e.clientY).page.fl === this.editor.id) { // beside the text: a tap puts the cursor there, a drag moves the pages
       const ed = this.editor;
-      this.act = Object.assign(this.#pan(e, null, () => { this.hush = true; if (this.editor === ed) ed.tap(e.clientX, e.clientY); }), { id: e.pointerId, pen: type === "pen", finger: type === "touch", since: now, top: this.view.scroll.scrollTop });
+      this.act = Object.assign(this.#pan(e, null, () => { this.hush = true; if (this.editor === ed) ed.tap(e.clientX, e.clientY); }), { id: e.pointerId, pen: type === "pen", finger: type === "touch", since: now, top: this.view.scroll.scrollTop, left: this.view.scroll.scrollLeft });
       try { this.el.setPointerCapture(e.pointerId); } catch {}
       return e.preventDefault();
     }
@@ -181,7 +199,7 @@ export class Pen extends Emitter {
       if (act && !["read", "cursor", "text"].includes(tool) && (type !== "touch" || this.fingerDraws)) { act.writes = true; this.view.pause(true); }
     }
     if (!act) return;
-    Object.assign(act, { id: e.pointerId, pen: type === "pen", finger: type === "touch", since: now, top: this.view.scroll.scrollTop });
+    Object.assign(act, { id: e.pointerId, pen: type === "pen", finger: type === "touch", since: now, top: this.view.scroll.scrollTop, left: this.view.scroll.scrollLeft });
     this.act = act;
     if (!act.native) { try { this.el.setPointerCapture(e.pointerId); } catch {} e.preventDefault(); }
   }
@@ -193,9 +211,11 @@ export class Pen extends Emitter {
     act.up = u => { if (moved || performance.now() - t > 500) return up?.(u); act.cancel?.(); this.view.clearLive(); tap(); };
   }
   #move(e) {
-    if (e.pointerType === "pen") this.#pencil();
+    if (e.pointerType === "pen") this.#pencil(e.buttons > 0);
     const a = this.act;
-    if (!a && e.pointerType === "mouse") this.#hover(e);
+    if (!a && e.pointerType === "pen" && !e.buttons) this.#nib(e);
+    else if (e.pointerType === "pen") this.#nib(null);
+    else if (!a && e.pointerType === "mouse") this.#hover(e);
     if (!a || a.id !== e.pointerId) return;
     a.move?.(this.#news(a, e), e);
   }
@@ -219,15 +239,31 @@ export class Pen extends Emitter {
     this.act = null;
     a.up?.(e);
     if (a.writes) this.view.pause(false);
+    if (a.pen) this.#handFree();
   }
   #cancel(e) {
     this.#palm.delete(e.pointerId);
     const a = this.act;
     if (a?.id !== e.pointerId) return;
-    if (a.pen && this.glides && performance.now() - a.since < 500) setTimeout(() => { if (Math.abs(this.view.scroll.scrollTop - a.top) > 3) settings.set("glide", false).then(() => this.mode()); }, 160); // the system scrolls with the pencil: not on this device then
-    if (a.pen && a.keep) { this.act = null; a.up(e); if (a.writes) this.view.pause(false); } else this.#abort(); // the system interrupted the pencil: what was written stays
+    if (a.pen && a.keep) {
+      this.act = null;
+      a.up(e);
+      if (a.writes) this.view.pause(false);
+      const sc = this.view.scroll;
+      if (Math.abs(sc.scrollTop - a.top) > 2 || Math.abs(sc.scrollLeft - a.left) > 2) sc.scrollTo(a.left, a.top); // the system moved the page under the pencil: put it back where the stroke began
+    } else this.#abort(); // the system interrupted the pencil: what was written stays when the stroke asked to be kept
+    if (a.pen) this.#handFree();
   }
   #abort() { const a = this.act; this.act = null; a?.cancel?.(); this.view.clearLive(); if (a?.writes) this.view.pause(false); }
+  #nib(e) {
+    const el = this.nib;
+    if (!el) return;
+    if (!e) { el.classList.remove("on"); return; }
+    el.classList.add("on");
+    el.style.left = `${e.clientX}px`;
+    el.style.top = `${e.clientY}px`;
+  }
+  #handFree() { this.#rests.clear(); this.#palm.clear(); } // the pencil is up: the hand still on the page may move it and pinch
 
   // A picture under the fingers may be exchanged for a sharper one, and its page may leave. The browser goes on telling that old
   // picture alone what the fingers do, so it passes this on. Otherwise zooming would stop halfway and stay stuck.
@@ -237,33 +273,56 @@ export class Pen extends Emitter {
     if (!q.isConnected) trackpad ? this.#gesture(e) : this.#touch(e);
     if (trackpad ? e.type === "gestureend" : e.type !== "touchmove" && !e.targetTouches?.length) for (const t of LATER) q.removeEventListener(t, this.#lost);
   };
-  // The side of a hand touches the glass with much more than a fingertip. Only asked when there is a pencil
-  #broad(x) { return this.penSeen && !this.fingerDraws && Math.max(x.radiusX || 0, x.radiusY || 0) > (performance.now() - pencilAt < 10000 ? 34 : 46); }
+  // The side of a hand, and only while the pencil is down. A finger put down to move the page, however wide, is not this.
+  #broad(x) { return !!this.act?.pen && this.penSeen && !this.fingerDraws && Math.max(x.radiusX || 0, x.radiusY || 0) > 36; }
+  // A hand that was already down while the pencil wrote: the browser refused to scroll it, so drag it here once the pencil is up.
+  #dragHand(e, t) {
+    if (this.fingerDraws || this.act?.pen || this.two || ["read", "text", "cursor"].includes(this.opts.tool)) return false;
+    if (this.act?.hand != null) {
+      if (t.length !== 1) return false; // a second finger is a pinch, not this drag
+      const x = t.find(q => q.identifier === this.act.hand);
+      if (!x) return false;
+      this.act.move(null, { clientX: x.clientX, clientY: x.clientY });
+      return true;
+    }
+    if (this.act || e.type !== "touchmove" || t.length !== 1 || !this.#heldHand.has(t[0].identifier)) return false;
+    const x = t[0], pan = this.#pan({ clientX: x.clientX, clientY: x.clientY, pointerType: "touch" }, null);
+    this.act = Object.assign(pan, { hand: x.identifier, finger: true, since: performance.now(), top: this.view.scroll.scrollTop, left: this.view.scroll.scrollLeft });
+    return true;
+  }
   // Two fingers: zoom and move, in every tool
   #touch(e) {
     if (e.type === "touchstart") this.#follow(e.target);
     if (e.type === "touchstart") this.hush = false;
     else if (e.type === "touchend" && this.hush && e.cancelable) e.preventDefault(); // the tap opened a menu or began typing: no click may follow, it would end that again
     const all = [...e.touches].filter(x => x.touchType !== "stylus"), draws = !["read", "text", "cursor"].includes(this.opts.tool);
+    const writes = this.act?.pen || [...e.changedTouches].some(x => x.touchType === "stylus");
+    if (e.type === "touchstart" && draws && writes) for (const x of e.changedTouches) if (x.touchType !== "stylus") this.#heldHand.add(x.identifier);
     if (e.type === "touchstart") for (const x of e.changedTouches) if (draws && x.touchType !== "stylus" && this.#broad(x)) this.#rests.add(x.identifier);
     this.#fingers = new Set(all.map(x => x.identifier));
     for (const id of this.#rests) if (!this.#fingers.has(id)) this.#rests.delete(id);
-    const t = all.filter(x => !this.#rests.has(x.identifier));
-    if (draws && all.length && !t.length && !this.act?.pen && e.type !== "touchend") { // only the hand: nothing may move under it
+    for (const id of this.#heldHand) if (!this.#fingers.has(id)) this.#heldHand.delete(id);
+    if ((e.type === "touchend" || e.type === "touchcancel") && this.act?.hand != null && [...e.changedTouches].some(x => x.identifier === this.act.hand)) {
+      const a = this.act;
+      this.act = null;
+      e.type === "touchend" ? a.up?.() : a.cancel?.();
+    }
+    const t = this.act?.pen ? all.filter(x => !this.#rests.has(x.identifier)) : all; // pencil up: the resting hand counts, so it can move and zoom
+    if (draws && all.length && !t.length && this.act?.pen && e.type !== "touchend") { // only the hand, and the pencil is still down: nothing may move under it
       if (e.cancelable) e.preventDefault();
       if (this.act?.finger) this.#abort();
       this.#touches = 0;
       return;
     }
     this.#touches = t.length;
-    const palm = palmed(); // a resting hand can look like two fingers
-    const writes = this.act?.pen || [...e.changedTouches].some(x => x.touchType === "stylus"), free = this.opts.tool === "read" || (this.glides && !writes && !palm); // may the system scroll?
+    const free = this.opts.tool === "read" || (this.glides && !writes); // a finger may scroll, in the hand and in a drawing tool, as soon as the pencil is up
     if (((e.type === "touchstart" && !free) || (e.type === "touchmove" && writes && this.glides)) && e.cancelable && !e.target.closest?.(".editor,.sel")) e.preventDefault();
     if (this.#zoomByTouch(e, t)) return;
     if (this.act?.holding && e.cancelable) e.preventDefault();
+    if (this.#dragHand(e, t)) { if (e.cancelable) e.preventDefault(); return; }
     if (t.length === 1 && !this.act) this.#nativePull(e, t[0]);
     else if (this.pulling) this.#nativePull(e, null);
-    if (t.length >= 2 && !this.act?.pen && (this.two?.how || !palm)) {
+    if (t.length >= 2 && !this.act?.pen) { // two fingers zoom and move in every tool, also just after a stroke. A still hand does nothing, see #twoFingers
       if (e.cancelable) e.preventDefault();
       this.#twoFingers(t[0], t[1]);
     } else this.#endTwo(e.type === "touchend");
@@ -276,9 +335,9 @@ export class Pen extends Emitter {
   #twoFingers(a, b) {
     const v = this.view, r = v.scroll.getBoundingClientRect(), X = (a.clientX + b.clientX) / 2, Y = (a.clientY + b.clientY) / 2, d = Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY), id = `${a.identifier} ${b.identifier}`;
     if (this.two && this.two.id !== id) this.#endTwo(false); // a third finger, or another one stayed
-    if (!this.two) { this.#abort(); this.#pinched = true; this.two = { id, X, Y, d, how: "" }; return; }
-    const two = this.two, spread = Math.abs(d - two.d);
-    if (two.how !== "zoom" && (two.how === "move" ? spread > 20 && Math.abs(Math.log(d / two.d)) > 0.09 : spread > 9)) {
+    if (!this.two) { this.#abort(); this.#pinched = true; this.two = { id, X, Y, d, how: "", at: performance.now() }; return; }
+    const two = this.two, spread = Math.abs(d - two.d), moved = Math.hypot(X - two.X, Y - two.Y);
+    if (two.how !== "zoom" && spread > 4 && (two.how !== "move" || spread > moved * 0.7)) { // a pinch wins as soon as the fingers clearly spread, even if they also slide
       two.pan = null;
       Object.assign(two, { how: "zoom", d });
       v.pinchStart(X - r.left, Y - r.top);
@@ -290,10 +349,11 @@ export class Pen extends Emitter {
       two.pan.move(null, { clientX: X, clientY: Y });
     }
   }
-  #endTwo(meant) {
+  #endTwo(meant, drop) {
     const two = this.two;
     this.two = null;
-    if (two?.how === "zoom") this.view.pinchEnd();
+    if (two && !two.how && meant && performance.now() - two.at < 280) this.emit("undo"); // two fingers, and they did not slide: undo, as in GoodNotes
+    if (two?.how === "zoom") drop ? this.view.pinchCancel() : this.view.pinchEnd();
     if (two?.pan) meant ? two.pan.up() : two.pan.cancel();
   }
   // The browser is scrolling, reaches the end, and the finger goes on: that is a pull too
@@ -525,21 +585,22 @@ export class Pen extends Emitter {
     if (!start.inside) return this.#pan(e);
     const pen = e.pointerType === "pen", px = 1 / page.s, line = new Line(o.w, px), c = inkOn(page, o.c), obj = { k: "pen", p: page.key, s: o.s, c, w: o.w };
     const live = v.wet.start(page, { s: o.s, c, w: o.w }, line);
-    let shape = null, frame = 0, hold = 0, hx = e.clientX, hy = e.clientY, last = null, done = false;
-    const draw = () => { frame = 0; if (shape) return v.sketch(page, (ctx, on) => on(ctx, shape)); const t0 = meter.on && performance.now(), m = last, more = pen && m ? this.#expected(line, m, v.lens(page), act) : []; live.draw(more); if (more.length) this.#still(() => last === m && !done && !frame && !shape, () => live.draw()); if (t0) meter.on?.drawn(line, more, t0, more.theirs); };
+    let shape = null, hold = 0, hx = e.clientX, hy = e.clientY, last = null, done = false;
+    const draw = () => { if (shape) return v.sketch(page, (ctx, on) => on(ctx, shape)); const t0 = meter.on && performance.now(), m = last, more = pen && m ? this.#expected(line, m, v.lens(page), act) : []; live.draw(more); if (more.length) this.#still(() => last === m && !done && !shape, () => live.draw()); if (t0) meter.on?.drawn(line, more, t0, more.theirs); };
+    const soon = follow(draw);
     const wait = () => { clearTimeout(hold); hold = setTimeout(() => { const r = recognize(flat(heal(line.raw, 3, o.w))); if (r) { shape = { k: "shape", p: page.key, c, w: o.w, ...r }; live.hide(); draw(); navigator.vibrate?.(8); } }, 560); };
     const act = {
       keep: true,
       move: (all, m) => {
         const at = v.lens(page);
-        if (shape) { if (shape.s === "line") { shape.pts = straight(shape.pts[0], shape.pts[1], ...at(m.clientX, m.clientY)); frame ||= requestAnimationFrame(draw); } return; }
+        if (shape) { if (shape.s === "line") { shape.pts = straight(shape.pts[0], shape.pts[1], ...at(m.clientX, m.clientY)); soon(); } return; }
         for (const ev of all) this.#put(line, ev, at, pen);
         last = m;
         if (Math.hypot(m.clientX - hx, m.clientY - hy) > 3) { hx = m.clientX; hy = m.clientY; wait(); }
-        frame ||= requestAnimationFrame(draw);
+        soon();
       },
       up: m => {
-        clearTimeout(hold); cancelAnimationFrame(frame);
+        clearTimeout(hold); soon.cancel();
         if (done) return;
         done = true;
         if (shape) { this.#add(page, shape); v.clearLive(); return; }
@@ -549,9 +610,9 @@ export class Pen extends Emitter {
         const ready = { ...obj, pts: tidyUp(line) }, ids = v.fresh(() => this.#add(page, ready));
         v.wet.keep(live, ids, paint(ready).path);
       },
-      cancel: () => { clearTimeout(hold); cancelAnimationFrame(frame); live.hide(); },
+      cancel: () => { clearTimeout(hold); soon.cancel(); live.hide(); },
     };
-    this.#put(line, e, v.lens(page), pen); draw(); wait(); // the first dot is there at once
+    this.#put(line, e, v.lens(page), pen); soon(); wait(); // the first dot is there at once
     return act;
   }
   #put(line, ev, at, pen) {
@@ -560,12 +621,32 @@ export class Pen extends Emitter {
     line.add(...at(x, y), pen && p > 0 ? Math.min(1, Math.max(0.04, p) ** 0.62) : null, ev.timeStamp);
   }
   // Where the pencil will be when the picture is seen. The browser may say it. It is believed when that fits how the line goes, else the line itself tells
-  #expected(line, m, at, act) {
-    const own = line.ahead(16), k = line.n * 3 - 3, T = line.t.at(-1), X = line.raw[k], Y = line.raw[k + 1], theirs = [];
-    for (const ev of m.getPredictedEvents?.() || []) if (ev.timeStamp > T && ev.timeStamp > (act.seen ?? 0) && ev.timeStamp < T + 21) theirs.push(...at(ev.clientX, ev.clientY), line.raw[k + 2]);
+  #expected(line, m, at, act, ms = 18) {
+    const own = line.ahead(ms), k = line.n * 3 - 3, T = line.t.at(-1), X = line.raw[k], Y = line.raw[k + 1], theirs = [];
+    for (const ev of m.getPredictedEvents?.() || []) if (ev.timeStamp > T && ev.timeStamp > (act.seen ?? 0) && ev.timeStamp < T + ms + 6) theirs.push(...at(ev.clientX, ev.clientY), line.raw[k + 2]);
     if (!theirs.length || !own.length) return own;
     const a = theirs.at(-3) - X, b = theirs.at(-2) - Y, c = own.at(-3) - X, d = own.at(-2) - Y, l = Math.hypot(a, b), n = Math.hypot(c, d);
     return l < 2 * n + 2 * line.px && a * c + b * d > 0.5 * l * n ? Object.assign(theirs, { theirs: true }) : own;
+  }
+  // One point, a little ahead, and only along the stroke. A step off to the side becomes a fringe on a highlight.
+  #lead(line, m, at) {
+    if (line.n < 2) return [];
+    const k = line.n * 3 - 3, X = line.raw[k], Y = line.raw[k + 1], T = line.t.at(-1);
+    const ux = X - line.raw[k - 3], uy = Y - line.raw[k - 2], ul = Math.hypot(ux, uy) || 1;
+    const take = (x, y) => {
+      const dx = x - X, dy = y - Y, l = Math.hypot(dx, dy), a = Math.max(0, line.n - 4);
+      const speed = (line.s.at(-1) - line.s[a]) / Math.max(1, T - line.t[a]), most = Math.max(line.px * 2, speed * 18);
+      if (l < line.px * 0.4 || l > most) return [];
+      if ((dx * ux + dy * uy) / (l * ul) < 0.82) return [];
+      return [x, y, line.raw[k + 2]];
+    };
+    for (const ev of [...(m.getPredictedEvents?.() || [])].reverse()) {
+      if (ev.timeStamp <= T || ev.timeStamp > T + 18) continue;
+      const got = take(...at(ev.clientX, ev.clientY));
+      if (got.length) return got;
+    }
+    const own = line.ahead(16);
+    return own.length >= 3 ? take(own.at(-3), own.at(-2)) : [];
   }
   #still(rests, back) { let n = 2; const look = () => { if (rests()) --n ? requestAnimationFrame(look) : back(); }; requestAnimationFrame(look); } // no news for two pictures: the pencil stands still, and what was expected goes
   // The place where the pencil left the glass is often in no event before. Without it quick lines end too early
@@ -580,25 +661,26 @@ export class Pen extends Emitter {
     const v = this.view, at = v.at(e.clientX, e.clientY), page = at.page, o = this.opts.hl;
     if (!at.inside) return this.#pan(e);
     const g = page.g, a = g ? g.at(at.x, at.y, 9) : -1;
-    let frame = 0;
     if (a >= 0) {
       const m = o.mode === "text" ? "hl" : o.mode, c = m === "hl" ? o.c : inkOn(page, o.line);
       let b = a, quads = [], dark = null;
+      const draw = () => { v.sketch(page, (ctx, on) => quads.length && on(ctx, { k: "mark", m, c, q: quads, b: dark ? "n" : "" }), dark ? "" : "multiply"); };
+      const soon = follow(draw);
       return {
         move: (_, ev) => {
           const q = v.at(ev.clientX, ev.clientY, page);
           b = g.at(q.x, q.y);
           quads = g.quads(Math.min(a, b), Math.max(a, b));
           dark ??= quads.length ? this.#onDark(page, quads) : null;
-          frame ||= requestAnimationFrame(() => { frame = 0; v.sketch(page, (ctx, on) => quads.length && on(ctx, { k: "mark", m, c, q: quads, b: dark ? "n" : "" }), dark ? "" : "multiply"); });
+          soon();
         },
         up: () => {
-          cancelAnimationFrame(frame);
+          soon.cancel();
           const [from, to] = g.trim(Math.min(a, b), Math.max(a, b)), q = g.quads(from, to);
           if (q.length && page.fl) this.#markText(page, from, to, m, c); else if (q.length) this.model.add({ k: "mark", p: page.key, m, c, q, t: g.slice(from, to), ...(dark && m === "hl" && { b: "n" }) });
           v.clearLive();
         },
-        cancel: () => cancelAnimationFrame(frame),
+        cancel: () => soon.cancel(),
       };
     }
     const thin = o.mode === "ul" || o.mode === "st"; // no text here
@@ -611,8 +693,8 @@ export class Pen extends Emitter {
   }
   #brush(at, e, { s, c, w }) {
     const v = this.view, { page } = at, dark = v.dark(page, [[at.x, at.y], [at.x + 9, at.y], [at.x - 9, at.y], [at.x, at.y + 9]]), night = dark && { b: "n" };
-    const obj = { k: "hl", p: page.key, c, w, ...night }, px = 1 / page.s, stroke = new Line(w, px), look = { s: "hl", c, w, ...(dark ? { alpha: 0.42 } : { blend: "multiply" }) }, pen = e.pointerType === "pen", flatten = a => a.filter((_, i) => i % 3 < 2);
-    let live = null, seen = null, frame = 0, hold = 0, held = false, line = s === "line", hx = e.clientX, hy = e.clientY, last = at;
+    const obj = { k: "hl", p: page.key, c, w, ...night }, px = 1 / page.s, stroke = new Line(w, px), look = { s: "hl", c, w, ...(dark ? { alpha: 0.42 } : { blend: "multiply" }) }, flatten = a => a.filter((_, i) => i % 3 < 2);
+    let live = null, seen = null, hold = 0, held = false, line = s === "line", hx = e.clientX, hy = e.clientY, last = at;
     const now = () => {
       if (s === "box") {
         const [x0, x1] = [at.dx, last.dx].map(x => clamp(x, 0, page.dw)).sort((a, b) => a - b), [y0, y1] = [at.dy, last.dy].map(y => (v.joined ? y : clamp(y, 0, page.dh))).sort((a, b) => a - b);
@@ -621,27 +703,27 @@ export class Pen extends Emitter {
       return { ...obj, pts: line ? straight(at.x, at.y, last.x, last.y) : flatten(tidyUp(stroke)) };
     };
     const draw = () => {
-      frame = 0;
       if (s === "box" || line) { live?.hide(); live = null; return v.sketch(page, (ctx, on) => on(ctx, now()), dark ? "" : "multiply"); }
       v.clearLive();
-      const m = seen, more = pen && m ? this.#expected(stroke, m, v.lens(page), act) : [], mine = (live ||= v.wet.start(page, look, stroke));
+      const m = seen, more = m && !line && !held ? this.#lead(stroke, m, v.lens(page)) : [], mine = (live ||= v.wet.start(page, look, stroke));
       mine.draw(more);
-      if (more.length) this.#still(() => seen === m && mine === live && !frame, () => mine.draw());
+      if (more.length) this.#still(() => seen === m && mine === live && !held && !line, () => mine.draw());
     };
+    const soon = follow(draw);
     const wait = () => { clearTimeout(hold); if (s === "hand" && !held) hold = setTimeout(() => { if (stroke.n > 3) { held = line = true; draw(); navigator.vibrate?.(8); } }, 560); }; // held still at the end: a straight line, as with the pen
     const act = {
       keep: true,
       move: (all, m) => {
         const to = v.lens(page);
-        for (const ev of all) this.#put(stroke, ev, to, pen);
+        for (const ev of all) this.#put(stroke, ev, to, false);
         last = v.at(m.clientX, m.clientY, page);
         seen = m;
         line = s === "line" || held || (s === "hand" && m.shiftKey);
         if (Math.hypot(m.clientX - hx, m.clientY - hy) > 3) { hx = m.clientX; hy = m.clientY; wait(); }
-        frame ||= requestAnimationFrame(draw);
+        soon();
       },
       up: () => {
-        clearTimeout(hold); cancelAnimationFrame(frame);
+        clearTimeout(hold); soon.cancel();
         const o = now(), pts = s === "hand" && !line ? o.pts : [], n = pts.length, far = Math.hypot(last.x - at.x, last.y - at.y) * v.S;
         if (s === "box") { if (Math.min(Math.abs(last.dx - at.dx), Math.abs(last.dy - at.dy)) * v.S > 4) this.#add(page, o); }
         else if (line) { if (far > 4) this.#add(page, o); }
@@ -654,9 +736,10 @@ export class Pen extends Emitter {
         live?.hide();
         v.clearLive();
       },
-      cancel: () => { clearTimeout(hold); cancelAnimationFrame(frame); live?.hide(); },
+      cancel: () => { clearTimeout(hold); soon.cancel(); live?.hide(); },
     };
-    this.#put(stroke, e, v.lens(page), pen);
+    this.#put(stroke, e, v.lens(page), false);
+    soon();
     return act;
   }
 
@@ -668,7 +751,7 @@ export class Pen extends Emitter {
     let X = e.clientX, Y = e.clientY, frame = 0;
     const draw = () => { frame = 0; const parts = [...left.values()].flat(); v.clearLive(); for (const page of all.keys()) { const mine = parts.filter(q => q.p === page.key); if (mine.length) v.sketch(page, (ctx, on) => mine.forEach(q => on(ctx, q)), "multiply", true); } };
     const rub = (page, { x: px, y: py }, { x, y }) => {
-      if (!all.has(page)) all.set(page, this.model.onPage(page.key).filter(can).map(obj => [obj, bounds(obj)]));
+      if (!all.has(page)) { if (page?.flatIds) v.promote(page); all.set(page, this.model.onPage(page.key).filter(can).map(obj => [obj, bounds(obj)])); }
       const far = b => Math.max(px, x) + r < b[0] || Math.min(px, x) - r > b[2] || Math.max(py, y) + r < b[1] || Math.min(py, y) - r > b[3];
       for (const [obj, box] of all.get(page)) {
         if (far(box)) continue; // on a full page that is nearly everything
@@ -739,6 +822,7 @@ export class Pen extends Emitter {
   // ---------- lasso and selection ----------
   #lasso(e) {
     const v = this.view, at = v.at(e.clientX, e.clientY), page = at.page, had = this.sel, pts = [at.x, at.y];
+    if (page?.flatIds) v.promote(page);
     this.select(null);
     let frame = 0, far = 0;
     return {
