@@ -7,11 +7,11 @@ import { lib, byName } from "./lib.js";
 import { sync, APP_FOLDER, FULL, TINTS, PAINTS } from "./sync.js";
 import { auth } from "./auth.js";
 import { lock, WHEN } from "./lock.js";
-import { LIMITS } from "./tabs.js?69";
+import { LIMITS } from "./tabs.js?70";
 import { drive, FOLDER, SHORTCUT, PDF } from "./drive.js";
 import { peek, kept } from "./peek.js";
 import { indexer, searchAll, searchNames, hitWords } from "./search.js";
-import { exportDoc, canShare } from "./reader.js?69";
+import { exportDoc, canShare } from "./reader.js?70";
 import { showWays, waysHint } from "./ways.js";
 import { setupView, connectDevice, siteBox, friendsDialog, whoDialog, ownerDialog, wrongAccount, outsideDialog } from "./setup.js";
 import { newNotebook, choosePaper } from "./notebook.js";
@@ -29,7 +29,7 @@ import { drawn, inWords, says } from "./signs.js";
 import { FACES, family } from "./type.js";
 import { flag, editTag, tagPdfs, choosePdfs } from "./tagging.js";
 
-export const VERSION = "5.8", NAME = "";
+export const VERSION = "5.8.1", NAME = "";
 export const HOME = "OVRA Drive"; // the library, with its folders
 const LOOSE = "Not in a folder"; // with all folders at the left: the PDFs beside the folders
 const narrow = () => innerWidth <= 700; // a phone: no sidebar
@@ -1015,7 +1015,7 @@ export class Shelf {
     }
     if (id === "reading") return [pick("flow", "Scroll pages", [["y", "Up and down"], ["x", "Sideways, page by page"]], "Drag past the last page and let go to add a page"),
         pick("up", "Pages at once", [[1, "One page"], [2, "1 × 2, two side by side"], [3, "2 × 1, one above the other"], [4, "2 × 2, four pages"]]),
-        pick("fits", "Page size when you scroll sideways", [["page", "Whole page"], ["wide", "Fit to width"], ["high", "Fit to height"]], "This is also the smallest size: a page always fills the screen in its width or its height"),
+        pick("fits", "Page size when you scroll sideways", [["page", "Whole page"], ["wide", "Fit to width"], ["high", "Fit to height"]], "A pinch can go a little smaller than this. Letting go returns to it"),
         flip("wide", "Fit to width", "When you scroll up and down, a page is as wide as the screen"),
         flip("stopWide", "Lock at page width", "Zooming in or out stops there first. Zoom further to go on"),
         pick("tabs", "Tabs at the top", LIMITS, "With a limit, the PDFs you used last have a tab. The others stay open: the button at the end of the row lists them", () => this.pdfs.limit(settings.tabs)),
