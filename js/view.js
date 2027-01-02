@@ -1,13 +1,13 @@
 // Shows the pages: layout, zoom, scrolling, drawing PDF pages and the annotations on top of them.
 // Pages run either in one long column ("y") or sideways, one at a time ("x"). Sideways every page has a slot at least as
 // wide as the screen, and the screen always comes to rest inside one slot. There every page has a size of its own (s): it fills the screen
-// in its width or its height, as it was chosen (fits), and that is the smallest size. S is the size of the page that is on the screen.
+// in its width or its height, as it was chosen (fits), and that is the size it returns to. A pinch may go a little smaller. S is the size of the page that is on the screen.
 // In a column the pages join into one long sheet: no gap, only a thin line where the next page begins, and what is written runs on over it.
 // Several pages can be seen at once: two beside each other (1 x 2), or four (2 x 2). Then a column has rows of two pages, and a slot
 // holds two or four. Such a group of pages shares its place along the way (slot, span).
-import { Wet } from "./wet.js?67";
+import { Wet } from "./wet.js?70";
 import { Emitter, h, s, clamp, debounce, idle, ink, meter, isTouch, isIOS, isWebKit } from "./util.js";
-import { paint, svgD, drawOn, boxHeight, boxInner, bounds, hit, stacked, NOTE_FONT, LINE, BASE } from "./objects.js?67";
+import { paint, svgD, drawOn, boxHeight, boxInner, bounds, hit, stacked, NOTE_FONT, LINE, BASE } from "./objects.js?70";
 import { paper, boxes, notes, ruled, isDark, toneOf } from "./paper.js";
 import { icon } from "./ui.js";
 import { pageList } from "./model.js";
@@ -509,7 +509,7 @@ export class Viewer extends Emitter {
   #goal = 0;   // the size it is heading for
   #still = 0;  // until then the wheel does not zoom: it has just reached page width
   #look = 0;
-  get least() { return this.flow === "x" ? this.#fitScale() : Math.max(LEAST, Math.min(this.#usual() / 4, this.vh / SEEN / (this.tallest || 800))); } // sideways a page always fills the screen
+  get least() { return this.flow === "x" ? this.#fitScale() : Math.max(LEAST, Math.min(this.#usual() / 4, this.vh / SEEN / (this.tallest || 800))); } // sideways this is the size a pinch returns to
   get stop() { return this.lock && this.flow === "y" ? this.#pageWide() : 0; } // zooming halts at this size
   zoomTo(S, cx = this.vw / 2, cy = this.vh / 2) { this.land(); this.pinchStart(cx, cy); this.#stretchTo(cx, cy, this.#near(S)); this.#commit(); }
   // One step larger or smaller, seen moving. Several quick ones add up. A step that would pass page width ends there, and a wheel that still turns (wheel) goes on after a moment.
@@ -551,9 +551,9 @@ export class Viewer extends Emitter {
     }
     return stop;
   }
-  #soft(S) { // beyond the smallest and the largest size it follows less and less
-    const a = this.least, give = r => Math.exp(0.16 * (1 - Math.exp(-r / 0.32)));
-    return S > MOST ? MOST * give(Math.log(S / MOST)) : S < a ? (this.flow === "x" ? a : a / give(Math.log(a / S))) : S; // sideways it ends there
+  #soft(S) { // past the ends it follows less and less. Sideways, below the fit only a little, and letting go returns there
+    const a = this.least, give = (r, room = 0.16, knee = 0.32) => Math.exp(room * (1 - Math.exp(-r / knee)));
+    return S > MOST ? MOST * give(Math.log(S / MOST)) : S < a ? a / give(Math.log(a / S), ...(this.flow === "x" ? [0.26, 0.4] : [])) : S;
   }
   pinchStart(cx, cy) { // also in the middle of an animation: it goes on from there
     cancelAnimationFrame(this.#flight);
