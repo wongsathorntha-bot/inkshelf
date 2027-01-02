@@ -5,9 +5,9 @@
 // In a column the pages join into one long sheet: no gap, only a thin line where the next page begins, and what is written runs on over it.
 // Several pages can be seen at once: two beside each other (1 x 2), or four (2 x 2). Then a column has rows of two pages, and a slot
 // holds two or four. Such a group of pages shares its place along the way (slot, span).
-import { Wet } from "./wet.js?90";
+import { Wet } from "./wet.js?91";
 import { Emitter, h, s, clamp, debounce, idle, ink, meter, isTouch, isIOS, isWebKit, fastScreen, noteBeat, paintSlice } from "./util.js";
-import { paint, svgD, drawOn, boxHeight, boxInner, bounds, hit, stacked, NOTE_FONT, LINE, BASE } from "./objects.js?90";
+import { paint, svgD, drawOn, boxHeight, boxInner, bounds, hit, stacked, NOTE_FONT, LINE, BASE } from "./objects.js?91";
 import { paper, boxes, notes, ruled, isDark, toneOf } from "./paper.js";
 import { icon } from "./ui.js";
 import { pageList } from "./model.js";
@@ -235,7 +235,7 @@ export class Viewer extends Emitter {
         p.left = this.#whole((across ? slot + span / 2 : this.wide / 2) + p.x0 * s);
         p.top = this.#whole(p.mid + p.y0 * s);
         p.wd = this.#whole(p.dw * s);
-        p.ht = joined ? span : this.#whole(p.dh * s); // on the screen. Joined pages leave no line of the desk between them
+        p.ht = joined ? span : this.#whole(p.wd * p.dh / p.dw); // height follows the width, so 125% and 150% on Windows do not stretch the page
         if (p.el) this.#place(p);
       }
       if (across) way += span + GAP; // the desk shows between two pages as they go by
@@ -292,7 +292,10 @@ export class Viewer extends Emitter {
   #fitScale() { return this.flow === "x" ? this.#fitOf(this.#here) : this.full && this.up === 1 ? this.#pageWide() : this.#usual(); }
   #usual() { // in a column one page is as wide as the screen, but on a large one not larger than is good to read, and without a narrow strip beside it. Several pages at once fit on it as a whole
     const { cols: c, rows: r } = this, wide = (this.vw - this.side * 2 - GAP * (c - 1)) / (c * (this.widest || 600)), high = (this.vh - PAD * 2 - GAP * (r - 1)) / (r * (this.tallest || 800));
-    return this.up > 1 ? Math.min(wide, high, 1.45) : wide < 1.57 ? wide : 1.45;
+    const fit = this.up > 1 ? Math.min(wide, high, 1.45) : wide < 1.57 ? wide : 1.45;
+    // A short wide screen, a phone on its side or a low window, would show only a band of a portrait page. Show the whole page.
+    if (this.up === 1 && this.vh > 0 && fit * (this.tallest || 800) > this.vh / 0.42) return Math.max(0.02, Math.min(fit, high));
+    return fit;
   }
   // Sideways: the size at which pages fill the screen. wide: the widest one, hs: the height of each row, in points
   #fill(wide, hs) {

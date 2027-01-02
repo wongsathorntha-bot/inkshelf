@@ -9,7 +9,11 @@
 @font-face { font-family: InkUI; font-weight: 400; font-display: swap; src: url(../vendor/fonts/ui-extra-400.woff2); unicode-range: U+394, U+3BC, U+2070-208E, U+2190, U+2192, U+2248, U+2260, U+2264-2265; }
 @font-face { font-family: InkUI; font-weight: 500; font-display: swap; src: url(../vendor/fonts/ui-extra-400.woff2); unicode-range: U+394, U+3BC, U+2070-208E, U+2190, U+2192, U+2248, U+2260, U+2264-2265; }
 @font-face { font-family: InkUI; font-weight: 600; font-display: swap; src: url(../vendor/fonts/ui-extra-400.woff2); unicode-range: U+394, U+3BC, U+2070-208E, U+2190, U+2192, U+2248, U+2260, U+2264-2265; }
-/* Typed notes: the same font on every device, so lines break the same way */
+/* The interface is Sarabun, the same on every device. 500 stays the regular cut and 600 the bold one. */
+@font-face { font-family: OVRA; font-weight: 400; font-style: normal; font-display: swap; src: url(../vendor/type/sarabun-400.woff) format("woff"); }
+@font-face { font-family: OVRA; font-weight: 500; font-style: normal; font-display: swap; src: url(../vendor/type/sarabun-400.woff) format("woff"); }
+@font-face { font-family: OVRA; font-weight: 600; font-style: normal; font-display: swap; src: url(../vendor/type/sarabun-700.woff) format("woff"); }
+@font-face { font-family: OVRA; font-weight: 700; font-style: normal; font-display: swap; src: url(../vendor/type/sarabun-700.woff) format("woff"); }
 @font-face { font-family: InkNote; font-display: block; src: url(../vendor/fonts/note-latin-400.woff2); unicode-range: U+0-FF, U+131, U+152-153, U+2BB-2BC, U+2C6, U+2DA, U+2DC, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215; }
 @font-face { font-family: InkNote; font-display: block; src: url(../vendor/fonts/note-thai-400.woff2); unicode-range: U+E01-E3A, U+E3F-E5B; }
 @font-face { font-family: InkNote; font-display: block; src: url(../vendor/fonts/note-extra-400.woff2); unicode-range: U+394, U+3BC, U+3C0, U+2070-208E, U+2153-215E, U+2190, U+2192, U+2206, U+2211, U+221A, U+221E, U+2248, U+2260, U+2264-2265; }
@@ -35,7 +39,7 @@
 
 *, *::before, *::after { box-sizing: border-box; min-width: 0; }
 html, body { height: 100%; margin: 0; overflow: hidden; overscroll-behavior: none; }
-body { background: var(--paper); color: var(--ink); font: 400 15px/1.5 InkUI, "Thonburi", "Leelawadee UI", system-ui, sans-serif; -webkit-text-size-adjust: 100%; -webkit-tap-highlight-color: transparent; }
+body { background: var(--paper); color: var(--ink); font: 400 15px/1.45 OVRA, InkUI, "Thonburi", "Leelawadee UI", system-ui, sans-serif; font-synthesis: none; -webkit-text-size-adjust: 100%; -webkit-tap-highlight-color: transparent; }
 button, input, select, textarea { font: inherit; color: inherit; letter-spacing: inherit; }
 button { background: none; border: 0; padding: 0; cursor: pointer; text-align: start; touch-action: manipulation; }
 button:disabled { opacity: .38; cursor: default; }
@@ -111,9 +115,8 @@ body.drop::after { content: "Drop PDFs or folders to add them"; position: fixed;
 .shelf:has(.rail.tree) { grid-template-columns: var(--rail, 288px) minmax(0, 1fr); }
 .tabbed .shelf { --top: 0px; grid-template-rows: auto minmax(0, 1fr); }
 .rail { display: flex; flex-direction: column; gap: 1px; padding: calc(14px + var(--top)) 10px calc(12px + env(safe-area-inset-bottom)) calc(10px + env(safe-area-inset-left)); overflow-y: auto; border-inline-end: 1.5px solid var(--margin); }
-.brand { display: flex; align-items: center; gap: 10px; padding: 2px 4px 14px 4px; font-size: 19px; font-weight: 600; }
-.brand img { border-radius: 8px; }
-.brand .railhide { color: var(--pencil); }
+.brand { display: flex; align-items: center; gap: 10px; padding: 2px 4px 14px 4px; font-size: 15px; font-weight: 600; letter-spacing: .14em; }
+.brand img { border-radius: 7px; }
 .nav, .state { position: relative; z-index: 0; flex: none; display: flex; align-items: center; gap: 11px; min-height: 42px; padding: 0 14px; border-radius: 7px; font-weight: 500; }
 .nav span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .nav em { margin-inline-start: auto; font-style: normal; font-size: 13px; font-weight: 400; color: var(--pencil); font-variant-numeric: tabular-nums; }
@@ -268,7 +271,7 @@ body.drop::after { content: "Drop PDFs or folders to add them"; position: fixed;
 .tile { display: grid; grid-template-rows: auto auto; align-content: start; }
 .stand { display: flex; align-items: flex-end; justify-content: flex-start; height: 212px; padding: 0 22px 0 4px; border-bottom: 2px solid var(--rule); }
 .cover { width: 100%; display: flex; align-items: flex-end; }
-.cover img { display: block; max-width: 100%; max-height: 204px; background: #fff; box-shadow: 0 0 0 1px var(--shade), 2px -1px 7px var(--shade); transition: transform .16s; transform-origin: bottom; }
+.cover img { display: block; width: auto; height: auto; max-width: 100%; max-height: 204px; object-fit: contain; background: #fff; box-shadow: 0 0 0 1px var(--shade), 2px -1px 7px var(--shade); transition: transform .16s; transform-origin: bottom; }
 @media (hover: hover) { .stand:hover img { transform: translateY(-5px); } }
 .blank { width: 128px; aspect-ratio: 1 / 1.36; padding: 16px 12px 12px 24px; background: linear-gradient(90deg, transparent 14px, var(--margin) 14px, var(--margin) 15px, transparent 15px), repeating-linear-gradient(#fff 0 17px, #d8e0ee 17px 18px); color: #17233b; font-size: 12.5px; line-height: 18px; font-weight: 500; overflow: hidden; box-shadow: 0 0 0 1px var(--shade); }
 .cap { padding: 9px 12px 0 4px; }
@@ -293,7 +296,7 @@ button.st { height: 34px; padding-inline: 2px; border-radius: 7px; }
 .says .away path { stroke-dasharray: 2.4 2.9; }
 .ring { width: 17px; height: 17px; border-radius: 50%; background: conic-gradient(var(--act) calc(var(--p) * 1turn), var(--rule) 0); -webkit-mask: radial-gradient(circle, transparent 5px, #000 5.5px); mask: radial-gradient(circle, transparent 5px, #000 5.5px); }
 .line { display: flex; align-items: center; gap: 6px; border-bottom: 1px solid var(--rule); }
-.lopen { flex: 1; display: grid; grid-template-columns: 40px minmax(0, 1fr) 130px 100px; align-items: center; gap: 14px; min-height: 62px; }
+.lopen { flex: 1; display: grid; grid-template-columns: 44px minmax(0, 1fr); align-items: center; gap: 14px; min-height: 62px; }
 .line .cover, .rhead2 .cover { width: 38px; }
 .line .cover img, .rhead2 .cover img { max-height: 50px; box-shadow: 0 0 0 1px var(--shade); }
 .line .blank, .rhead2 .blank { width: 34px; padding: 0; font-size: 0; }
@@ -886,7 +889,7 @@ legend { padding: 0; margin-bottom: 2px; font-weight: 600; font-size: 14px; }
 :root[data-theme=dark] .toast { box-shadow: 0 0 0 1px #3a475f, 0 6px 24px rgba(0, 0, 0, .5); }
 
 /* ---------- tablet ---------- */
-@media (max-width: 700px) { .large .overbar { gap: 6px; } .large .overbar .many span { display: none; } .large .overbar .many { padding: 0 11px; } }
+@media (max-width: 700px), (max-height: 480px) and (max-width: 1020px) { .large .overbar { gap: 6px; } .large .overbar .many span { display: none; } .large .overbar .many { padding: 0 11px; } }
 @media (max-width: 1180px) { .seg span { display: none; } .seg button { padding: 0 11px; } }
 @container reader (max-width: 1180px) { .seg span { display: none; } .seg button { padding: 0 11px; } }
 /* Held upright there is no room for the colours beside the tools: what a tool can do gets a row of its own */
@@ -973,9 +976,9 @@ body.paired #reader.stacked { grid-template: auto minmax(0, var(--one, 1fr)) 13p
 .tab.beside::before { background: var(--tabmid); }
 .tab.beside :is(.tname, .ib) { color: var(--barink); }
 
-/* ---------- phone: tools and tabs at the bottom, within reach of the thumb ---------- */
+/* A phone, also held sideways: width alone would treat a landscape iPhone as an iPad */
 @keyframes drawer { from { transform: translateX(-100%); } }
-@media (max-width: 700px) {
+@media (max-width: 700px), (max-height: 480px) and (max-width: 1020px) {
   .splitbtn { display: none; }
   .shelf { grid-template: minmax(0, 1fr) auto / minmax(0, 1fr); }
   .tabbed .shelf { grid-template-rows: auto minmax(0, 1fr) auto; }
@@ -1027,8 +1030,7 @@ body.paired #reader.stacked { grid-template: auto minmax(0, var(--one, 1fr)) 13p
   .covers { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .stand { height: 196px; }
   .cover img { max-height: 188px; }
-  .lopen { grid-template-columns: 38px minmax(0, 1fr); row-gap: 0; padding: 7px 0; }
-  .lopen .cover { grid-row: 1 / 3; }
+  .lopen { grid-template-columns: 38px minmax(0, 1fr); padding: 7px 0; }
   .lopen .when { display: none; }
   .drow { grid-template-columns: 24px minmax(0, 1fr) auto; }
   .drow small { display: none; }
@@ -1048,6 +1050,26 @@ body.paired #reader.stacked { grid-template: auto minmax(0, var(--one, 1fr)) 13p
   .reading .toasts { bottom: calc(122px + env(safe-area-inset-bottom)); }
   .dlg footer { justify-content: stretch; }
   .dlg footer button { flex: 1; }
+  .roomy, .chip .here { display: none; }
+  .reader { grid-template-rows: auto auto minmax(0, 1fr) auto; }
+  .desk { grid-row: 3; position: relative; }
+  .dock { grid-row: 4; flex-direction: column-reverse; align-items: stretch; overflow: visible; padding: 0 0 env(safe-area-inset-bottom); border-bottom: 0; }
+  .tools { justify-content: space-between; padding: 0 4px; overflow-x: auto; scrollbar-width: none; }
+  .tools .ib { width: 38px; flex: 1 0 30px; }
+  .tools .sep { display: none; }
+  .opts { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; margin: 0; padding: 4px 12px; min-height: 48px; border: 0; border-bottom: 1px solid var(--rule); }
+  .opts > * { flex: none; }
+  .dock.typing { flex-direction: row; align-items: center; }
+  .dock.typing .tools, .typingnow .rtop :is(.chip, .ib:not(.stepbtn, :first-child, :last-child)) { display: none; }
+  .typingnow .rtop .stepbtn { display: grid; }
+  .dock.typing .opts { margin: 0; padding: 2px 24px 2px 6px; border: 0; }
+  .dock.typing .donecell { padding-inline: 0 8px; }
+  .textbar .soon { order: -1; }
+  .bare .rbar, .bare .dock { display: none; }
+  .pageno { padding: 0 4px; font-size: 14px; }
+  .side { position: absolute; z-index: 5; inset: 0; width: auto; border: 0; }
+  .stabs .ib { display: grid; }
+  .thumbs { grid-template-columns: repeat(3, 1fr); }
 }
 /* An open PDF with as little room as on a phone: also one of two side by side */
 @container reader (max-width: 700px) {
@@ -1075,6 +1097,7 @@ body.paired #reader.stacked { grid-template: auto minmax(0, var(--one, 1fr)) 13p
   .stabs .ib { display: grid; }
   .thumbs { grid-template-columns: repeat(3, 1fr); }
 }
+@media (max-height: 520px) { .stand { height: 136px; } .cover img { max-height: 128px; } }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
 
 /* ---------- short movements (js/motion.js), .lively is off when they are turned off ---------- */

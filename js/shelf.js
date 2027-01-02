@@ -7,11 +7,11 @@ import { lib, byName } from "./lib.js";
 import { sync, APP_FOLDER, FULL, TINTS, PAINTS } from "./sync.js";
 import { auth } from "./auth.js";
 import { lock, WHEN } from "./lock.js";
-import { LIMITS } from "./tabs.js?90";
+import { LIMITS } from "./tabs.js?91";
 import { drive, FOLDER, SHORTCUT, PDF } from "./drive.js";
 import { peek, kept } from "./peek.js";
 import { indexer, searchAll, searchNames, hitWords } from "./search.js";
-import { exportDoc, canShare } from "./reader.js?90";
+import { exportDoc, canShare } from "./reader.js?91";
 import { showWays, waysHint } from "./ways.js";
 import { setupView, connectDevice, siteBox, friendsDialog, whoDialog, ownerDialog, wrongAccount, outsideDialog } from "./setup.js";
 import { newNotebook, choosePaper } from "./notebook.js";
@@ -29,10 +29,11 @@ import { drawn, inWords, says } from "./signs.js";
 import { FACES, family } from "./type.js";
 import { flag, editTag, tagPdfs, choosePdfs } from "./tagging.js";
 
-export const VERSION = "6.0.4", NAME = "";
+export const VERSION = "6.0.5", NAME = "";
 export const HOME = "OVRA Drive"; // the library, with its folders
 const LOOSE = "Not in a folder"; // with all folders at the left: the PDFs beside the folders
-const narrow = () => innerWidth <= 700; // a phone: no sidebar
+const PHONE = "(max-width: 700px), (max-height: 480px) and (max-width: 1020px)"; // a phone, also on its side: the short side is what matters
+const narrow = () => matchMedia(PHONE).matches;
 const SHOWN = 200; // search results on one screen
 const urls = new Map(); // cover pictures
 const near = new IntersectionObserver(es => { for (const e of es) if (e.isIntersecting) { near.unobserve(e.target); coverSoon(e.target); } }, { rootMargin: "500px" });
@@ -87,7 +88,8 @@ export class Shelf {
     fill(host, h(".shelf", h(".openrow", h("span", "Open PDFs"), slot), this.rail, this.main, this.tabs, grip));
     if (settings.rail === false) this.rail.parentNode.classList.add("norail");
     this.#wide(settings.sideWide);
-    matchMedia("(max-width: 700px)").addEventListener("change", () => { this.#drawer(false); this.#refresh(); });
+    matchMedia(PHONE).addEventListener("change", () => { document.documentElement.classList.toggle("phone", narrow()); this.#drawer(false); this.#refresh(); });
+    document.documentElement.classList.toggle("phone", narrow());
     pdfs.place(slot);
     // A tap goes to what is below the finger when it comes down and still there when it leaves. So nothing is exchanged in between, however much is syncing
     let press = 0, due = false; // until when
@@ -204,7 +206,7 @@ export class Shelf {
       return [row, ...(open ? list.flatMap(f => branch(f.id, f.name, Math.min(depth + 1, 7))) : [])];
     };
     const at = this.rail.scrollTop;
-    const recent = item("recent", "clock", "Recently used"), brand = h(".brand", btn("close", narrow() ? "Hide the folders" : "Hide the left side", () => this.#left(false), { className: "ib railhide" }), h("img", { src: "icons/icon-192.png", alt: "", width: 30, height: 30 }), h("b", "OVRA"), lock.set && this.#lockBtn()), device = local > 0 && item("device", "device", "Only on this device", local), stored = item("archive", "archive", "Archive", lib.archive ? total.get(lib.archive.id) : 0), others = [item("drive", "drive", "Open from Google Drive"), stored, item("search", "search", "Search all PDFs")];
+    const recent = item("recent", "clock", "Recently used"), brand = h(".brand", h("img", { src: "icons/icon-192.png", alt: "", width: 28, height: 28 }), h("b", "OVRA"), lock.set && this.#lockBtn()), device = local > 0 && item("device", "device", "Only on this device", local), stored = item("archive", "archive", "Archive", lib.archive ? total.get(lib.archive.id) : 0), others = [item("drive", "drive", "Open from Google Drive"), stored, item("search", "search", "Search all PDFs")];
     this.#onArchive(stored);
     const top = side && kids.get("").length > 0 && item("all", "shelf", HOME, total.get("")), loose = tree.docs.get("").length;
     if (top) this.#target(top, "");
@@ -446,7 +448,7 @@ export class Shelf {
       ...[["opened", "clock", "Last opened"], ["name", "text", "Name"], ["added", "plus", "Date added"], ["size", "weight", "Size, largest first"]].map(([k, ic, label]) => ({ icon: ic, label, on: settings.sort === k, run: () => this.#look("sort", k) })),
       "-",
       { icon: "grid", label: "Covers", on: settings.view === "grid", run: () => this.#look("view", "grid") }, { icon: "list", label: "List", on: settings.view === "list", run: () => this.#look("view", "list") },
-      ...(innerWidth <= 700 && this.shown.length ? ["-", { icon: "select", label: "Select several", run: () => this.#pick() }] : []),
+      ...(narrow() && this.shown.length ? ["-", { icon: "select", label: "Select several", run: () => this.#pick() }] : []),
       "-", { icon: "side", label: "Folders at the left", hint: narrow() ? "A button at the top opens them" : "And only PDFs in the middle", on: !!settings.side, run: () => this.#aside(!settings.side) },
       ...(device ? [] : [{ icon: "folder", label: "Show PDFs of subfolders too", hint: "All in one list, whatever folder they are in", on: !!settings.flat, run: () => this.#look("flat", !settings.flat) }]),
     ], { title: "Sort and view" });
@@ -743,9 +745,9 @@ export class Shelf {
     return all.length > 0 && h(`span.flags${names ? ".named2" : ""}`, { title: all.map(t => t.name).join(", ") }, all.slice(0, 5).map(t => (names ? h("span", flag(t), t.name) : flag(t))));
   }
   #row(d) {
-    const name = cleanName(d.name), on = this.picked?.has(d.id), where = this.#where(d);
+    const name = cleanName(d.name), on = this.picked?.has(d.id);
     const el = h(`.line${on ? ".chosen" : ""}`, { dataset: { id: d.id }, ...this.#middle(d), oncontextmenu: e => { e.preventDefault(); if (!this.picked) this.docMenu(e.currentTarget.lastChild, d); } }, this.picked && h("i.tick", on && icon("check", 16)),
-      h("button.lopen", { type: "button", "aria-pressed": this.picked ? String(!!on) : null, onclick: e => this.#tap(e, d.id, () => this.openDoc(d)) }, this.#cover(d), h("span.name", name, this.#flags(d, true)), h("small", where ? `${this.#meta(d)}, in ${where}` : this.#meta(d)), h("small.when", fmtAgo(d.opened || d.mtime))), this.#status(d), !this.picked && btn("more", `Options for ${name}`, e => this.docMenu(e.currentTarget, d)));
+      h("button.lopen", { type: "button", "aria-pressed": this.picked ? String(!!on) : null, onclick: e => this.#tap(e, d.id, () => this.openDoc(d)) }, this.#cover(d), h("span.name", name, this.#flags(d, true))), this.#status(d), !this.picked && btn("more", `Options for ${name}`, e => this.docMenu(e.currentTarget, d)));
     this.#grip(el, d.id);
     return el;
   }
