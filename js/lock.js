@@ -109,7 +109,7 @@ class Lock extends Emitter {
   now() {
     if (this.locked || !this.cfg) return;
     note({ on: true });
-    const d = (this.#view = h("dialog.lockview", { "aria-label": "InkShelf is locked", oncancel: e => e.preventDefault() }));
+    const d = (this.#view = h("dialog.lockview", { "aria-label": "OVRA is locked", oncancel: e => e.preventDefault() }));
     const again = () => { if (this.#view === d && d.isConnected && !d.open) d.showModal(); };
     d.addEventListener("close", again); // Escape pressed twice closes any dialog in Chrome
     document.body.append(d);
@@ -122,7 +122,7 @@ class Lock extends Emitter {
   }
   #front(d) {
     const p = (this.#pad = pad(this.cfg.n, code => this.#try(code)));
-    fill(d, h(".lockbox", h("img", { src: "icons/icon.svg", alt: "", width: 64, height: 64 }), h("h1", "InkShelf is locked"), p.el, h("button.linky.forgot", { type: "button", onclick: () => this.#forgot(d) }, "Forgot the passcode?")));
+    fill(d, h(".lockbox", h("img", { src: "icons/icon.svg", alt: "", width: 64, height: 64 }), h("h1", "OVRA is locked"), p.el, h("button.linky.forgot", { type: "button", onclick: () => this.#forgot(d) }, "Forgot the passcode?")));
     this.#pause();
   }
   async #try(code) {

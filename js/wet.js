@@ -4,8 +4,8 @@
 // on the page with all the others: adding it there makes the browser paint a part of the page again, and that must not happen between two letters.
 import { h } from "./util.js";
 import { isDark } from "./paper.js";
-import { trace } from "./objects.js";
-import { brush, even } from "./stroke.js";
+import { trace } from "./objects.js?67";
+import { brush, ribbon } from "./stroke.js?67";
 
 const T = 256;      // the side of a tile
 const REST = 600;   // so long after the last line the ink dries, in milliseconds
@@ -63,14 +63,17 @@ export class Wet {
   close() { clearTimeout(this.#timer); this.kept = []; this.live = null; this.clear(); for (const t of this.#spare) t.el.width = t.el.height = 0; this.#spare = []; }
   warm() { const px = Math.round(T * this.k); while (this.#spare.length < 4) { const t = this.#make(px, px); t.ctx.fillRect(0, 0, 1, 1); t.ctx.clearRect(0, 0, 1, 1); this.#spare.push(t); } } // the first touch should not have to wait for them
   get k() { return Math.min(window.devicePixelRatio || 1, 3); }
-  #make(w, ht) { const el = h("canvas", { width: w, height: ht }); return { el, ctx: el.getContext("2d") }; }
+  #make(w, ht) {
+    const el = h("canvas", { width: w, height: ht }), fast = !this.blend; // a plain pen can skip the wait to be drawn with the rest of the page. A highlight cannot: it has to mix with the text
+    return { el, ctx: el.getContext("2d", fast ? { desynchronized: true } : undefined), fast };
+  }
   #tile(i, j) {
     const key = `${i},${j}`, { k, view } = this;
     let t = this.tiles.get(key);
     if (t) return t;
     const w = Math.min(T, Math.ceil(view.wide - i * T)), ht = Math.min(T, Math.ceil(view.tall - j * T)); // none sticks out of the sheet: it would grow
     if (w <= 0 || ht <= 0) return null;
-    const W = Math.round(w * k), H = Math.round(ht * k), at = this.#spare.findIndex(s => s.el.width === W && s.el.height === H);
+    const fast = !this.blend, W = Math.round(w * k), H = Math.round(ht * k), at = this.#spare.findIndex(s => s.fast === fast && s.el.width === W && s.el.height === H);
     t = at < 0 ? this.#make(W, H) : this.#spare.splice(at, 1)[0];
     t.el.style.cssText = `left:${i * T}px;top:${j * T}px;width:${W / k}px;height:${H / k}px`;
     this.tiles.set(key, t);
@@ -106,8 +109,8 @@ export class Wet {
   }
   #color(ctx, look, path) {
     ctx.globalAlpha = look.alpha ?? 1;
-    if (look.s === "fountain") { ctx.fillStyle = look.c; path ? ctx.fill(path) : ctx.fill(); }
-    else { ctx.strokeStyle = look.c; ctx.lineWidth = look.w; ctx.lineCap = look.s === "hl" ? "butt" : "round"; ctx.lineJoin = "round"; path ? ctx.stroke(path) : ctx.stroke(); }
+    if (look.s === "fountain" || look.s === "hl" || look.s === "ball") { ctx.fillStyle = look.c; path ? ctx.fill(path) : ctx.fill(); }
+    else { ctx.strokeStyle = look.c; ctx.lineWidth = look.w; ctx.lineCap = "round"; ctx.lineJoin = "round"; path ? ctx.stroke(path) : ctx.stroke(); }
   }
   #ink(ctx, p, look, i, j, [l, t, r, b], path, parts) {
     const { k, view } = this, sx = p.wd / p.dw * k, sy = p.ht / p.dh * k, [a, bb, c, d, e, f] = p.M, // as its page is drawn: that ends at whole pixels
@@ -119,6 +122,81 @@ export class Wet {
     this.#color(ctx, look, path);
     ctx.restore();
   }
+  // The width the pen actually draws, in page points. Matches the finished stroke so it does not jump when the pencil lifts.
+  #width(look, p) {
+    if (look.s === "fountain") return look.w * 1.7;
+    if (look.s === "hl") return look.w;
+    const size = look.w * 1.2;
+    return 2 * Math.max(0.02, size * (0.5 - 0.34 * (0.5 - (p ?? 0.5))));
+  }
+  // Add ink. Nothing already on the tile is cleared: that is what keeps the pencil from waiting.
+  dash(page, look, pts) {
+    const n = pts.length / 3;
+    if (!n) return;
+    const w = i => this.#width(look, pts[i * 3 + 2]);
+    let x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9, maxR = 0;
+    for (let i = 0; i < n; i++) {
+      const x = pts[i * 3], y = pts[i * 3 + 1], r = w(i) / 2;
+      if (x < x0) x0 = x; if (y < y0) y0 = y; if (x > x1) x1 = x; if (y > y1) y1 = y; if (r > maxR) maxR = r;
+    }
+    this.#mark(page, [x0 - maxR - 1, y0 - maxR - 1, x1 + maxR + 1, y1 + maxR + 1], ctx => {
+      ctx.globalAlpha = look.alpha ?? 1;
+      ctx.strokeStyle = look.c;
+      ctx.fillStyle = look.c;
+      ctx.lineCap = "round";
+      ctx.lineJoin = "round";
+      if (n === 1) { ctx.beginPath(); ctx.arc(pts[0], pts[1], w(0) / 2, 0, Math.PI * 2); ctx.fill(); return; }
+      if (look.s === "fountain" || look.s === "hl") {
+        ctx.lineWidth = w(0);
+        ctx.beginPath();
+        ctx.moveTo(pts[0], pts[1]);
+        for (let i = 1; i < n; i++) ctx.lineTo(pts[i * 3], pts[i * 3 + 1]);
+        ctx.stroke();
+      } else for (let i = 1; i < n; i++) {
+        ctx.beginPath();
+        ctx.lineWidth = (w(i - 1) + w(i)) / 2;
+        ctx.moveTo(pts[(i - 1) * 3], pts[(i - 1) * 3 + 1]);
+        ctx.lineTo(pts[i * 3], pts[i * 3 + 1]);
+        ctx.stroke();
+      }
+    });
+  }
+  // Take back only the bit that was drawn ahead of the pencil.
+  undoTip(page, look, raw, sent, box) {
+    const { view, k } = this, [l, t, r, b] = view.boxOnSheet(page, box), part = [l, t, r, b];
+    const all = this.kept.filter(x => x.page !== page || meet(x.box, box));
+    for (let i = Math.max(0, Math.floor((l - 1) / T)); i * T < r + 1; i++) for (let j = Math.max(0, Math.floor((t - 1) / T)); j * T < b + 1; j++) {
+      const tile = this.#tile(i, j);
+      if (!tile) continue;
+      const { ctx, el } = tile, x0 = Math.max(0, Math.floor((l - i * T) * k) - 1), y0 = Math.max(0, Math.floor((t - j * T) * k) - 1), x1 = Math.min(el.width, Math.ceil((r - i * T) * k) + 1), y1 = Math.min(el.height, Math.ceil((b - j * T) * k) + 1);
+      if (x1 <= x0 || y1 <= y0) continue;
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.clearRect(x0, y0, x1 - x0, y1 - y0);
+      for (const o of all) this.#ink(ctx, o.page, o.look, i, j, part, o.path);
+    }
+    if (sent < 1) return;
+    const pad = (look.w || 1) + 2, hit = i => { const x = raw[i * 3], y = raw[i * 3 + 1]; return x >= box[0] - pad && x <= box[2] + pad && y >= box[1] - pad && y <= box[3] + pad; };
+    let start = sent;
+    for (let i = 0; i < sent; i++) if (hit(i)) start = Math.min(start, Math.max(0, i - 1));
+    if (start >= sent) start = Math.max(0, sent - 2);
+    this.dash(page, look, raw.slice(start * 3, sent * 3));
+  }
+  #mark(page, box, draw) {
+    const { view, k } = this, [l, t, r, b] = view.boxOnSheet(page, box), [pl, pt, pr, pb] = view.ground(page);
+    const sx = page.wd / page.dw * k, sy = page.ht / page.dh * k, [a, bb, c, d, e, f] = page.M;
+    for (let i = Math.max(0, Math.floor((l - 1) / T)); i * T < r + 1; i++) for (let j = Math.max(0, Math.floor((t - 1) / T)); j * T < b + 1; j++) {
+      const tile = this.#tile(i, j);
+      if (!tile) continue;
+      const { ctx } = tile;
+      ctx.save();
+      ctx.setTransform(a * sx, bb * sy, c * sx, d * sy, (page.left - i * T) * k + e * sx, (page.top - j * T) * k + f * sy);
+      ctx.beginPath();
+      ctx.rect(pl, pt, pr - pl, pb - pt);
+      ctx.clip();
+      draw(ctx);
+      ctx.restore();
+    }
+  }
 }
 
 const PIECE = 16; // points of the line in one piece
@@ -128,32 +206,39 @@ class Live {
   path = [];    // its path
   last = null;  // and where it lies
   whole = null; // where the pieces lie
+  sent = 0;     // how many real points are already on the tile
+  ghost = null; // where the predicted tip was drawn, so only that can be taken back
   constructor(wet, page, look, line) { Object.assign(this, { wet, page, look, line }); }
   #cut(a, b) { return this.line.out.slice(Math.max(0, a - 1) * 3, b * 3); }
-  #shape(pts) { return this.look.s === "fountain" ? brush(pts, this.look.w, { whole: false }) : even(pts, 3, this.look.w, false); }
+  #shape(pts) { return this.look.s === "fountain" ? brush(pts, this.look.w, { thin: 0, even: false, whole: false }) : this.look.s === "hl" ? ribbon(pts, this.look.w, 3) : brush(pts, this.look.w, { size: this.look.w * 1.2, thin: 0.34, whole: false }); }
   #box(pts) {
-    const m = this.look.w * (this.look.s === "fountain" ? 1.4 : 0.72) + this.line.px;
+    const m = this.look.w * (this.look.s === "fountain" ? 1.4 : 0.9) + this.line.px;
     let x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
     for (let i = 0; i < pts.length; i += 3) { const x = pts[i], y = pts[i + 1]; if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
     return [x0 - m, y0 - m, x1 + m, y1 + m];
   }
   draw(more) {
     if (this.wet.live !== this) return;
-    const n = this.line.smooth(more);
-    let part = this.last;
-    while (this.line.done - this.from >= PIECE + 2) { // one point more on both sides: so the pieces lie on each other a little
-      const to = this.from + PIECE, pts = this.#cut(this.from, to + 2), box = this.#box(pts);
-      this.pieces.push({ path: this.#shape(pts), box });
-      this.whole = join(this.whole, box);
-      part = join(part, box);
-      this.from = to;
+    const raw = this.line.raw, n = raw.length / 3;
+    if (this.ghost) { this.wet.undoTip(this.page, this.look, raw, this.sent, this.ghost); this.ghost = null; }
+    if (n > this.sent) {
+      const from = Math.max(0, this.sent - 1), pts = raw.slice(from * 3, n * 3);
+      this.wet.dash(this.page, this.look, pts);
+      this.whole = join(this.whole, this.#box(pts));
+      this.sent = n;
     }
-    const pts = this.#cut(this.from, n);
-    this.path = this.#shape(pts);
-    this.last = this.#box(pts);
-    this.wet.paint(this.page, join(part, this.last));
+    if (more?.length >= 3 && n >= 1) {
+      const tip = raw.slice((n - 1) * 3).concat(more);
+      this.ghost = this.#box(tip);
+      this.wet.dash(this.page, this.look, tip);
+    }
+    this.last = this.ghost || this.whole;
+    this.seen = join(this.seen, this.whole);
   }
-  end() { const n = this.line.smooth(); this.last = join(this.last, this.#box(this.#cut(this.from, n))); } // the last points; what was only expected goes
+  end() {
+    const n = this.line.smooth();
+    this.last = join(join(this.seen, this.#box(this.#cut(0, n))), this.ghost);
+  }
   near(box) { const out = []; for (const p of this.pieces) if (!box || meet(p.box, box)) out.push(p.path); out.push(this.path); return out; }
   hide() { this.wet.drop(this); } // it has become a clean shape
 }
